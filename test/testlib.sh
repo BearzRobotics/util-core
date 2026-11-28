@@ -132,6 +132,12 @@ run_cmp() {
     LC_ALL="${CMP_LOCALE:-C}" gnu "$@" < "$in" > "$TMPDIR_CMP.go" 2> "$TMPDIR_CMP.ge"; gx=$?
     LC_ALL="${CMP_LOCALE:-C}" ours "$@" < "$in" > "$TMPDIR_CMP.oo" 2> "$TMPDIR_CMP.oe"; ox=$?
     norm_err < "$TMPDIR_CMP.ge" > "$TMPDIR_CMP.ge2"; norm_err < "$TMPDIR_CMP.oe" > "$TMPDIR_CMP.oe2"
+    # Only for the Windows builds (run-suites-wine.sh): file times there have
+    # 100 ns steps, so the last two of nine digits are dropped on both sides.
+    if [ -n "${COARSE_TIMES:-}" ]; then
+        sed -E -i 's/([0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7})[0-9]{2}/\100/g' \
+            "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2"
+    fi
     if cmp -s "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" && cmp -s "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2" && [ "$gx" = "$ox" ]; then
         PASS=$((PASS + 1)); printf "PASS %s\n" "$description"
     else

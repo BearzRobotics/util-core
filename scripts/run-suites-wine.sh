@@ -40,6 +40,9 @@ MEMORY=${MEMORY:-4G}
 EXPECTED=$ROOT/test/windows_expected_failures.txt
 
 PREFIX_MOUNT=
+# The Windows programs' own PATH starts with their folder, as after init.cmd:
+# xargs, env, find -exec and the like look commands up there.
+WINE_PATH="Z:$(printf '%s' "$(cd "$WIN_BIN" 2>/dev/null && pwd || printf '%s' "$WIN_BIN")" | tr '/' '\\')"
 
 # The sandbox of one command: nothing outside $LOGS and /tmp can be written, and
 # there is no display, so a program that crashes cannot put a window on the
@@ -48,7 +51,7 @@ sandbox() {
     systemd-run --user --scope -q -p MemoryMax="$MEMORY" -p MemorySwapMax=0 -- \
         bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "/run/user/$(id -u)" \
         --bind "$LOGS" "$LOGS" $PREFIX_MOUNT --setenv TMPDIR /tmp --setenv HOME /tmp --setenv WINEDEBUG -all \
-        --setenv WINEPREFIX /tmp/wine --unshare-pid --die-with-parent \
+        --setenv WINEPREFIX /tmp/wine --setenv WINEPATH "$WINE_PATH" --setenv COARSE_TIMES 1 --unshare-pid --die-with-parent \
         --unsetenv DISPLAY --unsetenv WAYLAND_DISPLAY \
         sh -c 'ulimit -c 0 2>/dev/null; exec "$@"' sh "$@"
 }
