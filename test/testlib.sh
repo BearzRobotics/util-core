@@ -116,6 +116,15 @@ run_test_file() {
     fi
 }
 
+# For the plain trees of run-suites-wine.sh: remove what Windows cannot have
+# under its name. Wine lists such a file but cannot open it, which fails every
+# check that walks the tree.
+windows_names_only() {
+    [ "${PLAIN:-0}" = 1 ] || return 0
+    find "$1" -depth \( -name '*[<>:"|?*\\]*' -o -name '*[[:cntrl:]]*' -o -name '*.' -o -name '* ' \) \
+        ! -name . ! -name .. -exec rm -r -- {} +
+}
+
 # run_cmp DESCRIPTION ARG...
 # Compares stdout, stderr and exit status separately. Stdin comes from the file
 # named by $CMP_STDIN (default /dev/null). GNU runs with LC_ALL=C so its quotes

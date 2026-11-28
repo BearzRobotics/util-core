@@ -18,6 +18,7 @@ printf 'u\n' > "a/UPPER.TXT"; printf 'm\n' > 'a/we*ird[name]?'
 mkdir -p a/perm_d && chmod 000 a/perm_d
 printf 'ref\n' > ref; touch -d '2015-05-05 05:05:05' ref
 cd "$W/t"
+windows_names_only "$W/t"
 # restore permissions at exit so the temp tree can be removed
 trap 'chmod -R u+rwx "$W" 2>/dev/null; chmod -R u+rwx "$TEST_TMP" 2>/dev/null; rm -rf "$TEST_TMP"' EXIT
 
