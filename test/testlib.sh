@@ -138,6 +138,11 @@ run_cmp() {
         sed -E -i 's/([0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7})[0-9]{2}/\100/g' \
             "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2"
     fi
+    # Only for the Windows builds, for the commands that report a directory in
+    # the order the system lists it, which differs: compare the lines sorted.
+    if [ -n "${ORDER_FREE:-}" ]; then
+        for f in "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo"; do LC_ALL=C sort -o "$f" "$f"; done
+    fi
     if cmp -s "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" && cmp -s "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2" && [ "$gx" = "$ox" ]; then
         PASS=$((PASS + 1)); printf "PASS %s\n" "$description"
     else
