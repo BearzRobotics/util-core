@@ -110,6 +110,63 @@ pub fn allocationSize(dir: w.HANDLE, path: []const u8, follow: bool) ?u64 {
     return allocationOfHandle(handle);
 }
 
+extern "advapi32" fn GetSecurityInfo(handle: w.HANDLE, object_type: u32, wanted: u32, owner: *?*anyopaque, group: *?*anyopaque, dacl: ?*?*anyopaque, sacl: ?*?*anyopaque, descriptor: *?*anyopaque) callconv(.winapi) u32;
+extern "advapi32" fn GetLengthSid(sid: *anyopaque) callconv(.winapi) u32;
+extern "advapi32" fn LookupAccountSidW(system: ?[*:0]const u16, sid: *anyopaque, name: [*]u16, name_size: *u32, domain: [*]u16, domain_size: *u32, use: *u32) callconv(.winapi) c_int;
+extern "kernel32" fn LocalFree(memory: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+
+/// A security identifier, which is how Windows names users and groups.
+pub const Sid = struct {
+    pointer: *anyopaque,
+
+    pub fn bytes(sid: Sid) []const u8 {
+        return @as([*]const u8, @ptrCast(sid.pointer))[0..GetLengthSid(sid.pointer)];
+    }
+
+    /// The account's name, without its domain, as UTF-8 in `buf`.
+    pub fn accountName(sid: Sid, buf: []u8) ?[]const u8 {
+        var name: [257]u16 = undefined;
+        var domain: [257]u16 = undefined;
+        var name_size: u32 = name.len;
+        var domain_size: u32 = domain.len;
+        var use: u32 = 0;
+        if (LookupAccountSidW(null, sid.pointer, &name, &name_size, &domain, &domain_size, &use) == 0) return null;
+        // On success the size does not count the terminating zero.
+        if (name_size > name.len or name_size * 3 > buf.len) return null;
+        return buf[0..std.unicode.wtf16LeToWtf8(buf, name[0..name_size])];
+    }
+};
+
+/// Who owns a file. The identifiers live until `deinit`.
+pub const Security = struct {
+    descriptor: ?*anyopaque,
+    owner: ?Sid,
+    group: ?Sid,
+
+    pub fn deinit(s: *Security) void {
+        _ = LocalFree(s.descriptor);
+    }
+};
+
+/// The owner and group of `path` in `dir`; null when they cannot be read.
+pub fn fileSecurity(dir: w.HANDLE, path: []const u8, follow: bool) ?Security {
+    const handle = open(dir, path, .{
+        .access = .{ .STANDARD = .{ .SYNCHRONIZE = true, .RIGHTS = .{ .READ_CONTROL = true } } },
+        .follow = follow,
+    }) catch return null;
+    defer w.CloseHandle(handle);
+    var owner: ?*anyopaque = null;
+    var group: ?*anyopaque = null;
+    var descriptor: ?*anyopaque = null;
+    // SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION.
+    if (GetSecurityInfo(handle, 1, 0x1 | 0x2, &owner, &group, null, null, &descriptor) != 0) return null;
+    return .{
+        .descriptor = descriptor,
+        .owner = if (owner) |p| .{ .pointer = p } else null,
+        .group = if (group) |p| .{ .pointer = p } else null,
+    };
+}
+
 /// utimensat(2) of `path` in `dir`.
 pub fn setTimes(io: Io, dir: w.HANDLE, path: []const u8, access: Io.File.SetTimestamp, modify: Io.File.SetTimestamp, follow: bool) !void {
     const handle = try open(dir, path, .{ .access = attributes_only, .follow = follow });

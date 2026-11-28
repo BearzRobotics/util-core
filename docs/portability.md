@@ -63,7 +63,8 @@ host.
 | Text, data and hashing commands (cat, wc, sort, cut, tr, uniq, sed, grep, seq, printf, md5sum, ...) | yes | yes | yes |
 | File commands (cp, mv, rm, mkdir, touch, ln, find, ls, du, stat, tail, tee, ...) | yes | yes | yes, with the differences below |
 | `date` | yes | yes | yes; `date -s` is `Function not implemented` |
-| File owner, group, device numbers, hard-link counts in `stat`, `ls -l`, `find -user`, `test -O` | yes | yes | not available: every file reports owner and group 0, devices 0; `chown`-style requests succeed only for owner 0 or "unchanged", else `Operation not permitted` |
+| Owner and group names (`ls -l`, `stat %U %G`, `find -ls`, `-printf %u %g`, the `--json` forms) | yes | yes | the account names of the file's Windows owner and primary group, a space shown as `_`; `?` or `UNKNOWN` where Windows will not say (checked under wine only so far) |
+| Numeric ids, device numbers, hard-link counts; `find -user`, `test -O` | yes | yes | Windows has no numeric ids: every file reports owner and group 0 (so `ls -n` and `stat %u` print 0, and `find -user NAME` does not match by Windows name), devices 0; `chown`-style requests succeed only for owner 0 or "unchanged", else `Operation not permitted` |
 | Permission bits | yes | yes | only the read-only attribute: `chmod` toggles it, `stat` shows 644/755 (755 for directories and `.exe .bat .cmd .com`), read-only files lose write bits |
 | Symbolic links (`ln -s`, `readlink`, `cp -P`) | yes | yes | need the symlink privilege (error otherwise) |
 | `mknod`, `mkfifo`, `chroot` | yes | yes (needs root) | `Function not implemented` |

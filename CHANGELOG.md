@@ -19,6 +19,8 @@ Windows (still no Windows downloads):
   appending; `split`, `link`, `ln`, `cp -l`, `shred -u`, `whoami`, changing the
   case of a name with `mv`, and the commands that run another program (`env`,
   `nice` and the rest) failed.
+- `ls -l`, `stat` and `find` show the Windows names of a file's owner and
+  group instead of "root". Numeric ids are still 0.
 - Fixed: `du`, `ls -s` and `ls -l` estimated disk usage from file sizes, so a
   sparse file counted in full. They now ask Windows for the space allocated.
 - Fixed: `rm -f` failed on a wildcard that matched nothing; `cat`, `head`,

@@ -35,6 +35,7 @@ const fnmatch = @import("../fnmatch.zig");
 const strftime = @import("../strftime.zig");
 const tzmod = @import("../tz.zig");
 const userdb = @import("../userdb.zig");
+const owners = @import("../owners.zig");
 const fileinfo = @import("../fileinfo.zig");
 const datetime = @import("../datetime.zig");
 const quotearg = @import("../quotearg.zig");
@@ -267,6 +268,8 @@ const State = struct {
     zone_loaded: bool = false,
     db: userdb.Db = undefined,
     db_loaded: bool = false,
+    /// Windows: the owners' names, which the user database does not have.
+    owner_names: owners.Cache = .{},
     out: std.ArrayList(u8) = .empty,
     outs: std.ArrayList(*OutFile) = .empty,
     execs: std.ArrayList(*Node) = .empty,
@@ -1678,7 +1681,17 @@ fn modeStr(mode: u32, buf: *[10]u8) void {
     buf[9] = if (mode & 0o1000 != 0) (if (mode & 0o001 != 0) @as(u8, 't') else 'T') else if (mode & 0o001 != 0) 'x' else '-';
 }
 
+/// Windows: the current file's owner and group, asked of the file itself.
+fn windowsOwners(st: *State) ?owners.Names {
+    const s = getSt(st) orelse return null;
+    // A link that was not followed has its own owner.
+    return st.owner_names.lookup(st.gpa, st.cur_path, !s.isLink());
+}
+
 fn userName(st: *State, uid: u32) []const u8 {
+    if (comptime owners.supported) {
+        if (windowsOwners(st)) |found| if (found.user) |name| return name;
+    }
     loadDb(st);
     if (st.db.userByUid(uid)) |u| return u.name;
     return std.fmt.allocPrint(st.gpa, "{d}", .{uid}) catch {
@@ -1688,6 +1701,9 @@ fn userName(st: *State, uid: u32) []const u8 {
 }
 
 fn groupName(st: *State, gid: u32) []const u8 {
+    if (comptime owners.supported) {
+        if (windowsOwners(st)) |found| if (found.group) |name| return name;
+    }
     loadDb(st);
     if (st.db.groupByGid(gid)) |g| return g.name;
     return std.fmt.allocPrint(st.gpa, "{d}", .{gid}) catch {
@@ -1713,8 +1729,13 @@ fn printJson(st: *State) void {
         }
     }
     loadDb(st);
-    const user = if (st.db.userByUid(s.uid)) |u| u.name else null;
-    const group = if (st.db.groupByGid(s.gid)) |g| g.name else null;
+    var user: ?[]const u8 = if (st.db.userByUid(s.uid)) |u| u.name else null;
+    var group: ?[]const u8 = if (st.db.groupByGid(s.gid)) |g| g.name else null;
+    if (comptime owners.supported) {
+        const found = windowsOwners(st);
+        user = if (found) |x| x.user else null;
+        group = if (found) |x| x.group else null;
+    }
     var target_buf: [4096]u8 = undefined;
     var target: ?[]const u8 = null;
     if (s.isLink()) {

@@ -35,6 +35,7 @@ const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
 const userdb = @import("../userdb.zig");
+const owners = @import("../owners.zig");
 const quotearg = @import("../quotearg.zig");
 const human = @import("../human.zig");
 const filevercmp = @import("../filevercmp.zig");
@@ -121,6 +122,9 @@ const FileInfo = struct {
     linkok: bool = false,
     acl_type: AclType = .none,
     has_capability: bool = false,
+    /// Windows only, for the long format: see owners.zig.
+    owner_user: ?[]const u8 = null,
+    owner_group: ?[]const u8 = null,
     quoted: i8 = -1,
     width: usize = 0,
 };
@@ -227,6 +231,8 @@ const Ls = struct {
     current_time_sec: i64 = std.math.minInt(i64),
     current_time_nsec: i64 = -1,
     db: ?userdb.Db = null,
+    /// Windows: the owners' names, which the user database does not have.
+    owner_names: owners.Cache = .{},
     user_cache: std.AutoHashMap(u32, ?[]const u8),
     group_cache: std.AutoHashMap(u32, ?[]const u8),
     hostname: []const u8 = "",
@@ -749,6 +755,21 @@ const Ls = struct {
         return r;
     }
 
+    /// The name to show for the owner of `f`; null shows the number.
+    fn userOf(s: *Ls, f: *const FileInfo) ?[]const u8 {
+        if (comptime owners.supported) {
+            if (!s.numeric_ids) return f.owner_user orelse "?";
+        }
+        return s.getUser(f.st.uid);
+    }
+
+    fn groupOf(s: *Ls, f: *const FileInfo) ?[]const u8 {
+        if (comptime owners.supported) {
+            if (!s.numeric_ids) return f.owner_group orelse "?";
+        }
+        return s.getGroup(f.st.gid);
+    }
+
     fn idWidth(name: ?[]const u8, id: u64) usize {
         if (name) |n| return n.len;
         return decLen(id);
@@ -959,6 +980,16 @@ const Ls = struct {
             }
         }
 
+        if (comptime owners.supported) {
+            const shown = s.format == .long and (s.print_owner or s.print_group or s.print_author);
+            if (f.stat_ok and !s.numeric_ids and (shown or s.textless())) {
+                if (s.owner_names.lookup(s.gpa, full_name, do_deref)) |found| {
+                    f.owner_user = found.user;
+                    f.owner_group = found.group;
+                }
+            }
+        }
+
         const blocks: u64 = if (f.stat_ok) f.st.blocks else 0;
         if (s.format == .long or s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
@@ -967,15 +998,15 @@ const Ls = struct {
         }
         if (s.format == .long) {
             if (s.print_owner) {
-                const w = idWidth(s.getUser(f.st.uid), f.st.uid);
+                const w = idWidth(s.userOf(f), f.st.uid);
                 if (s.owner_width < w) s.owner_width = w;
             }
             if (s.print_group) {
-                const w = idWidth(s.getGroup(f.st.gid), f.st.gid);
+                const w = idWidth(s.groupOf(f), f.st.gid);
                 if (s.group_width < w) s.group_width = w;
             }
             if (s.print_author) {
-                const w = idWidth(s.getUser(f.st.uid), f.st.uid);
+                const w = idWidth(s.userOf(f), f.st.uid);
                 if (s.author_width < w) s.author_width = w;
             }
         }
@@ -1681,9 +1712,9 @@ const Ls = struct {
         }
 
         const had_ids = s.print_owner or s.print_group or s.print_author or s.print_scontext;
-        if (s.print_owner) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.getUser(f.st.uid), f.st.uid, s.owner_width);
-        if (s.print_group) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.getGroup(f.st.gid), f.st.gid, s.group_width);
-        if (s.print_author) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.getUser(f.st.uid), f.st.uid, s.author_width);
+        if (s.print_owner) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.userOf(f), f.st.uid, s.owner_width);
+        if (s.print_group) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.groupOf(f), f.st.gid, s.group_width);
+        if (s.print_author) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.userOf(f), f.st.uid, s.author_width);
         if (s.print_scontext) s.formatUserOrGroup(f.scontext, 0, s.scontext_width);
         if (had_ids) mark = s.dired_pos;
 
@@ -1831,8 +1862,9 @@ const Ls = struct {
             e.nlink = st.nlink;
             e.uid = st.uid;
             e.gid = st.gid;
-            e.owner = s.getUser(st.uid);
-            e.group = s.getGroup(st.gid);
+            // Windows names come with the file, not from its uid.
+            e.owner = if (comptime owners.supported) f.owner_user else s.getUser(st.uid);
+            e.group = if (comptime owners.supported) f.owner_group else s.getGroup(st.gid);
             e.inode = st.ino;
             e.dev = .{ st.dev_major, st.dev_minor };
             e.rdev = .{ st.rdev_major, st.rdev_minor };
@@ -2360,6 +2392,7 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         s.group_cache.deinit();
         if (s.signals_installed) sys.restoreCaughtSignals();
         if (s.db) |*d| d.deinit();
+        s.owner_names.deinit();
         if (s.zone_loaded) s.zone.deinit();
     }
     s.ignore_patterns.appendSlice(env.gpa, o.ignore_patterns) catch {};
