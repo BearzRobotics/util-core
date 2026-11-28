@@ -91,6 +91,22 @@ by other programs (`xargs`, `find -exec`, `env`) are never expanded, as on
 Unix, and neither are those from PowerShell, so `ls.exe *.txt` gets the text
 `*.txt` there.
 
+### Not tested: whole drives
+
+`dd` on whole disks and partitions (`\\.\PhysicalDrive1`) has never been run on
+Windows, and cannot be tested in the virtual machine used for the other tests.
+It needs a real installation. Until then, do not rely on the Windows build to
+write or image a drive.
+
+### Environment variables
+
+The shell replaces variables before a program starts; util-core expands none in
+its arguments. In `cmd.exe`, quote a value that may hold spaces and keep a
+wildcard outside the quotes: `ls "%APPDATA%"\*.txt` lists the files, while
+`ls "%APPDATA%\*.txt"` looks for that very name. In a batch file a variable
+that is not set becomes empty, so check it before using it in a path to remove
+or overwrite. PowerShell replaces `$env:APPDATA` unquoted or in double quotes.
+
 ### Portable use
 
 The Windows archive `scripts/package.sh` builds can be unpacked anywhere, a
