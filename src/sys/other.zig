@@ -483,6 +483,11 @@ fn hasExecutableSuffix(name: []const u8) bool {
 
 /// FileStat from std.Io's portable Stat: no owner, device or block data
 /// (Windows has none; ids and device numbers read 0).
+/// st_blocks counts units of 512 bytes.
+fn blocksFor(bytes: u64) u64 {
+    return bytes / 512 + @intFromBool(bytes % 512 != 0);
+}
+
 fn fromIoStat(st: Io.File.Stat, name: ?[]const u8) FileStat {
     const kind = kindMode(st.kind);
     var perm: u32 = if (st.kind == .directory) 0o755 else 0o644;
@@ -565,7 +570,15 @@ pub fn fileStatAt(dir: Handle, path: []const u8, follow: bool, err: *E) ?FileSta
         err.* = errFrom(e);
         return null;
     };
-    return fromIoStat(st, path);
+    var out = fromIoStat(st, path);
+    if (comptime builtin.os.tag == .windows) {
+        // Only for what lives on a volume: opening a device or pipe to ask
+        // could disturb it.
+        if (st.kind == .file or st.kind == .directory) {
+            if (winapi.allocationSize(dir, path, follow)) |bytes| out.blocks = blocksFor(bytes);
+        }
+    }
+    return out;
 }
 
 pub fn fstatFd(fd: Handle, err: *E) ?FileStat {
@@ -581,7 +594,13 @@ pub fn fstatFd(fd: Handle, err: *E) ?FileStat {
         err.* = errFrom(e);
         return null;
     };
-    return fromIoStat(st, null);
+    var out = fromIoStat(st, null);
+    if (comptime builtin.os.tag == .windows) {
+        if (st.kind == .file or st.kind == .directory) {
+            if (winapi.allocationOfHandle(fd)) |bytes| out.blocks = blocksFor(bytes);
+        }
+    }
+    return out;
 }
 
 // ---------------------------------------------------- descriptors and files

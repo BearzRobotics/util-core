@@ -74,6 +74,7 @@ host.
 | `sync` | yes | yes | per-file sync works; plain `sync` is `Function not implemented` |
 | `df` | yes (`statfs`) | yes | total/free/available of the volume; no filesystem type or inode counts |
 | `tee -a`, `nohup.out` append | atomic `O_APPEND` | atomic `O_APPEND` | open, then seek to the end (not atomic between writers) |
+| Disk usage (`du`, `ls -s`, the `total` of `ls -l`, `stat %b`) | allocated blocks | allocated blocks | the allocation Windows reports (checked under wine only so far); each file and directory is opened once more to ask |
 | Sparse copy (`cp --sparse`, `dd conv=sparse` hole detection) | yes | yes | holes are written as data |
 | Open flags (`dd iflag=`/`oflag=` such as `append`, `dsync`, `sync`, `nonblock`, `noctty`, `nofollow`; `touch`, `truncate`, `sync` and `split` not waiting on a FIFO) | yes | yes, through `openat(2)` and `fcntl` (compile-checked); `direct` and `noatime` are ignored | ignored |
 | SELinux / extended-attribute contexts (`ls -Z`, `stat %C`, `cp --context`) | yes | not supported | not supported |

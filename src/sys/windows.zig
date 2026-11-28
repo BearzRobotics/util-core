@@ -88,6 +88,28 @@ const attributes_only: w.ACCESS_MASK = .{
     .SPECIFIC = .{ .FILE = .{ .READ_ATTRIBUTES = true, .WRITE_ATTRIBUTES = true } },
 };
 
+/// The space the file behind `handle` takes on its volume, in bytes. Less than
+/// its length for a sparse or compressed file, and zero for one so small that
+/// NTFS keeps it with its name. Null when Windows will not say.
+pub fn allocationOfHandle(handle: w.HANDLE) ?u64 {
+    var status_block: w.IO_STATUS_BLOCK = undefined;
+    var info: w.FILE.STANDARD_INFORMATION = undefined;
+    const status = w.ntdll.NtQueryInformationFile(handle, &status_block, &info, @sizeOf(w.FILE.STANDARD_INFORMATION), .Standard);
+    if (status != .SUCCESS) return null;
+    return std.math.cast(u64, info.AllocationSize);
+}
+
+/// `allocationOfHandle` of `path` in `dir`. std reads this along with the rest
+/// of a file's status and drops it.
+pub fn allocationSize(dir: w.HANDLE, path: []const u8, follow: bool) ?u64 {
+    const handle = open(dir, path, .{
+        .access = .{ .STANDARD = .{ .SYNCHRONIZE = true }, .SPECIFIC = .{ .FILE = .{ .READ_ATTRIBUTES = true } } },
+        .follow = follow,
+    }) catch return null;
+    defer w.CloseHandle(handle);
+    return allocationOfHandle(handle);
+}
+
 /// utimensat(2) of `path` in `dir`.
 pub fn setTimes(io: Io, dir: w.HANDLE, path: []const u8, access: Io.File.SetTimestamp, modify: Io.File.SetTimestamp, follow: bool) !void {
     const handle = try open(dir, path, .{ .access = attributes_only, .follow = follow });
