@@ -36,8 +36,9 @@
 # suite's test tree fails every check that lists the tree. With PLAIN=1,
 # "ln -s", mkfifo and chmod do nothing while the suites build their trees, so
 # that GNU and the Windows programs see the same files. The one name that is not
-# UTF-8 is left out of ls's tree, and find and du outputs are compared as sorted
-# lines. A check of links, FIFOs or permissions then compares nothing: its result
+# means nothing either way, and neither does the order find or du report in.
+# In ls, stat and find the Windows group name "None" counts as the Linux one.
+ A check of links, FIFOs or permissions then compares nothing: its result
 # means nothing either way, and neither does the order find or du report in.
 set -u
 
@@ -77,6 +78,7 @@ if [ "${1:-}" = --one ]; then
     # shellcheck disable=SC2016
     sandbox sh -c 'umask 022; [ "$1" = 1 ] && PATH="$2/plain:$PATH"
         case $1$5 in 1find | 1du) export ORDER_FREE=1 ;; esac
+        case $1$5 in 1ls | 1stat | 1find) GROUP_ALIAS=$(id -gn) && export GROUP_ALIAS ;; esac
         exec timeout "$3" sh "$4"' \
         sh "$PLAIN" "$LOGS" "$SUITE_TIMEOUT" "$LOGS/tree/test/test_$name.sh" "$name" > "$LOGS/$name.log" 2>&1 < /dev/null
     echo "$?" > "$LOGS/$name.status"

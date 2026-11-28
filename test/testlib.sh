@@ -147,6 +147,12 @@ run_cmp() {
         sed -E -i 's/([0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7})[0-9]{2}/\100/g' \
             "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2"
     fi
+    # Only for the Windows builds: a Windows account's group is not the Linux
+    # one (a local account's is "None"). Name it as GNU does, so that the rest
+    # of the line is still compared.
+    if [ -n "${GROUP_ALIAS:-}" ]; then
+        sed -E -i "s/\\bNone\\b/$GROUP_ALIAS/g" "$TMPDIR_CMP.oo"
+    fi
     # Only for the Windows builds, for the commands that report a directory in
     # the order the system lists it, which differs: compare the lines sorted.
     if [ -n "${ORDER_FREE:-}" ]; then
