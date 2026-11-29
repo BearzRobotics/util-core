@@ -404,12 +404,26 @@ const Checked = struct {
     // The target is only text to be stored.
     fn dirSymLink(u: ?*anyopaque, dir: Dir, target: []const u8, path: []const u8, flags: Dir.SymLinkFlags) Dir.SymLinkError!void {
         try check(u, dir, path);
+        if (comptime windows) @import("sys/windows.zig").useSymlinkPrivilege();
+        const nothing_there = if (unguarded.dirStatFile(u, dir, path, .{ .follow_symlinks = false })) |_| false else |e| e == error.FileNotFound;
         return unguarded.dirSymLink(u, dir, target, path, flags) catch |e| {
+            // std.Io makes an empty file or directory first, and leaves it
+            // behind when it cannot make a link of it.
+            if (nothing_there) removeEmpty(u, dir, path);
             // std.Io reports PRIVILEGE_NOT_HELD, and only that, this way.
             if (e == error.PermissionDenied)
                 note(unguarded, u, "Windows creates symbolic links only with administrator rights, or with Developer Mode on", .{});
             return e;
         };
+    }
+    /// Remove an empty file or directory; leave anything else.
+    fn removeEmpty(u: ?*anyopaque, dir: Dir, path: []const u8) void {
+        const st = unguarded.dirStatFile(u, dir, path, .{ .follow_symlinks = false }) catch return;
+        switch (st.kind) {
+            .directory => unguarded.dirDeleteDir(u, dir, path) catch {},
+            .file => if (st.size == 0) unguarded.dirDeleteFile(u, dir, path) catch {},
+            else => {},
+        }
     }
     fn processSpawn(u: ?*anyopaque, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
         return unguarded.processSpawn(u, options) catch |e| {

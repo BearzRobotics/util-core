@@ -39,6 +39,9 @@ Windows (still no Windows downloads):
 - Fixed: `ls` could not list files in use such as `pagefile.sys`; messages
   doubled the backslashes in paths.
 - Errors that come from missing administrator rights now say so.
+- Fixed: `ln -s` (and `cp -s`) failed from an elevated desktop prompt, saying
+  administrator rights were needed. A symbolic link that could not be made
+  left an empty file or directory under its name.
 - Fixed: `rm -r`, `rm` and `find -delete` could not remove a junction or a link
   to a directory ("Is a directory"). They remove the link and leave what it
   leads to alone.

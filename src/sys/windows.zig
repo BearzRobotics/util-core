@@ -385,6 +385,28 @@ pub fn administrator() ?bool {
     return member != 0;
 }
 
+const Luid = extern struct { low: u32, high: i32 };
+const TokenPrivileges = extern struct { count: u32, luid: Luid, attributes: u32 };
+extern "advapi32" fn OpenProcessToken(process: w.HANDLE, access: u32, token: *w.HANDLE) callconv(.winapi) c_int;
+extern "advapi32" fn LookupPrivilegeValueW(system: ?[*:0]const u16, name: [*:0]const u16, luid: *Luid) callconv(.winapi) c_int;
+extern "advapi32" fn AdjustTokenPrivileges(token: w.HANDLE, disable_all: c_int, new: *const TokenPrivileges, size: u32, previous: ?*TokenPrivileges, needed: ?*u32) callconv(.winapi) c_int;
+
+/// Switch on the right to create symbolic links, if this process holds it. An
+/// administrator's desktop prompt holds it switched off, and std.Io does not
+/// switch it on, as CreateSymbolicLinkW would. Grants nothing: a process
+/// without the right stays without it.
+pub fn useSymlinkPrivilege() void {
+    const adjust_and_query: u32 = 0x20 | 0x8;
+    var token: w.HANDLE = undefined;
+    if (OpenProcessToken(w.GetCurrentProcess(), adjust_and_query, &token) == 0) return;
+    defer w.CloseHandle(token);
+    const enabled: u32 = 0x2; // SE_PRIVILEGE_ENABLED
+    var wanted: TokenPrivileges = .{ .count = 1, .luid = undefined, .attributes = enabled };
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("SeCreateSymbolicLinkPrivilege");
+    if (LookupPrivilegeValueW(null, name, &wanted.luid) == 0) return;
+    _ = AdjustTokenPrivileges(token, 0, &wanted, 0, null, null);
+}
+
 extern "kernel32" fn SetPriorityClass(process: w.HANDLE, class: u32) callconv(.winapi) c_int;
 extern "advapi32" fn GetUserNameW(buffer: [*]u16, size: *u32) callconv(.winapi) c_int;
 

@@ -134,11 +134,13 @@ public declarations with v0.3.0 again before releasing).
   a `runas /trustlevel` prompt does not make `gsudo` elevate.
 - Wildcards are expanded after `gsudo` (it keeps the quotes), never after
   `sudo` (it loses them): `winglob.typedInCmd`.
-- Not tested: whole drives (maintainer, on a real installation); a real
-  elevation through `gsudo` or `sudo`, and "elevation required" (740): both
-  need someone signed in on the VM's desktop
-  (`C:\Users\aimgr\uc-sudo\run-me.cmd`, if still there); a user without
-  administrator rights; domain account names.
+- Real elevation through both was checked from the VM's desktop (2026-11-29).
+  An SSH session has SeCreateSymbolicLinkPrivilege switched on, a desktop
+  "administrator" prompt has it off: that hid a broken `ln -s`. Turn
+  privileges off in a test where it matters.
+- Not tested: whole drives (maintainer, on a real installation); symbolic
+  links with Developer Mode on (off on the VM: ask before changing it); a user
+  who is not an administrator; domain account names.
 - Then publish Windows archives again (`release.yml`, README, release.md).
 - VM: libvirt domain `win11`, OpenSSH, user `aimgr` (ask for the password,
   never store it). The SSH session is an administrator: keep destructive cases

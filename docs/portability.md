@@ -147,10 +147,13 @@ the command's message does:
 * opening a drive or volume (`\\.\PhysicalDrive1`), and only when the command is
   in fact not elevated.
 
-The exit status is the one GNU would give. The first and last lines were
-checked on Windows 11 from a `runas /trustlevel:0x20000` prompt, which lacks the
-rights; the second could not be produced that way and is untested, as is a user
-signed in without them.
+The exit status is the one GNU would give. All three were checked on Windows 11,
+the second from an ordinary (not elevated) desktop prompt. A user who is not an
+administrator at all is untested, and so are symbolic links with Developer Mode
+on: the line about it repeats what Microsoft documents.
+
+`ln -s` switches on the right to create links that an elevated desktop prompt
+holds switched off, as `cmd.exe`'s `mklink` does.
 
 In `cmd.exe`, wildcards work after `gsudo` (`gsudo rm *.log`): it hands the
 command line on with its quotes. They are **not** expanded after Windows'
@@ -161,11 +164,11 @@ wildcards after both in PowerShell. There, name the program with `.exe` after
 them (`gsudo rm.exe x`), since the elevated shell has its own `rm`.
 
 `gsudo` 2.6.1 was tried on Windows 11 from a prompt that already had the rights
-(wildcards, quoting, exit status, pipes, the current directory). A real switch
-to administrator rights through `gsudo`, and anything through `sudo`, are
-untested: `sudo` refuses to run in the SSH session the tests use, so both need
-someone signed in on the desktop. What is said of `sudo` and wildcards comes
-from its source.
+(wildcards, quoting, exit status, pipes, the current directory). From an
+ordinary desktop prompt, both it and Windows' `sudo` (inline mode) gave the
+command administrator rights and `ln -s` made a link; wildcards and quoting
+were checked there too, and `sudo` was seen to drop the quotes, as its source
+says.
 
 ### Not tested: whole drives
 
