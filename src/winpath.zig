@@ -208,9 +208,15 @@ fn note(vtable: *const Io.VTable, userdata: ?*anyopaque, comptime fmt: []const u
     File.stderr().writeStreamingAll(.{ .vtable = vtable, .userdata = userdata }, text) catch {};
 }
 
+/// In UTF-16 units; leaves room for the "\\??\\" std.Io may add.
+const max_link_target = 4000;
+
 pub const Error = error{ FileNotFound, NotDir, AccessDenied, NameTooLong, BadPathName, Canceled, Unexpected };
 
 fn verifyWith(vtable: *const Io.VTable, userdata: ?*anyopaque, dir: Dir, path: []const u8) Error!void {
+    // An empty name names nothing. std.Io on Windows takes it for `dir` itself,
+    // so that removing "" removed everything in the current directory.
+    if (comptime windows) if (path.len == 0) return error.FileNotFound;
     if (comptime windows) if (trimmedName(path)) |name| {
         // "Invalid argument" would not say what is wrong.
         note(vtable, userdata, "refusing '{s}': in a full path Windows drops the dots and spaces ending '{s}' " ++
@@ -233,7 +239,8 @@ fn verifyWith(vtable: *const Io.VTable, userdata: ?*anyopaque, dir: Dir, path: [
 }
 
 /// Fail unless everything before each "." and ".." in `path` (relative to
-/// `dir`) is a directory and, on Windows, no name in it would be cut short.
+/// `dir`) is a directory and, on Windows, `path` is not empty and no name in
+/// it would be cut short.
 pub fn verify(io: Io, dir: Dir, path: []const u8) Error!void {
     return verifyWith(io.vtable, io.userdata, dir, path);
 }
@@ -253,7 +260,7 @@ pub fn guard(io: Io) Io {
             "dirCreateDir",          "dirOpenDir",          "dirStatFile", "dirAccess",
             "dirCreateFile",         "dirCreateFileAtomic", "dirOpenFile", "dirRealPathFile",
             "dirDeleteFile",         "dirDeleteDir",        "dirReadLink", "dirSetFileOwner",
-            "dirSetFilePermissions", "dirSetTimestamps",
+            "dirSetFilePermissions", "dirSetTimestamps",   "dirCreateDirPath",    "dirCreateDirPathOpen",
         }) |name| @field(guarded, name) = @field(Checked, name);
         guarded.dirRename = Checked.dirRename;
         guarded.dirRenamePreserve = Checked.dirRenamePreserve;
@@ -286,6 +293,15 @@ const Checked = struct {
     fn dirCreateDir(u: ?*anyopaque, dir: Dir, path: []const u8, permissions: Dir.Permissions) Dir.CreateDirError!void {
         try check(u, dir, path);
         return unguarded.dirCreateDir(u, dir, path, permissions);
+    }
+    // These make the missing parts themselves: only the empty name is refused.
+    fn dirCreateDirPath(u: ?*anyopaque, dir: Dir, path: []const u8, permissions: Dir.Permissions) Dir.CreateDirPathError!Dir.CreatePathStatus {
+        if (path.len == 0) return error.FileNotFound;
+        return unguarded.dirCreateDirPath(u, dir, path, permissions);
+    }
+    fn dirCreateDirPathOpen(u: ?*anyopaque, dir: Dir, path: []const u8, permissions: Dir.Permissions, options: Dir.OpenOptions) Dir.CreateDirPathOpenError!Dir {
+        if (path.len == 0) return error.FileNotFound;
+        return unguarded.dirCreateDirPathOpen(u, dir, path, permissions, options);
     }
     fn dirOpenDir(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.OpenOptions) Dir.OpenError!Dir {
         try check(u, dir, path);
@@ -404,6 +420,10 @@ const Checked = struct {
     // The target is only text to be stored.
     fn dirSymLink(u: ?*anyopaque, dir: Dir, target: []const u8, path: []const u8, flags: Dir.SymLinkFlags) Dir.SymLinkError!void {
         try check(u, dir, path);
+        if (target.len == 0) return error.FileNotFound;
+        // std.Io writes the target twice into a 16 KiB buffer without looking
+        // at its length: a longer one crashed.
+        if ((std.unicode.calcWtf16LeLen(target) catch 0) > max_link_target) return error.NameTooLong;
         if (comptime windows) @import("sys/windows.zig").useSymlinkPrivilege();
         const nothing_there = if (unguarded.dirStatFile(u, dir, path, .{ .follow_symlinks = false })) |_| false else |e| e == error.FileNotFound;
         return unguarded.dirSymLink(u, dir, target, path, flags) catch |e| {
