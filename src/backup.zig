@@ -5,6 +5,7 @@
 //! the version-control argument and the suffix (see backup_args.zig).
 
 const std = @import("std");
+const winpath = @import("winpath.zig");
 const common = @import("lib/common.zig");
 const sys = @import("sys.zig");
 const Io = std.Io;
@@ -15,10 +16,11 @@ pub const Type = enum { none, simple, numbered_existing, numbered };
 const ListError = error{ OutOfMemory, ProcessFdQuotaExceeded, SystemFdQuotaExceeded, ListFailed };
 
 fn dirOf(path: []const u8) []const u8 {
-    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return ".";
+    const slash = winpath.lastSep(path) orelse return ".";
     var d = slash;
-    while (d > 0 and path[d - 1] == '/') d -= 1;
-    return if (d == 0) "/" else path[0..d];
+    while (d > 0 and winpath.isSep(path[d - 1])) d -= 1;
+    const floor = winpath.driveFloor(path);
+    return if (d < floor) path[0..floor] else if (d == 0) "/" else path[0..d];
 }
 
 /// The number of the highest existing numbered backup of `file`, as its
@@ -79,10 +81,8 @@ fn increment(arena: std.mem.Allocator, digits: []const u8) error{OutOfMemory}![]
 }
 
 fn nameFor(env: common.Env, suffix: []const u8, arena: std.mem.Allocator, from: sys.Handle, file: []const u8, btype: *Type, numbered_ok: *bool) ![]const u8 {
-    var end = file.len;
-    while (end > 1 and file[end - 1] == '/') end -= 1;
-    const f = file[0..end];
-    const base_off = if (std.mem.lastIndexOfScalar(u8, f, '/')) |s| s + 1 else 0;
+    const f = winpath.trimKeepingRoot(file);
+    const base_off = if (winpath.lastSep(f)) |s| s + 1 else 0;
     const base = f[base_off..];
     numbered_ok.* = true;
     if (btype.* == .simple) return std.fmt.allocPrint(arena, "{s}{s}", .{ f, suffix });
@@ -118,8 +118,7 @@ pub fn backupRename(env: common.Env, suffix: []const u8, arena: std.mem.Allocato
             };
             return null;
         };
-        var end = file.len;
-        while (end > 1 and file[end - 1] == '/') end -= 1;
+        const end = winpath.trimKeepingRoot(file).len;
         const flags: u32 = if (bt == .simple) 0 else sys.RENAME_NOREPLACE;
         if (sys.renameAt(dir, file[0..end], dir, name, flags)) |e| {
             if (e == .EXIST and bt != .simple) continue;

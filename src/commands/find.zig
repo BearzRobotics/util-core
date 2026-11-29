@@ -6,6 +6,7 @@
 //! actions are in src/lib/find.zig.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const cli = @import("../cli.zig");
 const sys = @import("../sys.zig");
 const find = @import("../lib/find.zig");
@@ -194,6 +195,15 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     defer expr.deinit();
+
+    // On Windows an empty argument can be lost before find starts (PowerShell
+    // does this for a program named find.exe): "find $dir -delete" would then
+    // delete everything below the current directory.
+    if (builtin.os.tag == .windows and starts.items.len == 0 and expr.deletes()) {
+        cli.warn(ctx, "refusing -delete without a starting directory; name one ('.' for the current directory). " ++
+            "A shell may have dropped an empty one", .{});
+        return 1;
+    }
 
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &.{});
     var stderr = Io.File.stderr().writerStreaming(ctx.io, &.{});

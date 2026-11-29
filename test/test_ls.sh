@@ -15,7 +15,8 @@ printf 'x' > tree/.hidden; printf 'x' > tree/c/.dot; : > tree/empty/.keep
 printf 'x' > tree/f.txt; printf 'x' > tree/g.tar.gz; printf 'x' > tree/h.c; printf 'x' > tree/h.o; printf 'x' > tree/noext
 printf 'x' > 'tree/with space'; printf 'x' > "tree/quo'te"; printf 'x' > 'tree/dq"uote'; printf 'x' > 'tree/back\slash'
 printf 'x' > "tree/$(printf 'tab\tname')"; printf 'x' > "tree/$(printf 'new\nline')"; printf 'x' > "tree/$(printf 'ctl\001x')"
-printf 'x' > "tree/$(printf 'high\351\350x')"; printf 'x' > 'tree/$dollar'; printf 'x' > 'tree/#hash'; printf 'x' > 'tree/~tilde'
+[ "${PLAIN:-0}" = 1 ] || printf 'x' > "tree/$(printf 'high\351\350x')"; # not UTF-8: no such Windows name
+printf 'x' > 'tree/$dollar'; printf 'x' > 'tree/#hash'; printf 'x' > 'tree/~tilde'
 printf 'x' > 'tree/semi;colon'; printf 'x' > 'tree/a&b'; printf 'x' > 'tree/qm?'; printf 'x' > 'tree/star*'; printf 'x' > 'tree/{'; printf 'x' > 'tree/='
 printf 'x' > 'tree/file~'; printf 'x' > 'tree/.hid~'; printf 'x' > 'tree/v1.2'; printf 'x' > 'tree/v1.10'; printf 'x' > 'tree/v1.9'
 printf 'x' > 'tree/A'; printf 'x' > 'tree/b'; printf 'x' > 'tree/B'; printf 'x' > 'tree/a1'; printf 'x' > 'tree/a10'; printf 'x' > 'tree/a2'
@@ -25,7 +26,7 @@ mkfifo tree/fifo; ln tree/f1 tree/hard; printf 'x' > tree/exec; chmod 755 tree/e
 printf 'x' > tree/suid; chmod 4755 tree/suid; printf 'x' > tree/sgid; chmod 2755 tree/sgid
 mkdir tree/sticky tree/ow tree/stow; chmod 1755 tree/sticky; chmod 777 tree/ow; chmod 1777 tree/stow
 head -c 5000 /dev/zero > tree/big; head -c 1234567 /dev/zero > tree/huge; : > tree/zero
-python3 -c "import socket; s=socket.socket(socket.AF_UNIX); s.bind('tree/sock')" 2>/dev/null || true
+[ "${PLAIN:-0}" = 1 ] || python3 -c "import socket; s=socket.socket(socket.AF_UNIX); s.bind('tree/sock')" 2>/dev/null || true
 touch -d '2001-02-03 04:05:06' tree/f1 tree/hard; touch -d '2020-06-07 08:09:10.5' tree/a tree/c
 touch -d '1 hour ago' tree/f.txt tree/big; touch -d '3 days ago' tree/h.c; touch -d '2 years ago' tree/h.o
 touch -d '1970-01-01 00:00:00' tree/zero; touch -d '2 years' tree/noext; touch -d '@4102444800' tree/huge
@@ -34,6 +35,7 @@ sleep 0.05; for i in 1 2; do for f in tree/lnk tree/dangling tree/dlnk tree/chai
 mkdir -p 'co:lon' 'sp ace'; printf x > 'co:lon/f:x'; printf x > 'sp ace/f g'
 mkdir -p loop/sub; ln -s ../../loop loop/sub/back
 cp -a tree plain; find plain -type l -delete
+windows_names_only "$W"
 N=tree
 
 printf "\n[ Basic ]\n"

@@ -7,6 +7,7 @@
 //! and backups, and reports through the `Observer`.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const paths = @import("../paths.zig");
@@ -71,7 +72,7 @@ pub fn run(env: Env, options: Options, sources: []const []const u8, target: Targ
     switch (target) {
         .dir => |d| for (sources) |src| {
             const base = baseName(src);
-            const dest = if (std.mem.endsWith(u8, d, "/"))
+            const dest = if (d.len > 0 and winpath.isSep(d[d.len - 1]))
                 try std.fmt.allocPrint(env.gpa, "{s}{s}", .{ d, base })
             else
                 try std.fmt.allocPrint(env.gpa, "{s}/{s}", .{ d, base });
@@ -86,10 +87,8 @@ pub fn run(env: Env, options: Options, sources: []const []const u8, target: Targ
 }
 
 pub fn baseName(p: []const u8) []const u8 {
-    var end = p.len;
-    while (end > 1 and p[end - 1] == '/') end -= 1;
-    const s = p[0..end];
-    const idx = std.mem.lastIndexOfScalar(u8, s, '/') orelse return s;
+    const s = winpath.trimKeepingRoot(p);
+    const idx = winpath.lastSep(s) orelse return s;
     return if (idx + 1 < s.len) s[idx + 1 ..] else s;
 }
 
@@ -209,7 +208,7 @@ fn sameEntry(a: []const u8, b: []const u8) bool {
 fn relativeSymlinkTarget(env: Env, src: []const u8, dest: []const u8) ?[]u8 {
     const src_abs = paths.resolve(env, src, .missing) catch return null;
     defer env.gpa.free(src_abs);
-    const dest_dir_part = if (std.mem.lastIndexOfScalar(u8, dest, '/')) |i| (if (i == 0) "/" else dest[0..i]) else ".";
+    const dest_dir_part = if (winpath.lastSep(dest)) |i| dest[0..@max(if (i == 0) 1 else i, winpath.driveFloor(dest))] else ".";
     const dir_abs = paths.resolve(env, dest_dir_part, .missing) catch return null;
     defer env.gpa.free(dir_abs);
     return paths.relativeTo(env.gpa, src_abs, dir_abs) catch null;

@@ -5,6 +5,7 @@ const commands = @import("commands.zig");
 
 test {
     _ = @import("cli.zig");
+    _ = @import("winpath.zig");
     _ = @import("quote.zig");
     _ = @import("commands/dircolors.zig");
     _ = @import("commands/head.zig");
@@ -142,6 +143,8 @@ test {
     _ = @import("dirat.zig");
     _ = @import("posixacl.zig");
     _ = @import("programpath.zig");
+    _ = @import("winglob.zig");
+    _ = @import("owners.zig");
     _ = @import("bytes.zig");
     _ = @import("multisearch.zig");
     _ = @import("hash.zig");

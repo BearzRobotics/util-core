@@ -17,6 +17,7 @@
 //! standard input) is read through that file's descriptor.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const LX = std.os.linux;
 const common = @import("common.zig");
@@ -2244,7 +2245,7 @@ fn globHit(pat: []const u8, name: []const u8, base: []const u8, cmdline: bool) b
         if (fnmatch.match(pat, name, .{})) return true;
         // match any trailing sequence of components
         var i: usize = 0;
-        while (std.mem.indexOfScalarPos(u8, name, i, '/')) |k| {
+        while (winpath.nextSep(name, i)) |k| {
             if (fnmatch.match(pat, name[k + 1 ..], .{})) return true;
             i = k + 1;
         }
@@ -2256,10 +2257,8 @@ fn dirExcluded(g: *G, name: []const u8, base: []const u8, cmdline: bool) bool {
     for (g.o.exclude_dirs) |p| {
         var pp = p;
         while (pp.len > 1 and pp[pp.len - 1] == '/') pp = pp[0 .. pp.len - 1];
-        var nm = name;
-        while (nm.len > 1 and nm[nm.len - 1] == '/') nm = nm[0 .. nm.len - 1];
-        var bs = base;
-        while (bs.len > 1 and bs[bs.len - 1] == '/') bs = bs[0 .. bs.len - 1];
+        const nm = winpath.trimKeepingRoot(name);
+        const bs = winpath.trimKeepingRoot(base);
         if (globHit(pp, nm, bs, cmdline)) return true;
     }
     return false;
@@ -2663,7 +2662,7 @@ fn grepFile(g: *G, parent: ?*dirat.Level, name: []const u8, display: []const u8,
     const skip_devices = o.devices == .skip or (o.devices == .read_cmdline and in_dir);
     if (is_dev and skip_devices) return false;
     if (!cmdline or true) {
-        const base = if (std.mem.lastIndexOfScalar(u8, display, '/')) |k| display[k + 1 ..] else display;
+        const base = if (winpath.lastSep(display)) |k| display[k + 1 ..] else display;
         if (g.o.globs.len > 0 and matchGlobs(g, display, base, cmdline and !in_dir)) return false;
     }
     if (in_dir and !rgFileOk(g, display, false)) return false;
@@ -2770,11 +2769,11 @@ fn sortEntLess(ctx: *const G, a: SortEnt, b: SortEnt) bool {
 /// Search the directory `name` in `parent`, which `seen` describes.
 fn grepDir(g: *G, parent: ?*dirat.Level, name: []const u8, seen: sys.FileStat, display: []const u8, cmdline: bool) Err!bool {
     const o = &g.o;
-    if (dirExcluded(g, display, if (std.mem.lastIndexOfScalar(u8, display, '/')) |k| display[k + 1 ..] else display, cmdline)) return false;
+    if (dirExcluded(g, display, if (winpath.lastSep(display)) |k| display[k + 1 ..] else display, cmdline)) return false;
     if (o.include_dirs.len > 0) {
         var nm = display;
-        while (nm.len > 1 and nm[nm.len - 1] == '/') nm = nm[0 .. nm.len - 1];
-        if (!dirIncluded(g, if (std.mem.lastIndexOfScalar(u8, nm, '/')) |k| nm[k + 1 ..] else nm)) return false;
+        nm = winpath.trimKeepingRoot(nm);
+        if (!dirIncluded(g, if (winpath.lastSep(nm)) |k| nm[k + 1 ..] else nm)) return false;
     }
     var any = false;
     const id: DirId = .{ .dev_major = seen.dev_major, .dev_minor = seen.dev_minor, .ino = seen.ino };

@@ -225,6 +225,9 @@ fn restyled(r: *Restyled, style_in: Style, elide_flag: bool) Allocator.Error!voi
                     if (st == .shell_always) {
                         if (elide_outer_quotes) return force(r, start, st, backslash_escapes);
                         next = .store_c;
+                    } else if (@import("builtin").os.tag == .windows and (st == .locale or st == .clocale)) {
+                        // A separator in a message: shown once.
+                        next = .store_c;
                     } else if (backslash_escapes and elide_outer_quotes and quote_string.len != 0) {
                         next = .store_c;
                     } else {

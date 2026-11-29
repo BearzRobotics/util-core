@@ -82,7 +82,7 @@ fn runEditor(context: ?*anyopaque, gpa: std.mem.Allocator, text: []const u8) ?[]
         sys.restoreCaughtSignals();
         if (caught) |sig| if (sig != sys.signo.INT) sys.deliverCaughtSignal(sig);
     }
-    const path = subprog.privateCopy(env, arena.allocator(), cli.getenv(ctx, "TMPDIR"), "sdiff", text) catch |e| {
+    const path = subprog.privateCopy(env, arena.allocator(), cli.tempDirectory(ctx), "sdiff", text) catch |e| {
         cli.warn(ctx, "cannot create a temporary file: {s}", .{cli.errText(e)});
         return null;
     };
@@ -253,7 +253,9 @@ pub fn main(ctx: cli.Context) u8 {
         argv.appendSlice(arena, &.{ "-y", "--", ops[0], ops[1] }) catch return 2;
         const st = subprog.inherit(senv, argv.items);
         if (st == 126 or st == 127) {
-            cli.warn(ctx, "{s}: {s}", .{ program, if (st == 127) "No such file or directory" else "Permission denied" });
+            // Windows does not say why a file cannot be started.
+            const denied = if (@import("builtin").os.tag == .windows) "could not be invoked" else "Permission denied";
+            cli.warn(ctx, "{s}: {s}", .{ program, if (st == 127) "No such file or directory" else denied });
             return 2;
         }
         return if (st >= subprog.abnormal) 2 else @intCast(st);

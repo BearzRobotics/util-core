@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! basename: strip directory and suffix (library form, decision 0004).
 //!
-//! Only '/' is treated as a separator (also on Windows; backslash handling is
-//! not yet specified for this command).
+//! '/' separates names; on Windows '\' does too, and a drive ("C:") is not
+//! part of the name that follows it.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 
@@ -30,11 +31,12 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer) 
 /// borrows from `path`. A suffix equal to the whole name is not removed.
 pub fn baseName(path: []const u8, suffix: ?[]const u8) []const u8 {
     if (path.len == 0) return path;
-    var end = path.len;
-    while (end > 1 and path[end - 1] == '/') end -= 1;
-    if (end == 1 and path[0] == '/') return path[0..1]; // all slashes -> "/"
-    const start = if (std.mem.lastIndexOfScalar(u8, path[0..end], '/')) |s| s + 1 else 0;
-    var name = path[start..end];
+    const t = winpath.trimKeepingRoot(path);
+    if (t.len == 1 and winpath.isSep(t[0])) return t; // all slashes -> "/"
+    if (winpath.driveFloor(t) == t.len and t.len > 0) return t[2..]; // "C:\"
+    var start: usize = if (winpath.lastSep(t)) |s| s + 1 else 0;
+    if (start == 0 and t.len > 2 and winpath.hasDrive(t)) start = 2;
+    var name = t[start..];
     if (suffix) |suf| {
         if (suf.len > 0 and suf.len < name.len and std.mem.endsWith(u8, name, suf)) {
             name = name[0 .. name.len - suf.len];

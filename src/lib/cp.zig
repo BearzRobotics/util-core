@@ -11,6 +11,7 @@
 //! `copy.Sink`.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const copy = @import("../copy.zig");
 const backup = @import("../backup.zig");
@@ -112,16 +113,12 @@ pub fn run(env: Env, x: Options, sources: []const []const u8, params: Params, si
 }
 
 pub fn stripTrailingSlashes(s: []const u8) []const u8 {
-    var end = s.len;
-    while (end > 1 and s[end - 1] == '/') end -= 1;
-    return s[0..end];
+    return winpath.trimKeepingRoot(s);
 }
 
 fn lastComponent(path: []const u8) []const u8 {
-    var end = path.len;
-    while (end > 1 and path[end - 1] == '/') end -= 1;
-    const t = path[0..end];
-    const slash = std.mem.lastIndexOfScalar(u8, t, '/');
+    const t = winpath.trimKeepingRoot(path);
+    const slash = winpath.lastSep(t);
     return if (slash) |s| t[s + 1 ..] else t;
 }
 
@@ -137,7 +134,7 @@ fn copyBelow(c: *copy.Copier, source: []const u8, dst_name: []const u8, seen: sy
     }
     defer _ = dirat.leave(&level);
     var name = dst_name[dir_name.len..];
-    while (name.len > 0 and name[0] == '/') name = name[1..];
+    while (name.len > 0 and winpath.isSep(name[0])) name = name[1..];
     return c.copyAt(source, .{ .dir = &level, .name = name }, dst_name, @intFromBool(new_dst), into_self, rename_succeeded);
 }
 
@@ -169,7 +166,7 @@ fn makeDirParents(c: *copy.Copier, dst_name: []const u8, src: []const u8, attr_l
     if (dirlen <= src_offset) return true;
     const dst_dir = dst_name[0..dirlen];
     var rel_start: usize = src_offset;
-    while (rel_start < dst_name.len and dst_name[rel_start] == '/') rel_start += 1;
+    while (rel_start < dst_name.len and winpath.isSep(dst_name[rel_start])) rel_start += 1;
     const have = sys.fileStat(dst_dir, true, &e);
     if (have == null) {
         var slash = rel_start;
@@ -178,7 +175,7 @@ fn makeDirParents(c: *copy.Copier, dst_name: []const u8, src: []const u8, attr_l
             return false;
         };
         defer _ = sys.closeFd(above);
-        while (std.mem.indexOfScalarPos(u8, dst_name, slash, '/')) |sl| {
+        while (winpath.nextSep(dst_name, slash)) |sl| {
             const dir_part = dst_name[0..sl];
             const name = dst_name[slash..sl];
             const src_part = dst_name[src_offset..sl];
@@ -257,7 +254,7 @@ fn makeDirParents(c: *copy.Copier, dst_name: []const u8, src: []const u8, attr_l
             if (wanted_here) attr_list.items[0].made = entered;
             parent_dir.* = entered;
             slash = sl + 1;
-            while (slash < dst_name.len and dst_name[slash] == '/') slash += 1;
+            while (slash < dst_name.len and winpath.isSep(dst_name[slash])) slash += 1;
         }
     } else if (!have.?.isDir()) {
         warn(c, "{f} exists but is not a directory", .{quote.quoteA(dst_dir)});
@@ -270,12 +267,10 @@ fn makeDirParents(c: *copy.Copier, dst_name: []const u8, src: []const u8, attr_l
 }
 
 fn dirLen(path: []const u8) usize {
-    var end = path.len;
-    while (end > 1 and path[end - 1] == '/') end -= 1;
-    const slash = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse return 0;
+    const slash = winpath.lastSep(winpath.trimKeepingRoot(path)) orelse return 0;
     var d = slash;
-    while (d > 1 and path[d - 1] == '/') d -= 1;
-    return if (d == 0) 1 else d;
+    while (d > 1 and winpath.isSep(path[d - 1])) d -= 1;
+    return @max(if (d == 0) 1 else d, winpath.driveFloor(path));
 }
 
 /// `src` is the source name that the end of `dst_name` repeats.

@@ -69,7 +69,7 @@ pub fn main(ctx: cli.Context) u8 {
         .tmpdir_t = tmpdir_t,
         .dir = dir_opt,
     };
-    const prepared = mktemp.prepare(a, opts, cli.getenv(ctx, "TMPDIR")) catch return 1;
+    const prepared = mktemp.prepare(a, opts, cli.tempDirectory(ctx)) catch return 1;
     const plan = switch (prepared) {
         .ok => |pl| pl,
         .bad => |problem| {

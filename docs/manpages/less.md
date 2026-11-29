@@ -87,4 +87,4 @@ cat(1), docs/compatibility/less.md
 
 # VERSION
 
-This manual describes util-core 0.3.0.
+This manual describes util-core 0.3.1.

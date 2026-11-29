@@ -10,6 +10,7 @@
 //! directory with mode 0700 minus umask; on EEXIST another name is tried.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const sys = @import("../sys.zig");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -74,7 +75,7 @@ pub fn prepare(arena: std.mem.Allocator, opts: Options, tmpdir_env: ?[]const u8)
     var suffix: []const u8 = undefined;
     var body: []const u8 = undefined; // template without the suffix
     if (opts.suffix) |s| {
-        if (std.mem.indexOfScalar(u8, s, '/') != null) return .{ .bad = .{ .suffix_has_slash = s } };
+        if (winpath.lastSep(s) != null) return .{ .bad = .{ .suffix_has_slash = s } };
         if (template.len == 0 or template[template.len - 1] != 'X') return .{ .bad = .{ .suffix_needs_x = template } };
         body = template;
         suffix = s;
@@ -83,7 +84,7 @@ pub fn prepare(arena: std.mem.Allocator, opts: Options, tmpdir_env: ?[]const u8)
         const end = if (last_x) |i| i + 1 else template.len;
         body = template[0..end];
         suffix = template[end..];
-        if (std.mem.indexOfScalar(u8, suffix, '/') != null) return .{ .bad = .{ .suffix_has_slash = suffix } };
+        if (winpath.lastSep(suffix) != null) return .{ .bad = .{ .suffix_has_slash = suffix } };
     }
     var xs: usize = 0;
     while (xs < body.len and body[body.len - 1 - xs] == 'X') xs += 1;
@@ -96,12 +97,12 @@ pub fn prepare(arena: std.mem.Allocator, opts: Options, tmpdir_env: ?[]const u8)
         var dir: []const u8 = undefined;
         if (opts.tmpdir_t) {
             dir = env_dir orelse (opt_dir orelse "/tmp");
-            if (std.mem.indexOfScalar(u8, template, '/') != null) return .{ .bad = .{ .template_has_slash = template } };
+            if (winpath.lastSep(template) != null) return .{ .bad = .{ .template_has_slash = template } };
         } else {
             dir = opt_dir orelse (env_dir orelse "/tmp");
-            if (template.len > 0 and template[0] == '/') return .{ .bad = .{ .template_absolute = template } };
+            if (std.fs.path.isAbsolute(template) or winpath.hasDrive(template)) return .{ .bad = .{ .template_absolute = template } };
         }
-        const sep: []const u8 = if (dir[dir.len - 1] == '/') "" else "/";
+        const sep: []const u8 = if (winpath.isSep(dir[dir.len - 1])) "" else std.fs.path.sep_str;
         full = try std.fmt.allocPrint(arena, "{s}{s}{s}{s}", .{ dir, sep, body, suffix });
     } else {
         full = try std.fmt.allocPrint(arena, "{s}{s}", .{ body, suffix });

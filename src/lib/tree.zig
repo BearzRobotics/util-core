@@ -12,6 +12,7 @@
 //! the executable always did.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const fu = @import("fu_common.zig");
 const sys = @import("../sys.zig");
@@ -454,7 +455,7 @@ noinline fn listDir(t: *T, level: *dirat.Level, path: []const u8, err: *LX.E) ?[
     for (raw) |r| {
         if (std.mem.eql(u8, r.name, ".") or std.mem.eql(u8, r.name, "..")) continue;
         if (!t.o.all and r.name.len > 0 and r.name[0] == '.') continue;
-        const base = if (path.len > 1 and path[path.len - 1] == '/') path[0 .. path.len - 1] else path;
+        const base = if (path.len > 1 and winpath.isSep(path[path.len - 1])) path[0 .. path.len - 1] else path;
         const child = (if (std.mem.eql(u8, base, "/"))
             std.fmt.allocPrint(t.gpa, "/{s}", .{r.name})
         else

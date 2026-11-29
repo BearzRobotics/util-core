@@ -8,6 +8,7 @@
 //! destination is still what it was. gnulib's force-link.c does the same.
 
 const std = @import("std");
+const winpath = @import("winpath.zig");
 const Io = std.Io;
 const sys = @import("sys.zig");
 const E = sys.E;
@@ -26,8 +27,8 @@ const template = "CuXXXXXX";
 /// `dest` is resolved from the open directory `dest_dir` (`sys.cwdFd()` for a
 /// path). Null on success, else the error, with `dest` unchanged.
 pub fn replace(io: Io, source: []const u8, dest_dir: sys.Handle, dest: []const u8, kind: Kind) ?E {
-    const trimmed = std.mem.trimEnd(u8, dest, "/");
-    const dir_len = if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |slash| slash + 1 else 0;
+    const trimmed = std.mem.trimEnd(u8, dest, winpath.separators);
+    const dir_len = if (winpath.lastSep(trimmed)) |slash| slash + 1 else 0;
     var buf: [4096]u8 = undefined;
     if (dir_len + template.len > buf.len) return .NAMETOOLONG;
     @memcpy(buf[0..dir_len], dest[0..dir_len]);

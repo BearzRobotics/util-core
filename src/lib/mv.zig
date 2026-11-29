@@ -10,6 +10,7 @@
 //! module moves each source (rename, or copy and remove across devices).
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const copy = @import("../copy.zig");
@@ -76,16 +77,14 @@ pub fn run(env: Env, x: Options, sources: []const []const u8, params: Params, si
 }
 
 fn stripSlashes(s: []const u8) []const u8 {
-    var end = s.len;
-    while (end > 1 and s[end - 1] == '/') end -= 1;
-    return s[0..end];
+    return winpath.trimKeepingRoot(s);
 }
 
 fn lastComponent(path: []const u8) []const u8 {
     // GNU last_component keeps trailing slashes (they are stripped later).
     var i = path.len;
-    while (i > 0 and path[i - 1] == '/') i -= 1;
-    const start = if (std.mem.lastIndexOfScalar(u8, path[0..i], '/')) |s| s + 1 else 0;
+    while (i > 0 and winpath.isSep(path[i - 1])) i -= 1;
+    const start = if (winpath.lastSep(path[0..i])) |s| s + 1 else 0;
     return path[start..path.len];
 }
 

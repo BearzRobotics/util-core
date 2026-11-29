@@ -4,6 +4,7 @@
 //! Reference: GNU coreutils manual "realpath invocation" (9.7).
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const paths = @import("../paths.zig");
@@ -54,9 +55,11 @@ pub const Result = struct {
 };
 
 pub fn isBelow(path: []const u8, base: []const u8) bool {
-    if (std.mem.eql(u8, base, "/")) return true;
-    if (!std.mem.startsWith(u8, path, base)) return false;
-    return path.len == base.len or path[base.len] == '/';
+    const starts = if (@import("builtin").os.tag == .windows) std.ascii.startsWithIgnoreCase(path, base) else std.mem.startsWith(u8, path, base);
+    if (!starts) return false;
+    // A root ends in a separator of its own.
+    if (base.len > 0 and winpath.isSep(base[base.len - 1])) return true;
+    return path.len == base.len or winpath.isSep(path[base.len]);
 }
 
 /// Resolve each name and write it to `out`.

@@ -11,6 +11,7 @@
 //! depends on the control flow) and routed by the caller.
 
 const std = @import("std");
+const winpath = @import("winpath.zig");
 const builtin = @import("builtin");
 const common = @import("lib/common.zig");
 const quote = @import("quote.zig");
@@ -158,7 +159,7 @@ fn examine(dst: Entry, follow: bool, is_link: *bool, e: *E) ?sys.FileStat {
     const own = dst.stat(false, e) orelse return null;
     is_link.* = own.isLink();
     // A trailing slash makes even lstat follow the link.
-    const bare = std.mem.trimEnd(u8, dst.name, "/");
+    const bare = std.mem.trimEnd(u8, dst.name, winpath.separators);
     if (bare.len != dst.name.len and bare.len > 0) {
         var ignored: E = .SUCCESS;
         if (sys.fileStatAt(dst.fd(), bare, false, &ignored)) |l| is_link.* = l.isLink();
@@ -304,10 +305,8 @@ pub const Copier = struct {
     }
 
     fn lastComponent(path: []const u8) []const u8 {
-        var end = path.len;
-        while (end > 0 and path[end - 1] == '/') end -= 1;
-        const trimmed = path[0..end];
-        const slash = std.mem.lastIndexOfScalar(u8, trimmed, '/');
+        const trimmed = std.mem.trimEnd(u8, path, winpath.separators);
+        const slash = winpath.lastSep(trimmed);
         return if (slash) |s| trimmed[s + 1 ..] else trimmed;
     }
 
@@ -328,12 +327,11 @@ pub const Copier = struct {
     }
 
     fn dirOf(path: []const u8) []const u8 {
-        var end = path.len;
-        while (end > 0 and path[end - 1] == '/') end -= 1;
-        const slash = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse return ".";
+        const slash = winpath.lastSep(std.mem.trimEnd(u8, path, winpath.separators)) orelse return ".";
         var d = slash;
-        while (d > 0 and path[d - 1] == '/') d -= 1;
-        return if (d == 0) "/" else path[0..d];
+        while (d > 0 and winpath.isSep(path[d - 1])) d -= 1;
+        const floor = winpath.driveFloor(path);
+        return if (d < floor) path[0..floor] else if (d == 0) "/" else path[0..d];
     }
 
     fn recordFile(c: *Copier, map: *std.AutoHashMap(DevIno, std.ArrayList([]const u8)), name: []const u8, st: sys.FileStat) void {
@@ -421,6 +419,13 @@ pub const Copier = struct {
         const x = &c.x;
         const same = sameInode(src_sb, dst_sb);
         return_now.* = false;
+        // Where names differ in case alone and mean one file, mv changes how
+        // it is spelled. (With one link, one file is one directory entry.)
+        if (builtin.os.tag == .windows and x.move_mode and same and src_sb.nlink == 1) {
+            const old = std.fs.path.basename(src.name);
+            const new = std.fs.path.basename(dst.name);
+            if (!std.mem.eql(u8, old, new) and std.ascii.eqlIgnoreCase(old, new)) return true;
+        }
         if (same and x.hard_link) {
             return_now.* = true;
             return true;
@@ -684,8 +689,8 @@ pub const Copier = struct {
                         var berr: E = .SUCCESS;
                         if (backup.backupRename(c.env, c.x.backup_suffix, c.a(), dst.fd(), dst.name, x.backup_type, &berr)) |b| {
                             // The same new ending on the path.
-                            const old = std.mem.trimEnd(u8, dst.name, "/").len;
-                            const shown = std.fmt.allocPrint(c.a(), "{s}{s}", .{ std.mem.trimEnd(u8, dst_name, "/"), b[old..] }) catch b;
+                            const old = std.mem.trimEnd(u8, dst.name, winpath.separators).len;
+                            const shown = std.fmt.allocPrint(c.a(), "{s}{s}", .{ std.mem.trimEnd(u8, dst_name, winpath.separators), b[old..] }) catch b;
                             dst_backup = .{ .name = b, .path = shown };
                         } else if (berr != .NOENT) {
                             c.errno("cannot backup {f}", .{quote.quoteA(dst_name)}, berr);

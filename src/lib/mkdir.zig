@@ -16,6 +16,7 @@
 //! an error. SELinux/SMACK contexts are not supported.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const sys = @import("../sys.zig");
 const dirat = @import("../dirat.zig");
 const mode_mod = @import("../mode.zig");
@@ -72,11 +73,11 @@ pub fn makeOne(env: Env, path: []const u8, options: Options, observer: Observer)
     if (options.parents) {
         // Walk the prefixes of the path, creating the missing ones.
         const trimmed = trimSlashes(path);
-        var idx: usize = 0;
+        var idx: usize = winpath.rootEnd(trimmed);
         while (idx < trimmed.len) {
             // End of the next component (skip leading slashes first).
-            while (idx < trimmed.len and trimmed[idx] == '/') idx += 1;
-            while (idx < trimmed.len and trimmed[idx] != '/') idx += 1;
+            while (idx < trimmed.len and winpath.isSep(trimmed[idx])) idx += 1;
+            while (idx < trimmed.len and !winpath.isSep(trimmed[idx])) idx += 1;
             const prefix = trimmed[0..idx];
             const is_last = idx >= trimmed.len;
             if (is_last) break;
@@ -160,9 +161,7 @@ fn setNewMode(spot: dirat.Spot, create_mode: u16, mode: u16, decided: u16) ?sys.
 }
 
 fn trimSlashes(p: []const u8) []const u8 {
-    var end = p.len;
-    while (end > 1 and p[end - 1] == '/') end -= 1;
-    return p[0..end];
+    return winpath.trimKeepingRoot(p);
 }
 
 test "trimSlashes" {

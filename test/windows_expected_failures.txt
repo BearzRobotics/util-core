@@ -1,0 +1,4 @@
+# Checks of the Linux suites that cannot pass on Windows (scripts/run-suites-wine.sh).
+# One line each: suite, check name, reason, separated by tabs. A name ending in
+# "*" matches every check that starts that way. Only what Windows cannot do
+# belongs here, never a fault of util-core: a fault stays a failure until fixed.

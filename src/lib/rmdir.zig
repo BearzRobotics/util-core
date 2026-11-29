@@ -9,6 +9,7 @@
 //! "Directory not empty" failures.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 
@@ -70,21 +71,20 @@ pub fn removeOne(env: Env, path: []const u8, is_parent: bool, options: Options, 
 /// rmdir(".") is EINVAL; the standard library treats that as a programmer
 /// bug and panics, so report it ourselves.
 fn endsWithDot(path: []const u8) bool {
-    var end = path.len;
-    while (end > 1 and path[end - 1] == '/') end -= 1;
-    const p = path[0..end];
-    return std.mem.eql(u8, p, ".") or std.mem.endsWith(u8, p, "/.");
+    const p = winpath.trimKeepingRoot(path);
+    if (p.len == 0 or p[p.len - 1] != '.') return false;
+    return p.len == 1 or winpath.isSep(p[p.len - 2]);
 }
 
 /// The directory name of `path` after dropping trailing slashes, or null when
 /// no '/' remains (GNU rmdir -p stops there).
 pub fn parentOf(path: []const u8) ?[]const u8 {
-    var end = path.len;
-    while (end > 1 and path[end - 1] == '/') end -= 1;
-    while (end > 0 and path[end - 1] != '/') end -= 1;
+    var end = winpath.trimKeepingRoot(path).len;
+    while (end > 0 and !winpath.isSep(path[end - 1])) end -= 1;
     if (end == 0) return null;
-    while (end > 1 and path[end - 1] == '/') end -= 1;
-    if (end == 1 and path[0] == '/') return null; // "/" itself is never removed
+    while (end > 1 and winpath.isSep(path[end - 1])) end -= 1;
+    // A root ("/", on Windows also a drive or a share) is never removed.
+    if (end <= winpath.rootEnd(path)) return null;
     return path[0..end];
 }
 

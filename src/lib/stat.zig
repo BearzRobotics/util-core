@@ -11,6 +11,7 @@
 //! are in src/commands/stat.zig.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const quotearg = @import("../quotearg.zig");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -19,6 +20,7 @@ const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
 const userdb = @import("../userdb.zig");
+const owners = @import("../owners.zig");
 const fileinfo = @import("../fileinfo.zig");
 
 pub const Env = common.Env;
@@ -104,6 +106,8 @@ const Ctx = struct {
     observer: common.Observer(Event),
     zone: tzmod.Zone,
     db: ?userdb.Db = null,
+    /// Windows: the owners' names, which the user database does not have.
+    owner_names: owners.Cache = .{},
     follow: bool = false,
     printf_mode: bool = false,
     quoting: []const u8 = "literal",
@@ -352,15 +356,25 @@ fn printStat(s: *Ctx, spec: []const u8, mod: u8, m: u8, filename: []const u8, st
         'h' => outNum(out, f, st.nlink, 10, false),
         'u' => outNum(out, f, st.uid, 10, false),
         'U' => {
-            if (s.db == null) s.db = userdb.Db.load(gpa, s.env.io);
-            const u = s.db.?.userByUid(st.uid);
-            padStr(out, f, if (u) |x| x.name else "UNKNOWN");
+            if (comptime owners.supported) {
+                const found = s.owner_names.lookup(s.env.gpa, filename, follow);
+                padStr(out, f, (if (found) |x| x.user else null) orelse "UNKNOWN");
+            } else {
+                if (s.db == null) s.db = userdb.Db.load(gpa, s.env.io);
+                const u = s.db.?.userByUid(st.uid);
+                padStr(out, f, if (u) |x| x.name else "UNKNOWN");
+            }
         },
         'g' => outNum(out, f, st.gid, 10, false),
         'G' => {
-            if (s.db == null) s.db = userdb.Db.load(gpa, s.env.io);
-            const g = s.db.?.groupByGid(st.gid);
-            padStr(out, f, if (g) |x| x.name else "UNKNOWN");
+            if (comptime owners.supported) {
+                const found = s.owner_names.lookup(s.env.gpa, filename, follow);
+                padStr(out, f, (if (found) |x| x.group else null) orelse "UNKNOWN");
+            } else {
+                if (s.db == null) s.db = userdb.Db.load(gpa, s.env.io);
+                const g = s.db.?.groupByGid(st.gid);
+                padStr(out, f, if (g) |x| x.name else "UNKNOWN");
+            }
         },
         'm' => fail = outMountPoint(s, f, filename, st),
         's' => outNum(out, f, st.size, 10, false),
@@ -428,6 +442,12 @@ fn outMountPoint(s: *Ctx, f: Flags, filename: []const u8, st: *const sys.FileSta
         return true;
     };
     path.appendSlice(gpa, real_buf[0..real_len]) catch return true;
+    if (@import("builtin").os.tag == .windows) {
+        // The root of the drive or share: folders a volume is mounted on are
+        // not told apart (every device number is 0).
+        padStr(&s.out, f, path.items[0..winpath.rootEnd(path.items)]);
+        return false;
+    }
     var dev_major = st.dev_major;
     var dev_minor = st.dev_minor;
     if (is_link) {
@@ -593,8 +613,13 @@ fn writeJsonLine(s: *Ctx, name: []const u8, st: ?*const sys.FileStat, fs: ?*cons
         if (link_of) |l| {
             if (Io.Dir.cwd().readLink(s.env.io, l, &lbuf)) |n| target = lbuf[0..n] else |_| {}
         }
-        const user = if (s.db.?.userByUid(sp.uid)) |u| u.name else null;
-        const group = if (s.db.?.groupByGid(sp.gid)) |g| g.name else null;
+        var user: ?[]const u8 = if (s.db.?.userByUid(sp.uid)) |u| u.name else null;
+        var group: ?[]const u8 = if (s.db.?.groupByGid(sp.gid)) |g| g.name else null;
+        if (comptime owners.supported) {
+            const found = s.owner_names.lookup(s.env.gpa, name, !sp.isLink());
+            user = if (found) |x| x.user else null;
+            group = if (found) |x| x.group else null;
+        }
         fileinfo.writeJson(&aw.writer, name, sp, target, user, group) catch return;
     }
     s.out.write(aw.written());
@@ -667,6 +692,7 @@ pub fn run(env: Env, options: Options, names: []const []const u8, writer: *Io.Wr
     };
     defer s.zone.deinit();
     defer if (s.db) |*d| d.deinit();
+    defer s.owner_names.deinit();
     s.printf_mode = options.printf_mode;
     s.follow = options.follow;
     s.quoting = options.quoting;

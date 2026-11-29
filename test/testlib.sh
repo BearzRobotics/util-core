@@ -116,6 +116,15 @@ run_test_file() {
     fi
 }
 
+# For the plain trees of run-suites-wine.sh: remove what Windows cannot have
+# under its name. Wine lists such a file but cannot open it, which fails every
+# check that walks the tree.
+windows_names_only() {
+    [ "${PLAIN:-0}" = 1 ] || return 0
+    find "$1" -depth \( -name '*[<>:"|?*\\]*' -o -name '*[[:cntrl:]]*' -o -name '*.' -o -name '* ' \) \
+        ! -name . ! -name .. -exec rm -r -- {} +
+}
+
 # run_cmp DESCRIPTION ARG...
 # Compares stdout, stderr and exit status separately. Stdin comes from the file
 # named by $CMP_STDIN (default /dev/null). GNU runs with LC_ALL=C so its quotes
@@ -132,6 +141,23 @@ run_cmp() {
     LC_ALL="${CMP_LOCALE:-C}" gnu "$@" < "$in" > "$TMPDIR_CMP.go" 2> "$TMPDIR_CMP.ge"; gx=$?
     LC_ALL="${CMP_LOCALE:-C}" ours "$@" < "$in" > "$TMPDIR_CMP.oo" 2> "$TMPDIR_CMP.oe"; ox=$?
     norm_err < "$TMPDIR_CMP.ge" > "$TMPDIR_CMP.ge2"; norm_err < "$TMPDIR_CMP.oe" > "$TMPDIR_CMP.oe2"
+    # Only for the Windows builds (run-suites-wine.sh): file times there have
+    # 100 ns steps, so the last two of nine digits are dropped on both sides.
+    if [ -n "${COARSE_TIMES:-}" ]; then
+        sed -E -i 's/([0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7})[0-9]{2}/\100/g' \
+            "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2"
+    fi
+    # Only for the Windows builds: a Windows account's group is not the Linux
+    # one (a local account's is "None"). Name it as GNU does, so that the rest
+    # of the line is still compared.
+    if [ -n "${GROUP_ALIAS:-}" ]; then
+        sed -E -i "s/\\bNone\\b/$GROUP_ALIAS/g" "$TMPDIR_CMP.oo"
+    fi
+    # Only for the Windows builds, for the commands that report a directory in
+    # the order the system lists it, which differs: compare the lines sorted.
+    if [ -n "${ORDER_FREE:-}" ]; then
+        for f in "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo"; do LC_ALL=C sort -o "$f" "$f"; done
+    fi
     if cmp -s "$TMPDIR_CMP.go" "$TMPDIR_CMP.oo" && cmp -s "$TMPDIR_CMP.ge2" "$TMPDIR_CMP.oe2" && [ "$gx" = "$ox" ]; then
         PASS=$((PASS + 1)); printf "PASS %s\n" "$description"
     else
@@ -177,7 +203,9 @@ tree_links() {
 # TREE_SIZES to compare the sizes of regular files too (and the contents of
 # those up to 4 MiB, so that huge sparse files cost nothing), TREE_LINKS to
 # compare link counts and which names share a file, and TREE_BLOCKS to compare
-# the blocks allocated to regular files (holes).
+# whether regular files are mostly holes or stored in full. Not the exact block
+# counts: ext4 may give one of two files written alike a block more for its own
+# bookkeeping.
 run_tree() {
     description="$1"; setup="$2"; shift 2
     base="$(dirname "$TMPDIR_CMP")/tree"; chmod -R u+rwx "$base" 2>/dev/null; rm -rf "$base"; mkdir -p "$base/g" "$base/o"
@@ -192,7 +220,7 @@ run_tree() {
     # Trees are compared with symlink targets (%l); the two working directories
     # differ only in their last component, which is masked in the output.
     for x in g o; do
-        (cd "$base/$x" && { if [ -n "$TREE_TIMES" ]; then find . -type f -printf '%p %A@ %T@\n' | sort | awk -v start="$tree_start" '$2 + 0 >= start { $2 = "now" } $1 ~ /^\.\/(z|e)(\/|$)/ { print } $1 !~ /^\.\/(z|e)(\/|$)/ { print $1, "-", $3 }'; find . -type l -printf '%p %T@\n' | sort; fi; if [ -n "$TREE_OWNER" ]; then find . -printf '%p %y %m %l %u %g\n' | sort; else find . -printf '%p %y %m %l\n' | sort; fi; [ -n "$TREE_CONTENT" ] && find . -type f -exec cksum {} + | sort -k3; [ -n "$TREE_SIZES" ] && { find . -type f -printf '%p size %s\n' | sort; find . -type f -size -4097k -exec cksum {} + | sort -k3; }; [ -n "$TREE_LINKS" ] && tree_links; [ -n "$TREE_BLOCKS" ] && find . -type f -printf '%p size %s blocks %b\n' | sort; true; } 2>/dev/null > "$base/$x.tree")
+        (cd "$base/$x" && { if [ -n "$TREE_TIMES" ]; then find . -type f -printf '%p %A@ %T@\n' | sort | awk -v start="$tree_start" '$2 + 0 >= start { $2 = "now" } $1 ~ /^\.\/(z|e)(\/|$)/ { print } $1 !~ /^\.\/(z|e)(\/|$)/ { print $1, "-", $3 }'; find . -type l -printf '%p %T@\n' | sort; fi; if [ -n "$TREE_OWNER" ]; then find . -printf '%p %y %m %l %u %g\n' | sort; else find . -printf '%p %y %m %l\n' | sort; fi; [ -n "$TREE_CONTENT" ] && find . -type f -exec cksum {} + | sort -k3; [ -n "$TREE_SIZES" ] && { find . -type f -printf '%p size %s\n' | sort; find . -type f -size -4097k -exec cksum {} + | sort -k3; }; [ -n "$TREE_LINKS" ] && tree_links; [ -n "$TREE_BLOCKS" ] && find . -type f -printf '%p %s %b\n' | awk '{ print $1, "size", $2, ($3 * 512 < $2 / 2 ? "mostly holes" : "stored in full") }' | sort; true; } 2>/dev/null > "$base/$x.tree")
         rel="${base#/}"
         norm_err < "$base/$x.err" | sed "s#$base/$x#BASE#g; s#$rel/$x#BASE#g" > "$base/$x.err2"
         norm_err < "$base/$x.out" | sed "s#$base/$x#BASE#g; s#$rel/$x#BASE#g" > "$base/$x.out2"

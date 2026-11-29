@@ -124,6 +124,8 @@ const S = struct {
     }
 };
 
+const windows = @import("builtin").os.tag == .windows;
+
 fn devKey(st: sys.FileStat) u64 {
     return (@as(u64, st.dev_major) << 32) | st.dev_minor;
 }
@@ -167,7 +169,32 @@ fn unescapeTab(a: Allocator, text: []const u8) ![]const u8 {
     return out.items;
 }
 
+/// Windows has no mount table: each drive letter in use stands for one.
+/// (Volumes mounted only on folders are not listed.)
+fn readVolumes(s: *S) bool {
+    const winapi = @import("../sys/windows.zig");
+    const a = s.alloc();
+    const present = winapi.GetLogicalDrives();
+    for (0..26) |i| {
+        if (present & (@as(u32, 1) << @intCast(i)) == 0) continue;
+        const letter: u8 = 'A' + @as(u8, @intCast(i));
+        var buf: [192]u8 = undefined;
+        const found = winapi.volume(letter, &buf) orelse continue;
+        s.mounts.append(s.env.gpa, .{
+            .devname = std.fmt.allocPrint(a, "{c}:", .{letter}) catch return false,
+            .mountdir = std.fmt.allocPrint(a, "{c}:\\", .{letter}) catch return false,
+            .mntroot = "/",
+            .fstype = a.dupe(u8, found.file_system) catch return false,
+            .dev = letter,
+            .dummy = false,
+            .remote = found.remote,
+        }) catch return false;
+    }
+    return s.mounts.items.len > 0;
+}
+
 fn readMounts(s: *S) bool {
+    if (comptime windows) return readVolumes(s);
     const ctx = s.env;
     const a = s.alloc();
     const f = Io.Dir.cwd().openFile(ctx.io, "/proc/self/mountinfo", .{}) catch return false;
@@ -470,7 +497,7 @@ fn getDev(s: *S, device_in: ?[]const u8, mount_point: ?[]const u8, file_in: ?[]c
     if (me_remote and s.show_local) return;
     if (me_dummy and !s.show_all and !s.show_listed) return;
     if (!selected(s, fstype) or excludedType(s, fstype)) return;
-    if (force_fsu == null and mount_point != null and (mount_point.?.len == 0 or mount_point.?[0] != '/')) return;
+    if (force_fsu == null and mount_point != null and !windows and (mount_point.?.len == 0 or mount_point.?[0] != '/')) return;
     const stat_file: []const u8 = stat_file_in orelse (mount_point orelse device_in orelse "");
     var fsu: Fsu = .{};
     if (force_fsu) |f| {
@@ -639,6 +666,18 @@ fn findMountPoint(s: *S, point: []const u8, st: sys.FileStat) ?[]u8 {
 }
 
 fn getPoint(s: *S, point: []const u8, statp: sys.FileStat) void {
+    if (comptime windows) {
+        // The drive the full name starts on (device numbers are all 0).
+        const full = canonical(s, point) orelse return;
+        defer s.gpa.free(full);
+        for (s.mounts.items) |m| {
+            if (std.ascii.startsWithIgnoreCase(full, m.mountdir))
+                return getDev(s, m.devname, m.mountdir, point, point, m.fstype, m.dummy, m.remote, null, false);
+        }
+        // A share without a drive letter.
+        const root = full[0..@import("../winpath.zig").rootEnd(full)];
+        return getDev(s, null, root, point, point, null, false, true, null, false);
+    }
     var best: ?usize = null;
     const resolved = canonical(s, point);
     defer if (resolved) |r| s.gpa.free(r);
@@ -930,7 +969,8 @@ fn process(s: *S, operands: []const []const u8) Error!u8 {
             if (stats.items[i]) |st| getEntry(s, name, st);
         }
     } else {
-        filterMountList(s, s.show_all);
+        // Windows' drives have no device numbers to tell repeats by.
+        if (!windows) filterMountList(s, s.show_all);
         // Iterate over a snapshot: getDev does not modify the list.
         for (s.mounts.items) |me| {
             getDev(s, me.devname, me.mountdir, null, null, me.fstype, me.dummy, me.remote, null, true);

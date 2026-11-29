@@ -9,6 +9,7 @@
 //! 4096): the `pathconf` values of unusual file systems are not consulted.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const sys = @import("../sys.zig");
 
@@ -85,7 +86,7 @@ pub fn validate(env: Env, file: []const u8, opts: Options, obs: Observer) bool {
         obs.emit(.{ .file = file, .problem = .{ .name_too_long = .{ .limit = path_max - 1, .length = file.len } } });
         return false;
     }
-    var it = std.mem.splitScalar(u8, file, '/');
+    var it = std.mem.splitAny(u8, file, winpath.separators);
     while (it.next()) |comp| {
         if (comp.len > name_max) {
             obs.emit(.{ .file = file, .problem = .{ .component_too_long = .{ .limit = name_max, .length = comp.len, .component = comp } } });
@@ -96,7 +97,7 @@ pub fn validate(env: Env, file: []const u8, opts: Options, obs: Observer) bool {
 }
 
 fn noLeadingHyphen(file: []const u8, obs: Observer) bool {
-    var it = std.mem.splitScalar(u8, file, '/');
+    var it = std.mem.splitAny(u8, file, winpath.separators);
     while (it.next()) |comp| {
         if (comp.len > 0 and comp[0] == '-') {
             obs.emit(.{ .file = file, .problem = .leading_hyphen });

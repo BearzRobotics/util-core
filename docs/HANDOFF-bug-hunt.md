@@ -30,10 +30,7 @@ functionality, and assume the logic is wrong until it is proven good.
   sed refuses it), INFRA-014 (leaving the built-in pager while its input is
   blocked, and dd on SIGINT, end the process), DISK-032 (documented; names are
   not looked up through NSS).
-- `main` is at `8b435a0`, behind `bug-fixes`. Merge with the release, as
-  `git merge --no-ff -F MSGFILE bug-fixes` (`git merge -F -` does not read
-  standard input).
-- Next: the release, at the end of this file.
+- 0.3.0 is released; see the end of this file. Next: Windows.
 
 ### CI
 
@@ -115,31 +112,56 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
 ## After 0.3.0: Windows
 
 Maintainer, 2026-11-27: release 0.3.0 for Linux only; then widen the Windows
-tests and fix the Windows bugs, keeping Linux as it is.
+tests and fix the Windows bugs, keeping Linux as it is. Branch `windows-fixes`;
+results and behaviour are in `docs/portability.md`, changes in `CHANGELOG.md`.
+Planned as 0.3.1: keep library signatures (only `link.run` has changed; compare
+public declarations with v0.3.0 again before releasing).
 
-- `test/test_windows_wine.sh` is a smoke test (79 cases, fewer than 30 of about
-  105 commands) and wine hides real faults. Windows needs checks of every
-  command, above all those that change files, run on the VM, kept in the repo.
-- Known failures: "Known to fail on Windows" in `docs/portability.md`. Also to
-  examine: `ls 'p.txt*'` says "Invalid argument" (cmd does not expand
-  wildcards), and `xargs` fed by cmd's `echo` got "BadPathName".
-- On the VM, cmd takes `mkdir.exe` and `date.exe` for its own commands: use
-  full paths. SSH is OpenSSH for Windows (user `aimgr`; ask for the password,
-  never store it).
+- Code that splits or trims a path must use `src/winpath.zig` ("/" only on
+  Linux). Code that only knew "/" made `rm -rf dir\..` remove the current
+  directory. std.Io on Windows also takes "" for the directory itself
+  (`rm -rf ""` emptied it, found 2026-11-29 just before 0.3.1): the wrapper
+  refuses it. Try odd names ("", " ", trailing separators) against GNU on
+  fresh files for anything that deletes or overwrites. The same module wraps `std.Io` on Windows ("." and "..", names
+  Windows would trim, device names, junctions); a direct Windows call needs
+  `winpath.verify` itself.
+- Tests: `test/windows_cases*.sh` through `test/test_windows_wine.sh` and
+  `test/test_windows_vm.sh`; `test/windows_init_test.ps1`;
+  `scripts/run-suites-wine.sh` (the Linux suites under wine, sandboxed). Wine
+  is not Windows: it showed neither the junction failure nor how rights fail.
+- Open: sort the wine suite failures into bugs (left failing) and what cannot
+  pass on Windows or wine (`test/windows_expected_failures.txt`, still empty;
+  the runner therefore reports most suites as failed). Before 0.3.1 the same
+  suites were run on a 0.3.0 Windows build and the failure names compared: that
+  found `cp /dev/null` broken (fixed). The rest of what newly failed: paths
+  written with "\", owner names in the JSON forms, test files named `nul` (now
+  the device), and what only Linux has. Do that comparison before a release
+  until the list is filled; it finds regressions, not old bugs.
+- VM now has `gsudo` 2.6.1 in `C:\Users\aimgr\gsudo-2.6.1` (not on PATH) and
+  Windows' `sudo` in inline mode (set up 2026-11-29). `sudo` refuses an SSH
+  session ("not allowed": it wants a desktop sign-in with a split token), and
+  a `runas /trustlevel` prompt does not make `gsudo` elevate.
+- Wildcards are expanded after `gsudo` (it keeps the quotes), never after
+  `sudo` (it loses them): `winglob.typedInCmd`.
+- Real elevation through both was checked from the VM's desktop (2026-11-29).
+  An SSH session has SeCreateSymbolicLinkPrivilege switched on, a desktop
+  "administrator" prompt has it off: that hid a broken `ln -s`. Turn
+  privileges off in a test where it matters.
+- Not tested: whole drives (maintainer, on a real installation); symbolic
+  links with Developer Mode on (off on the VM: ask before changing it); a user
+  who is not an administrator; domain account names.
+- 0.3.1 publishes Windows zips again (x86_64 tested, aarch64 never run).
+- VM: libvirt domain `win11`, OpenSSH, user `aimgr` (ask for the password,
+  never store it). The SSH session is an administrator: keep destructive cases
+  inside nested temporary folders. `runas /trustlevel:0x20000` gives a prompt
+  without the rights. cmd takes `mkdir.exe` and `date.exe` for its own
+  commands: use full paths.
 - On this host a saved NetworkManager connection `virbr0` stops libvirt's
   `default` network: `nmcli connection down virbr0` before
   `virsh net-start default`; afterwards `virsh net-destroy default` and
   `nmcli connection up virbr0`.
-- Then publish Windows archives again (`release.yml`, README, release.md).
 
-## The release, at the end
+## Release
 
-Version 0.3.0 (CHANGELOG, `build.zig.zon`, `src/cli.zig`, manual pages). The
-steps are in `docs/release.md`. Pushing the tag makes `release.yml` create the
-GitHub release with the two Linux archives (no Windows ones for now). v0.0.0 also carried a vendored
-source archive, as did v0.1.0 (v0.2.0 did not); attach one with
-`gh release upload`.
-Both `regex` and `yaml` must be copied to `vendor/`, and the result must build
-with an empty `ZIG_GLOBAL_CACHE_DIR` (the recipe under "Release" in
-`docs/HANDOFF.md` predates `yaml`).
-
+0.3.1: Linux archives, Windows zips, SHA256SUMS and the vendored source
+archive (`docs/release.md`). 0.3.0 (2026-11-27, `651a3d5`) was Linux only.

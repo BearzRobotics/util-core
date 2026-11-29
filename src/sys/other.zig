@@ -15,9 +15,11 @@
 //! available); Windows runs under wine.
 
 const std = @import("std");
+const winapi = @import("windows.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const sys = @import("../sys.zig");
+const winpath = @import("../winpath.zig");
 
 const E = sys.E;
 const Handle = sys.Handle;
@@ -32,7 +34,7 @@ const is_libc_posix = !is_win and builtin.os.tag != .linux and builtin.os.tag !=
 const c = std.c;
 
 fn io() Io {
-    return Io.Threaded.global_single_threaded.io();
+    return winpath.guard(Io.Threaded.global_single_threaded.io());
 }
 
 fn cwd() Io.Dir {
@@ -482,6 +484,11 @@ fn hasExecutableSuffix(name: []const u8) bool {
 
 /// FileStat from std.Io's portable Stat: no owner, device or block data
 /// (Windows has none; ids and device numbers read 0).
+/// st_blocks counts units of 512 bytes.
+fn blocksFor(bytes: u64) u64 {
+    return bytes / 512 + @intFromBool(bytes % 512 != 0);
+}
+
 fn fromIoStat(st: Io.File.Stat, name: ?[]const u8) FileStat {
     const kind = kindMode(st.kind);
     var perm: u32 = if (st.kind == .directory) 0o755 else 0o644;
@@ -564,7 +571,15 @@ pub fn fileStatAt(dir: Handle, path: []const u8, follow: bool, err: *E) ?FileSta
         err.* = errFrom(e);
         return null;
     };
-    return fromIoStat(st, path);
+    var out = fromIoStat(st, path);
+    if (comptime builtin.os.tag == .windows) {
+        // Only for what lives on a volume: opening a device or pipe to ask
+        // could disturb it.
+        if (st.kind == .file or st.kind == .directory) {
+            if (winapi.allocationSize(dir, path, follow)) |bytes| out.blocks = blocksFor(bytes);
+        }
+    }
+    return out;
 }
 
 pub fn fstatFd(fd: Handle, err: *E) ?FileStat {
@@ -580,7 +595,13 @@ pub fn fstatFd(fd: Handle, err: *E) ?FileStat {
         err.* = errFrom(e);
         return null;
     };
-    return fromIoStat(st, null);
+    var out = fromIoStat(st, null);
+    if (comptime builtin.os.tag == .windows) {
+        if (st.kind == .file or st.kind == .directory) {
+            if (winapi.allocationOfHandle(fd)) |bytes| out.blocks = blocksFor(bytes);
+        }
+    }
+    return out;
 }
 
 // ---------------------------------------------------- descriptors and files
@@ -668,6 +689,30 @@ pub fn openFdAt(dir: Handle, path: []const u8, flags: u32, mode: u32, err: *E) ?
     // Windows lets a handle opened for writing alone be asked nothing about
     // the file, and what writes a file also examines it (cp does at once).
     const windows = builtin.os.tag == .windows;
+    if (comptime builtin.os.tag == .windows) {
+        // Unbuffered input and output would need aligned transfers, which
+        // nothing here promises: say no rather than buffer in silence.
+        if (flags & O.DIRECT != 0) {
+            err.* = .OPNOTSUPP;
+            return null;
+        }
+        const create = flags & O.CREAT != 0;
+        const exclusive = flags & O.EXCL != 0;
+        const truncate = flags & O.TRUNC != 0;
+        const through = flags & O.DSYNC != 0 and acc != O.RDONLY;
+        if (flags & O.APPEND != 0 and acc == O.WRONLY) {
+            return winapi.openAppend(dir, path, create, exclusive, truncate, follow, through) catch |e| {
+                err.* = errFrom(e);
+                return null;
+            };
+        }
+        if (through) {
+            return winapi.openWriteThrough(dir, path, create, exclusive, truncate, follow) catch |e| {
+                err.* = errFrom(e);
+                return null;
+            };
+        }
+    }
     const file = if (flags & O.CREAT != 0)
         dirOf(dir).createFile(io(), path, .{
             .read = acc == O.RDWR or windows,
@@ -688,7 +733,15 @@ pub fn openFdAt(dir: Handle, path: []const u8, flags: u32, mode: u32, err: *E) ?
         err.* = errFrom(e);
         return null;
     };
-    if (flags & O.CREAT == 0 and flags & O.TRUNC != 0) f.setLength(io(), 0) catch {};
+    if (flags & O.CREAT == 0 and flags & O.TRUNC != 0) f.setLength(io(), 0) catch |e| {
+        // A device has no length to cut.
+        const kept = if (f.stat(io())) |st| st.kind == .file else |_| false;
+        if (kept) {
+            err.* = errFrom(e);
+            f.close(io());
+            return null;
+        }
+    };
     return f.handle;
 }
 
@@ -872,8 +925,11 @@ pub fn openAppendMode(path: []const u8, mode: u32) !Io.File {
         if (fd < 0) return error.AccessDenied;
         return fileOf(fd);
     }
-    // Windows: open without truncating and seek to the end. Not atomic with
-    // concurrent writers (documented in docs/portability.md).
+    if (comptime builtin.os.tag == .windows) {
+        return fileOf(try winapi.openAppend(cwd().handle, path, true, false, false, true, false));
+    }
+    // Elsewhere without O_APPEND: open without truncating and seek to the end.
+    // Not atomic with concurrent writers.
     const f = try cwd().createFile(io(), path, .{ .truncate = false, .permissions = sys.permissionsFromMode(mode) });
     const len = try f.length(io());
     try io().vtable.fileSeekTo(io().userdata, f, len);
@@ -930,6 +986,10 @@ pub fn renameAt(old_dir: Handle, old: []const u8, new_dir: Handle, new: []const 
 }
 
 pub fn linkAt(old_dir: Handle, old: []const u8, new_dir: Handle, new: []const u8, follow: bool) ?E {
+    if (comptime builtin.os.tag == .windows) {
+        winapi.hardLink(old_dir, old, new_dir, new, follow) catch |e| return errFrom(e);
+        return null;
+    }
     Io.Dir.hardLink(dirOf(old_dir), old, dirOf(new_dir), new, io(), .{ .follow_symlinks = follow }) catch |e| return errFrom(e);
     return null;
 }
@@ -952,6 +1012,10 @@ pub fn readlinkAt(dir: Handle, path: []const u8, buf: []u8, err: *E) ?usize {
 }
 
 pub fn chmodPath(path: []const u8, mode: u32, nofollow: bool) ?E {
+    if (comptime builtin.os.tag == .windows) {
+        winapi.setReadOnly(cwd().handle, path, mode & 0o222 == 0, !nofollow) catch |e| return errFrom(e);
+        return null;
+    }
     cwd().setFilePermissions(io(), path, sys.permissionsFromMode(mode), .{ .follow_symlinks = !nofollow }) catch |e| return errFrom(e);
     return null;
 }
@@ -959,7 +1023,11 @@ pub fn chmodPath(path: []const u8, mode: u32, nofollow: bool) ?E {
 /// chmod of `name` in `dir`. Windows has no links to guard against here (and
 /// std cannot change permissions without following one).
 pub fn chmodAt(dir: Handle, name: []const u8, mode: u32, follow: bool) ?E {
-    dirOf(dir).setFilePermissions(io(), name, sys.permissionsFromMode(mode), .{ .follow_symlinks = follow or is_win }) catch |e| return errFrom(e);
+    if (comptime builtin.os.tag == .windows) {
+        winapi.setReadOnly(dir, name, mode & 0o222 == 0, follow) catch |e| return errFrom(e);
+        return null;
+    }
+    dirOf(dir).setFilePermissions(io(), name, sys.permissionsFromMode(mode), .{ .follow_symlinks = follow }) catch |e| return errFrom(e);
     return null;
 }
 
@@ -982,6 +1050,10 @@ pub fn setTimesAt(dir: Handle, path: []const u8, times: ?[2]sys.TimeSpec, nofoll
     const T = Io.File.SetTimestamp;
     const at: T = if (times) |t| conv(t[0]) else .now;
     const mt: T = if (times) |t| conv(t[1]) else .now;
+    if (comptime builtin.os.tag == .windows) {
+        winapi.setTimes(io(), dir, path, at, mt, !nofollow) catch |e| return errFrom(e);
+        return null;
+    }
     dirOf(dir).setTimestamps(io(), path, .{ .follow_symlinks = !nofollow, .access_timestamp = at, .modify_timestamp = mt }) catch |e| return errFrom(e);
     return null;
 }
@@ -1005,6 +1077,7 @@ pub fn getNice() i32 {
 
 pub fn setNice(value: i32) ?E {
     if (comptime is_libc_posix) return cerr(setpriority(0, 0, value));
+    if (comptime builtin.os.tag == .windows) return if (winapi.setNice(value)) null else .PERM;
     return .NOSYS;
 }
 

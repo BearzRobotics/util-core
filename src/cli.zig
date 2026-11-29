@@ -10,7 +10,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 
-pub const version = "0.3.0";
+pub const version = "0.3.1";
 
 /// Everything a command frontend needs for one invocation.
 pub const Context = struct {
@@ -26,6 +26,14 @@ pub const Context = struct {
 };
 
 /// Value of an environment variable, or null when unset or unavailable.
+/// The folder for temporary files the environment names: TMPDIR, and on
+/// Windows else TMP or TEMP. Null leaves the caller's default.
+pub fn tempDirectory(ctx: Context) ?[]const u8 {
+    if (getenv(ctx, "TMPDIR")) |dir| if (dir.len > 0) return dir;
+    if (@import("builtin").os.tag != .windows) return null;
+    return getenv(ctx, "TMP") orelse getenv(ctx, "TEMP");
+}
+
 pub fn getenv(ctx: Context, key: []const u8) ?[]const u8 {
     const map = ctx.environ orelse return null;
     return map.get(key);

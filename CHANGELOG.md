@@ -1,5 +1,86 @@
 # Changelog
 
+## 0.3.1
+
+Windows fixes, and Windows downloads again: portable zips for x86_64 and ARM64
+(the ARM64 one has never been run). Unpack one anywhere, such as a USB drive,
+and run `init.cmd` in `cmd.exe`, or `. .\init.ps1` in PowerShell 7.4 or later.
+Writing whole disks with `dd` is untested on Windows: do not rely on it.
+
+**On Windows, `find` refuses `-delete` without a starting directory;** write
+`find . -delete` to mean the current one. PowerShell 7.7.0 drops an empty
+argument to `find.exe` before it starts, so `find.exe $dir -delete` with `$dir`
+empty would otherwise delete everything below the current directory. `-exec` is
+not refused: check such variables before using it (see docs/portability.md).
+
+Windows:
+
+- Fixed, **data loss**: an empty name meant the current directory.
+  `rm -rf ""`, which a script runs when a variable is unset, deleted
+  everything in it; so did `find "" -delete`. `mv`, `cp` and `install` to `""`
+  put the file there, and `ls`, `find` and `grep -r` listed or searched it.
+  As on Linux, `""` now names nothing.
+- Fixed: `ln -s` with a target over about 4,000 characters crashed; it is
+  refused as "File name too long". So did `unlink ""`.
+- Wildcards such as `*.txt` are expanded for commands started by `cmd.exe`.
+  Quoted ones are left alone. Done after `gsudo` too. Not done for PowerShell,
+  after Windows' `sudo`, or for arguments another program passes on (see
+  docs/portability.md).
+- New `windows/init.ps1` for PowerShell 7.4 and later: puts the commands on
+  `PATH`, removes the aliases that hide them and expands wildcards typed at the
+  prompt. Windows PowerShell 5.1 is not supported.
+- The Windows archive now carries `init.cmd` and `init.ps1`, to use the
+  commands from wherever it is unpacked.
+- Tested under `cmd.exe`, PowerShell 7.7.0 and Windows PowerShell 5.1;
+  docs/portability.md says what to watch for in PowerShell.
+- Fixed, **data loss**: `rm -rf dir\..` removed the whole current directory,
+  and `rm -rf .\` emptied it. The checks that protect `.` and `..` only knew
+  `/`. `rm -r` now also refuses the root of any drive or share unless
+  `--no-preserve-root` is given.
+- Fixed, **data loss**: `dir/nosuch/..` meant `dir`, so a mistyped path could
+  delete or overwrite another file (`find dir/nosuch/.. -delete` deleted all of
+  `dir`). What stands before `.` or `..` must now exist and be a directory.
+- A full path with a name ending in a dot or a space (`C:\x\name.`) is now
+  refused: Windows would have used `C:\x\name`. Start it with `\\?\` to mean
+  it as written.
+- Fixed: `realpath` and `readlink -f` took `C:\x` for a relative name and put
+  the current directory before it (so did `ln -r` and `ls` through the same
+  code). `basename` and `dirname` did not know `\`; nor did parts of `du`,
+  `grep`, `tree`, `mktemp` and `pathchk`. `mktemp`, `sdiff` and `diff3` now use
+  `TEMP` when `TMPDIR` is unset, and `stat %m` names the drive's root.
+- Fixed: `df` printed nothing; it now lists the drives. `sync FILE` failed
+  with "Permission denied".
+- Fixed: `dd of=NUL`, `tee nul` and the like made an ordinary file called
+  `NUL`. Bare device names and `/dev/null` are the devices. `dd` reads
+  `/dev/zero` and `/dev/urandom`, honours `oflag=sync` and `dsync`, and refuses
+  `direct`.
+- Fixed: `ls` could not list files in use such as `pagefile.sys`; messages
+  doubled the backslashes in paths.
+- Errors that come from missing administrator rights now say so.
+- Fixed: `ln -s` (and `cp -s`) failed from an elevated desktop prompt, saying
+  administrator rights were needed. A symbolic link that could not be made
+  left an empty file or directory under its name.
+- Fixed: `rm -r`, `rm` and `find -delete` could not remove a junction or a link
+  to a directory ("Is a directory"). They remove the link and leave what it
+  leads to alone.
+- Fixed: `mv`, `cp`, `ln`, `install`, `mkdir -p`, `rmdir -p`, `sed -i`,
+  `shred`, backups and `find` did not take `\` as a separator everywhere:
+  `mkdir -p x\y\z` failed.
+- Fixed: setting file times and permissions crashed (`touch`, `install`,
+  `mkdir -m`, `cp -p`, `cp -a`); `dd oflag=append` overwrote instead of
+  appending; `split`, `link`, `ln`, `cp -l`, `shred -u`, `whoami`, changing the
+  case of a name with `mv`, and the commands that run another program (`env`,
+  `nice` and the rest) failed.
+- `ls -l`, `stat` and `find` show the Windows names of a file's owner and
+  group instead of "root". Numeric ids are still 0.
+- Fixed: `du`, `ls -s` and `ls -l` estimated disk usage from file sizes, so a
+  sparse file counted in full. They now ask Windows for the space allocated.
+- Fixed: `rm -f` failed on a wildcard that matched nothing; `cat`, `head`,
+  `sort` and others printed `BadPathName` for such a name.
+
+Library: `link.run` now returns `!void` instead of `Io.Dir.HardLinkError!void`,
+because Windows has errors of its own there. No other signature changed.
+
 ## 0.3.0
 
 A bug-fix release: an audit of every command, and the fixes for what it found. Behaviour is

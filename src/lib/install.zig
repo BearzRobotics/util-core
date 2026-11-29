@@ -11,6 +11,7 @@
 //! prompts go through `copy.Sink`.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const copy = @import("../copy.zig");
 const quote = @import("../quote.zig");
@@ -142,10 +143,8 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, plan: Plan,
 }
 
 fn lastComponent(path: []const u8) []const u8 {
-    var end = path.len;
-    while (end > 0 and path[end - 1] == '/') end -= 1;
-    const t = path[0..end];
-    const slash = std.mem.lastIndexOfScalar(u8, t, '/');
+    const t = std.mem.trimEnd(u8, path, winpath.separators);
+    const slash = winpath.lastSep(t);
     return if (slash) |s| t[s + 1 ..] else t;
 }
 
@@ -301,9 +300,8 @@ fn madeMeanwhile(path: []const u8, failure: E) bool {
 
 /// Create every missing leading directory of `path` (not `path` itself).
 fn mkAncestors(s: *St, path: []const u8) bool {
-    var i: usize = 0;
-    while (i < path.len and path[i] == '/') i += 1;
-    while (std.mem.indexOfScalarPos(u8, path, i, '/')) |sl| {
+    var i = winpath.rootEnd(path);
+    while (winpath.nextSep(path, i)) |sl| {
         const prefix = path[0..sl];
         var e: E = .SUCCESS;
         if (sys.fileStat(prefix, true, &e)) |ps| {
@@ -320,15 +318,13 @@ fn mkAncestors(s: *St, path: []const u8) bool {
             } else announceMkdir(s, prefix);
         }
         i = sl + 1;
-        while (i < path.len and path[i] == '/') i += 1;
+        while (i < path.len and winpath.isSep(path[i])) i += 1;
     }
     return true;
 }
 
 fn processDir(s: *St, dir_in: []const u8) bool {
-    var end = dir_in.len;
-    while (end > 1 and dir_in[end - 1] == '/') end -= 1;
-    const dir = dir_in[0..end];
+    const dir = winpath.trimKeepingRoot(dir_in);
     if (!mkAncestors(s, dir)) return false;
     var e: E = .SUCCESS;
     var existed = false;

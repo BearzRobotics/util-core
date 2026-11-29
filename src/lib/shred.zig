@@ -15,6 +15,8 @@
 //! the program-name prefix; names in it are already quoted).
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
+const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
 const quote = @import("../quote.zig");
@@ -393,8 +395,8 @@ fn incname(name: []u8) bool {
 
 fn wipeName(ctx: *Ctx, oldname: []const u8, qoldname: []const u8, o: Options) bool {
     var ok = true;
-    const slash = std.mem.lastIndexOfScalar(u8, oldname, '/');
-    const dir: []const u8 = if (slash) |s| (if (s == 0) "/" else oldname[0..s]) else ".";
+    const slash = winpath.lastSep(oldname);
+    const dir: []const u8 = if (slash) |s| oldname[0..@max(if (s == 0) 1 else s, winpath.driveFloor(oldname))] else ".";
     const base_off = if (slash) |s| s + 1 else 0;
     var cur = ctx.gpa.dupe(u8, oldname) catch {
         warn(ctx, "{s}: memory exhausted", .{qoldname});
@@ -403,7 +405,8 @@ fn wipeName(ctx: *Ctx, oldname: []const u8, qoldname: []const u8, o: Options) bo
     defer ctx.gpa.free(cur);
     var dir_fd: sys.Handle = sys.invalid_handle;
     var e: E = .SUCCESS;
-    if (o.remove == .wipesync) dir_fd = sys.openFd(dir, sys.O.RDONLY | sys.O.DIRECTORY | sys.O.NOCTTY | sys.O.NONBLOCK, 0, &e) orelse sys.invalid_handle;
+    // (Windows has no way to sync a directory.)
+    if (o.remove == .wipesync and builtin.os.tag != .windows) dir_fd = sys.openFd(dir, sys.O.RDONLY | sys.O.DIRECTORY | sys.O.NOCTTY | sys.O.NONBLOCK, 0, &e) orelse sys.invalid_handle;
     if (o.verbose) warn(ctx, "{s}: removing", .{qoldname});
     var first = true;
     if (o.remove != .unlink) {

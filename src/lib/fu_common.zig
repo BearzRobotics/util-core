@@ -18,7 +18,8 @@ pub const QuotedC = struct {
     pub fn format(q: QuotedC, w: *Io.Writer) Io.Writer.Error!void {
         try w.writeByte('\'');
         for (q.text) |c| switch (c) {
-            '\\' => try w.writeAll("\\\\"),
+            // On Windows a separator, which no name holds: shown once.
+            '\\' => try w.writeAll(if (@import("builtin").os.tag == .windows) "\\" else "\\\\"),
             '\'' => try w.writeAll("\\'"),
             7 => try w.writeAll("\\a"),
             8 => try w.writeAll("\\b"),

@@ -184,6 +184,9 @@ pub const Job = struct {
     /// Descriptors the job reads from and writes to; it closes both when done.
     /// Standard input / output unless `input_file` / `output_file` is set.
     in_fd: sys.Handle = sys.invalid_handle,
+    /// Windows has no /dev/zero or /dev/urandom: what reading them gives is
+    /// made here, and `in_fd` is NUL.
+    made_input: enum { none, zero, random } = .none,
     out_fd: sys.Handle = sys.invalid_handle,
     last_errno: E = .SUCCESS,
     input_file: ?[]const u8 = null,
@@ -408,7 +411,11 @@ fn closeSignalled(fd: sys.Handle) ?E {
 // ------------------------------------------------------------------ I/O
 
 fn iread(d: *Job, buf: []u8, e: *E) ?usize {
-    const n = while (true) {
+    const n = if (d.made_input != .none) made: {
+        processSignals(d);
+        if (d.made_input == .zero) @memset(buf, 0) else d.env.io.random(buf);
+        break :made buf.len;
+    } else while (true) {
         processSignals(d);
         if (sys.readFdInterruptible(d.in_fd, buf, e)) |n| break n;
         if (e.* != .INTR) return null;
@@ -866,6 +873,14 @@ fn ddCopy(d: *Job) Fail!u8 {
 
 
 /// Run the copy described by `d`; returns the exit status.
+/// The input to make up for `name`, on Windows.
+fn madeInput(name: []const u8) @FieldType(Job, "made_input") {
+    if (@import("builtin").os.tag != .windows) return .none;
+    if (std.mem.eql(u8, name, "/dev/zero")) return .zero;
+    if (std.mem.eql(u8, name, "/dev/urandom") or std.mem.eql(u8, name, "/dev/random")) return .random;
+    return .none;
+}
+
 pub fn run(d: *Job) u8 {
     if (d.in_fd == sys.invalid_handle) d.in_fd = std.Io.File.stdin().handle;
     if (d.out_fd == sys.invalid_handle) d.out_fd = std.Io.File.stdout().handle;
@@ -873,7 +888,8 @@ pub fn run(d: *Job) u8 {
     d.start_ns = nowNs(d); // for statistics asked for while a file is opening
     var e: E = .SUCCESS;
     if (d.input_file) |inf| {
-        const fd = openSignalled(d, inf, sys.O.RDONLY | d.iflags, &e) orelse {
+        d.made_input = madeInput(inf);
+        const fd = openSignalled(d, if (d.made_input == .none) inf else "NUL", sys.O.RDONLY | d.iflags, &e) orelse {
             warn(d, "failed to open {f}: {s}", .{ quote.quoteA(inf), sys.errnoText(e) });
             return 1;
         };

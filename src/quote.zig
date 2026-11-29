@@ -6,6 +6,10 @@ const std = @import("std");
 const Io = std.Io;
 const unicode = @import("unicode.zig");
 
+/// On Windows "\" separates the names in a path and no file name holds one:
+/// diagnostics show it once, as it was typed, and it needs no quotes.
+const backslash_is_separator = @import("builtin").os.tag == .windows;
+
 /// A name for a status line or a heading, where quoting would get in the way:
 /// as it is, except that what a terminal could act on is shown as less shows
 /// it: ^X for a control character (a newline too), <U+009B> for a C1 control,
@@ -90,7 +94,10 @@ pub const Quoted = struct {
             const c = name[i];
             switch (c) {
                 '\'' => has_squote = true,
-                ' ', '!', '"', '$', '&', '(', ')', '*', ';', '<', '=', '>', '?', '[', '\\', '^', '`', '|', ':' => has_other = true,
+                ' ', '!', '"', '$', '&', '(', ')', '*', ';', '<', '=', '>', '?', '[', '^', '`', '|', ':' => has_other = true,
+                '\\' => if (!backslash_is_separator) {
+                    has_other = true;
+                },
                 '#', '~' => if (i == 0) {
                     has_other = true;
                 },
@@ -166,7 +173,7 @@ pub const QuotedC = struct {
     pub fn format(q: QuotedC, w: *Io.Writer) Io.Writer.Error!void {
         try w.writeByte('\'');
         for (q.text) |c| switch (c) {
-            '\\' => try w.writeAll("\\\\"),
+            '\\' => try w.writeAll(if (backslash_is_separator) "\\" else "\\\\"),
             '\'' => try w.writeAll("\\'"),
             7 => try w.writeAll("\\a"),
             8 => try w.writeAll("\\b"),
