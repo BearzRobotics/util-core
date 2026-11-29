@@ -407,6 +407,13 @@ pub fn useSymlinkPrivilege() void {
     _ = AdjustTokenPrivileges(token, 0, &wanted, 0, null, null);
 }
 
+extern "kernel32" fn GetFileType(handle: w.HANDLE) callconv(.winapi) u32;
+
+/// Whether `handle` is NUL, a console, a serial or printer port and the like.
+pub fn isCharacterDevice(handle: w.HANDLE) bool {
+    return GetFileType(handle) == 2; // FILE_TYPE_CHAR
+}
+
 extern "kernel32" fn SetPriorityClass(process: w.HANDLE, class: u32) callconv(.winapi) c_int;
 extern "advapi32" fn GetUserNameW(buffer: [*]u16, size: *u32) callconv(.winapi) c_int;
 

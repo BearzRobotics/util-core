@@ -181,6 +181,11 @@ t "a full path ending in a dot" 'realpath a.txt | xargs -d "\n" -I{} cat "{}." |
 # Devices. Windows spells the null device NUL; "/dev/null" works there too.
 tw "device: NUL takes output and makes no file" 'cat a.txt | tee /dev/null | wc -l && ls -1' 'cat a.txt | tee.exe NUL | wc -l && ls -1'
 t "device: /dev/null reads as empty" 'cat /dev/null a.txt | head -n 1'
+t "device: cp /dev/null makes an empty file" 'cp /dev/null made && wc -c made'
+t "device: cp /dev/null empties a file" 'cp /dev/null a.txt && wc -c a.txt'
+t "device: cp /dev/null into a directory" 'cp /dev/null dir && ls -1 dir'
+t "device: install /dev/null" 'install /dev/null inst && wc -c inst'
+t "device: cp to /dev/null" 'cp a.txt /dev/null && cat a.txt | head -n 1'
 t "dd from /dev/zero" 'dd if=/dev/zero bs=512 count=3 status=none | od -A d -t x1'
 t "dd from /dev/urandom" 'dd if=/dev/urandom bs=100 count=1 status=none | wc -c'
 t "dd oflag=sync" 'dd if=a.txt of=s.bin oflag=sync status=none && cmp a.txt s.bin && echo same'

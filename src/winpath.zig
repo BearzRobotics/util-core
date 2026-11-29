@@ -261,6 +261,7 @@ pub fn guard(io: Io) Io {
             "dirCreateFile",         "dirCreateFileAtomic", "dirOpenFile", "dirRealPathFile",
             "dirDeleteFile",         "dirDeleteDir",        "dirReadLink", "dirSetFileOwner",
             "dirSetFilePermissions", "dirSetTimestamps",   "dirCreateDirPath",    "dirCreateDirPathOpen",
+            "fileStat",
         }) |name| @field(guarded, name) = @field(Checked, name);
         guarded.dirRename = Checked.dirRename;
         guarded.dirRenamePreserve = Checked.dirRenamePreserve;
@@ -293,6 +294,12 @@ const Checked = struct {
     fn dirCreateDir(u: ?*anyopaque, dir: Dir, path: []const u8, permissions: Dir.Permissions) Dir.CreateDirError!void {
         try check(u, dir, path);
         return unguarded.dirCreateDir(u, dir, path, permissions);
+    }
+    /// An open device has to look as it did by name, or cp takes it for another
+    /// file put in its place.
+    fn fileStat(u: ?*anyopaque, file: File) File.StatError!File.Stat {
+        if (comptime windows) if (@import("sys/windows.zig").isCharacterDevice(file.handle)) return device_stat;
+        return unguarded.fileStat(u, file);
     }
     // These make the missing parts themselves: only the empty name is refused.
     fn dirCreateDirPath(u: ?*anyopaque, dir: Dir, path: []const u8, permissions: Dir.Permissions) Dir.CreateDirPathError!Dir.CreatePathStatus {
