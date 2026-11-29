@@ -13,12 +13,21 @@ it builds the archives as workflow artifacts and publishes nothing.
 |---|---|
 | `util-core-VERSION-linux-x86_64.tar.gz` | x86_64-linux-musl (static) |
 | `util-core-VERSION-linux-aarch64.tar.gz` | aarch64-linux-musl (static) |
-| `util-core-VERSION-vendored.tar.gz` (attached by hand) | sources with the dependencies, builds offline |
+| `util-core-VERSION-windows-x86_64.zip` | x86_64-windows |
+| `util-core-VERSION-windows-aarch64.zip` | aarch64-windows (compiled only, never run) |
+| `util-core-VERSION-vendored.tar.gz` and `.sha256` (attached by hand) | sources with the dependencies, builds offline |
 | `SHA256SUMS` | checksums of the above |
 
 Each archive holds one directory with `bin/` (all standalone commands and the `util-core`
 multicall binary), `share/man/man1/` (the manual pages), `LICENSE`, `README.md` and
-`CHANGELOG.md`. Built with `-Doptimize=ReleaseSafe -Dstrip=true`.
+`CHANGELOG.md`; the Windows zips also hold `init.cmd` and `init.ps1`. Built with
+`-Doptimize=ReleaseSafe -Dstrip=true`.
+
+The vendored archive is `git archive` of the tag with both dependencies (`regex`, `yaml`)
+copied from `zig-pkg/` to `vendor/`, each dependency in `build.zig.zon` changed to
+`.path = "vendor/NAME"` and `"vendor"` added to `.paths`. It must build with an empty
+`ZIG_GLOBAL_CACHE_DIR` and no `zig-pkg/`. Attach it and its checksum with
+`gh release upload`.
 
 macOS: no prebuilt binaries are published, because no maintainer owns a Mac. macOS builds
 from source and `ci.yml` compile-checks x86_64-macos and aarch64-macos (nothing is run).
@@ -34,13 +43,11 @@ maintain that platform.
    with the same GNU versions. CI does not run `sync` and `df` (they call sync on the
    whole system), `rm` (it needs a read-only root) or the wine suite. Do not use
    `test/run_all_tests.sh`.
-3. **Only when Windows archives are published again** (none since 0.3.0; add the two
-   targets back to `release.yml`): recheck on the real VM. Build
-   `zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe`, copy `zig-out/bin` to the
-   Windows 11 VM and run the Windows suite there (`test/test_windows_wine.sh` lists the 79
-   cases; run them in cmd.exe and PowerShell): `--version`, text commands, file commands,
-   `ls`, `find`, `cp`/`mv`/`rm`, `date`, long paths, CRLF handling, Ctrl-C. Record the result and
-   any new difference in `docs/portability.md`. Do not tag if a regression is found.
+3. Recheck Windows on the real VM: `test/test_windows_vm.sh` in `cmd.exe` and
+   PowerShell 7 (its header says how), after
+   `zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe`;
+   `test/windows_init_test.ps1` for `init.ps1`. Try an unpacked zip too. Record the result
+   and any new difference in `docs/portability.md`. Do not tag if a regression is found.
 4. Bump the version in `build.zig.zon` **and** `pub const version` in `src/cli.zig`; update
    the version in the manual pages (`This manual describes util-core X.Y.Z.`).
 5. Add a `## X.Y.Z` section to `CHANGELOG.md`; check it renders as release notes:

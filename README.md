@@ -78,21 +78,28 @@ of each `src/lib/*.zig`.
 
 Prebuilt archives are attached to each [release](https://github.com/BearzRobotics/util-core/releases):
 `util-core-VERSION-linux-x86_64.tar.gz` and `-linux-aarch64.tar.gz` (static musl),
-with `SHA256SUMS`. Each holds
+`-windows-x86_64.zip` and `-windows-aarch64.zip`, with `SHA256SUMS`, and the
+sources with their dependencies in `-vendored.tar.gz`. Each binary archive holds
 `bin/` (every command plus the `util-core` multicall binary) and `share/man/man1/`.
 
 ```
 sha256sum -c --ignore-missing SHA256SUMS
-tar xzf util-core-0.3.0-linux-x86_64.tar.gz
+tar xzf util-core-0.3.1-linux-x86_64.tar.gz
 ```
+
+On Windows the zip is portable: unpack it anywhere, such as a USB drive, then run
+`init.cmd` in a `cmd.exe` window, or `. .\init.ps1` in PowerShell 7.4 or later.
+It puts the commands first on `PATH` for that window only. See
+`docs/portability.md` for what differs there, and note that `dd` on whole disks
+is untested.
 
 ## Supported platforms
 
 | Platform | Prebuilt download | Tested |
 |---|---|---|
 | Linux x86_64, aarch64 | yes (static musl) | x86_64: every test suite, differential against GNU |
-| Windows x86_64 | no | builds from source; several commands fail or crash on real Windows (see `docs/portability.md`) |
-| Windows aarch64 | no | compiled only |
+| Windows x86_64 | yes (portable zip) | cases compared with Linux on Windows 11, far fewer than on Linux (see `docs/portability.md`) |
+| Windows aarch64 | yes (portable zip) | compiled only, never run |
 | macOS x86_64, aarch64 | no | compile-checked in CI only |
 
 macOS builds from source (`zig build`, or `-Dtarget=aarch64-macos` from another host) and is

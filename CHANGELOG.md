@@ -1,9 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
-Windows (still no Windows downloads):
+Windows fixes, and Windows downloads again: portable zips for x86_64 and ARM64
+(the ARM64 one has never been run). Unpack one anywhere, such as a USB drive,
+and run `init.cmd` in `cmd.exe`, or `. .\init.ps1` in PowerShell 7.4 or later.
+Writing whole disks with `dd` is untested on Windows: do not rely on it.
 
+**On Windows, `find` refuses `-delete` without a starting directory;** write
+`find . -delete` to mean the current one. PowerShell 7.7.0 drops an empty
+argument to `find.exe` before it starts, so `find.exe $dir -delete` with `$dir`
+empty would otherwise delete everything below the current directory. `-exec` is
+not refused: check such variables before using it (see docs/portability.md).
+
+Windows:
+
+- Fixed, **data loss**: an empty name meant the current directory.
+  `rm -rf ""`, which a script runs when a variable is unset, deleted
+  everything in it; so did `find "" -delete`. `mv`, `cp` and `install` to `""`
+  put the file there, and `ls`, `find` and `grep -r` listed or searched it.
+  As on Linux, `""` now names nothing.
+- Fixed: `ln -s` with a target over about 4,000 characters crashed; it is
+  refused as "File name too long". So did `unlink ""`.
 - Wildcards such as `*.txt` are expanded for commands started by `cmd.exe`.
   Quoted ones are left alone. Done after `gsudo` too. Not done for PowerShell,
   after Windows' `sudo`, or for arguments another program passes on (see

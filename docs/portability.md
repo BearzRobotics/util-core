@@ -13,27 +13,30 @@ failure status; it never silently succeeds. WASI is not supported.
 | Target | Compiles (multicall and standalone) | Run | Test status |
 |---|---|---|---|
 | x86_64-linux-musl, aarch64-linux-musl | yes | yes | every `test/test_*.sh` suite (differential against GNU coreutils) |
-| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (155 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
+| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (191 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
 | aarch64-windows | yes | no | compiled only |
 | aarch64-macos, x86_64-macos | yes | no | compiled only; no Mac was available. The libc code in `src/sys/other.zig` is unexecuted |
 
 ### Known to fail on Windows
 
 `test/test_windows_vm.sh` runs the cases on a real Windows machine over SSH and
-compares them with the Linux build. On 2026-11-29, on Windows 11:
+compares them with the Linux build. On 2026-11-29, on Windows 11, with the
+programs unpacked from the 0.3.1 x86_64 zip:
 
 | Shell | Passed | Not run |
 |---|---|---|
-| `cmd.exe` | 379 of 379 (three outdated cases corrected and run again by themselves) | |
-| PowerShell 7.7.0 | 363 of 378 | `yes \| head`, checked by hand |
-| Windows PowerShell 5.1 | 297 of 378 | `yes \| head`, which never ends there |
+| `cmd.exe` | 415 of 415 | |
+| PowerShell 7.7.0 | 398 of 414 | `yes \| head`, checked by hand |
+| Windows PowerShell 5.1 | 304 of 414 | `yes \| head`, which never ends there |
 
-The PowerShell failures are how PowerShell treats what is typed or what goes
-through a pipe, see "PowerShell" below. Most commands have only a few cases
-(some only show that the program starts), and nothing interactive is covered
-(paging on a console, Ctrl-C, prompts). The runs go over SSH with
-administrator rights; see "Administrator rights" for what was tried without.
-No Windows archives are published yet.
+The 5.1 failures are how it treats what is typed or what goes through a pipe,
+see "PowerShell" below (many cases use `||`, which it cannot read, so they test
+nothing there). Of the 16 under 7.7.0, 15 are its syntax and one is its
+dropping an empty argument to `find.exe`. Most commands have only a few cases
+(some only show that
+the program starts), and nothing interactive is covered (paging on a
+console, Ctrl-C, prompts). The runs go over SSH with administrator rights; see
+"Administrator rights" for what was tried without.
 
 Fixed since 0.3.0: setting file times and permissions crashed (`touch`,
 `install`, `mkdir -m`, `cp -p`, `cp -a`); `dd oflag=append` overwrote instead
@@ -193,7 +196,7 @@ flash drive included. Nothing is installed: run `init.cmd` in a `cmd.exe`
 window, or `. .\init.ps1` in PowerShell. Each puts the `bin` folder beside it
 first on `PATH` for that window. The archive holds one program per command as
 well as `util-core.exe`, because FAT32 and exFAT have no hard links to give one
-program many names. No Windows archives are published yet.
+program many names.
 
 ### PowerShell
 
@@ -247,6 +250,18 @@ Windows PowerShell 5.1 also drops an empty argument (`''`) and loses double
 quotes inside an argument. PowerShell 7.7.0 passes both on, but replaces a bare
 `~` with the home directory.
 
+**An empty argument may never arrive.** For a program named `find.exe`,
+PowerShell 7.7.0 drops an empty argument, so with `$dir` empty,
+`find.exe $dir -delete` reaches the program as `find.exe -delete`, which GNU
+find takes to mean the current directory. So on Windows `find` refuses
+`-delete` without a starting directory (`find . -delete` means the current
+one). It does **not** refuse `-exec` and the like: check a variable before
+`find.exe $dir -exec`. Setting `$PSNativeCommandArgumentPassing = 'Standard'`
+passes the empty argument on (checked); it also changes how arguments reach
+batch files and `cmd.exe`, so `init.ps1` leaves it alone. Other commands get
+the empty argument from 7.7.0 and answer "No such file or directory". 5.1 drops
+it for every program.
+
 **Pipes and `>`.** Windows PowerShell 5.1 treats what programs write as text. In
 the tests, `>` wrote UTF-16 files, pipes between two programs added carriage
 returns (`wc.exe` counted 37 bytes for 31), non-ASCII text and binary data
@@ -274,18 +289,18 @@ given. Text is never translated (no CRLF conversion).
   work. The suites run against the Linux build only.
 * Windows: `test/test_windows_wine.sh` runs the x86_64-windows build under
   wine 10.0 (in a private wine prefix) and compares standard output and exit
-  status of 155 small cases with the Linux build. The commands covered are cat,
+  status of 191 small cases with the Linux build. The commands covered are cat,
   wc, sort, ls, cp, rm, mkdir, date, find, grep, sed, printf, test, env, seq,
   md5sum, tr, cut, uniq, tee, head, tail, du, stat, basename and readlink. It
   skips cleanly when wine or either build is missing. Standard error is not
-  compared. Result: **155 passed, 0 failed.** Differences found while writing
+  compared. Result: **191 passed, 0 failed.** Differences found while writing
   it and kept out of the comparison on purpose: directory sizes (`ls -S`
   sorts a directory by 4096 on Linux, 0 on Windows).
   **This is wine, not Windows.** Wine runs the same PE binaries against its own
   reimplementation of the Windows API, so it shows the programs start, parse
   arguments, read and write files and pipes, and walk directories, but not how
-  real Windows file systems, permissions, symbolic links or console behave. A
-  run on a real Windows machine is planned before release.
+  real Windows file systems, permissions, symbolic links or console behave. That
+  is what the Windows 11 runs are for.
 * `test/windows_init_test.ps1` checks `windows/init.ps1` on a Windows machine
   (53 checks in PowerShell 7.7.0, 16 in 5.1). It calls the line rewriting
   directly; typing at a prompt was checked separately over SSH on 2026-11-28.

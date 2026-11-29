@@ -10,7 +10,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 
-pub const version = "0.3.0";
+pub const version = "0.3.1";
 
 /// Everything a command frontend needs for one invocation.
 pub const Context = struct {

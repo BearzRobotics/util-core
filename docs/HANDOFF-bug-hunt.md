@@ -119,7 +119,10 @@ public declarations with v0.3.0 again before releasing).
 
 - Code that splits or trims a path must use `src/winpath.zig` ("/" only on
   Linux). Code that only knew "/" made `rm -rf dir\..` remove the current
-  directory. The same module wraps `std.Io` on Windows ("." and "..", names
+  directory. std.Io on Windows also takes "" for the directory itself
+  (`rm -rf ""` emptied it, found 2026-11-29 just before 0.3.1): the wrapper
+  refuses it. Try odd names ("", " ", trailing separators) against GNU on
+  fresh files for anything that deletes or overwrites. The same module wraps `std.Io` on Windows ("." and "..", names
   Windows would trim, device names, junctions); a direct Windows call needs
   `winpath.verify` itself.
 - Tests: `test/windows_cases*.sh` through `test/test_windows_wine.sh` and
@@ -127,7 +130,13 @@ public declarations with v0.3.0 again before releasing).
   `scripts/run-suites-wine.sh` (the Linux suites under wine, sandboxed). Wine
   is not Windows: it showed neither the junction failure nor how rights fail.
 - Open: sort the wine suite failures into bugs (left failing) and what cannot
-  pass on Windows or wine (`test/windows_expected_failures.txt`, still empty).
+  pass on Windows or wine (`test/windows_expected_failures.txt`, still empty;
+  the runner therefore reports most suites as failed). Before 0.3.1 the same
+  suites were run on a 0.3.0 Windows build and the failure names compared: that
+  found `cp /dev/null` broken (fixed). The rest of what newly failed: paths
+  written with "\", owner names in the JSON forms, test files named `nul` (now
+  the device), and what only Linux has. Do that comparison before a release
+  until the list is filled; it finds regressions, not old bugs.
 - VM now has `gsudo` 2.6.1 in `C:\Users\aimgr\gsudo-2.6.1` (not on PATH) and
   Windows' `sudo` in inline mode (set up 2026-11-29). `sudo` refuses an SSH
   session ("not allowed": it wants a desktop sign-in with a split token), and
@@ -141,7 +150,7 @@ public declarations with v0.3.0 again before releasing).
 - Not tested: whole drives (maintainer, on a real installation); symbolic
   links with Developer Mode on (off on the VM: ask before changing it); a user
   who is not an administrator; domain account names.
-- Then publish Windows archives again (`release.yml`, README, release.md).
+- 0.3.1 publishes Windows zips again (x86_64 tested, aarch64 never run).
 - VM: libvirt domain `win11`, OpenSSH, user `aimgr` (ask for the password,
   never store it). The SSH session is an administrator: keep destructive cases
   inside nested temporary folders. `runas /trustlevel:0x20000` gives a prompt
@@ -154,5 +163,5 @@ public declarations with v0.3.0 again before releasing).
 
 ## Release
 
-0.3.0 was published on 2026-11-27 from `651a3d5` (main): two Linux archives,
-SHA256SUMS and the vendored source archive. No Windows archives.
+0.3.1: Linux archives, Windows zips, SHA256SUMS and the vendored source
+archive (`docs/release.md`). 0.3.0 (2026-11-27, `651a3d5`) was Linux only.
