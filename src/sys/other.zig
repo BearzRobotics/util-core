@@ -690,8 +690,24 @@ pub fn openFdAt(dir: Handle, path: []const u8, flags: u32, mode: u32, err: *E) ?
     // the file, and what writes a file also examines it (cp does at once).
     const windows = builtin.os.tag == .windows;
     if (comptime builtin.os.tag == .windows) {
+        // Unbuffered input and output would need aligned transfers, which
+        // nothing here promises: say no rather than buffer in silence.
+        if (flags & O.DIRECT != 0) {
+            err.* = .OPNOTSUPP;
+            return null;
+        }
+        const create = flags & O.CREAT != 0;
+        const exclusive = flags & O.EXCL != 0;
+        const truncate = flags & O.TRUNC != 0;
+        const through = flags & O.DSYNC != 0 and acc != O.RDONLY;
         if (flags & O.APPEND != 0 and acc == O.WRONLY) {
-            return winapi.openAppend(dir, path, flags & O.CREAT != 0, flags & O.EXCL != 0, flags & O.TRUNC != 0, follow) catch |e| {
+            return winapi.openAppend(dir, path, create, exclusive, truncate, follow, through) catch |e| {
+                err.* = errFrom(e);
+                return null;
+            };
+        }
+        if (through) {
+            return winapi.openWriteThrough(dir, path, create, exclusive, truncate, follow) catch |e| {
                 err.* = errFrom(e);
                 return null;
             };
@@ -717,7 +733,15 @@ pub fn openFdAt(dir: Handle, path: []const u8, flags: u32, mode: u32, err: *E) ?
         err.* = errFrom(e);
         return null;
     };
-    if (flags & O.CREAT == 0 and flags & O.TRUNC != 0) f.setLength(io(), 0) catch {};
+    if (flags & O.CREAT == 0 and flags & O.TRUNC != 0) f.setLength(io(), 0) catch |e| {
+        // A device has no length to cut.
+        const kept = if (f.stat(io())) |st| st.kind == .file else |_| false;
+        if (kept) {
+            err.* = errFrom(e);
+            f.close(io());
+            return null;
+        }
+    };
     return f.handle;
 }
 
@@ -902,7 +926,7 @@ pub fn openAppendMode(path: []const u8, mode: u32) !Io.File {
         return fileOf(fd);
     }
     if (comptime builtin.os.tag == .windows) {
-        return fileOf(try winapi.openAppend(cwd().handle, path, true, false, false, true));
+        return fileOf(try winapi.openAppend(cwd().handle, path, true, false, false, true, false));
     }
     // Elsewhere without O_APPEND: open without truncating and seek to the end.
     // Not atomic with concurrent writers.

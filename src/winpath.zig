@@ -164,6 +164,36 @@ pub fn trimmedName(path: []const u8) ?[]const u8 {
     return if (absolute) found else null;
 }
 
+/// The device a path names: a bare device name ("NUL", "con", "COM1"), which is
+/// what Windows 11 takes for one, or "/dev/null". Null for any other path.
+/// std.Io would make an ordinary file called "NUL" in the current directory.
+pub fn deviceName(path: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, path, "/dev/null")) return "\\\\.\\NUL";
+    inline for (.{ "NUL", "CON", "CONIN$", "CONOUT$", "AUX", "PRN" }) |name| {
+        if (std.ascii.eqlIgnoreCase(path, name)) return "\\\\.\\" ++ name;
+    }
+    inline for (.{ "COM", "LPT" }) |kind| {
+        inline for ("123456789") |digit| {
+            const name = kind ++ .{digit};
+            if (std.ascii.eqlIgnoreCase(path, name)) return "\\\\.\\" ++ name;
+        }
+    }
+    return null;
+}
+
+/// What a device is to a command that examines it.
+const device_stat: File.Stat = .{
+    .inode = 0,
+    .nlink = 1,
+    .size = 0,
+    .permissions = .default_file,
+    .kind = .character_device,
+    .atime = null,
+    .mtime = .zero,
+    .ctime = .zero,
+    .block_size = 1,
+};
+
 /// The command's name, for the note below.
 pub var program: []const u8 = "util-core";
 var explained = false;
@@ -251,10 +281,12 @@ const Checked = struct {
         return unguarded.dirOpenDir(u, dir, path, options);
     }
     fn dirStatFile(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.StatFileOptions) Dir.StatFileError!File.Stat {
+        if (deviceName(path) != null) return device_stat;
         try check(u, dir, path);
         return unguarded.dirStatFile(u, dir, path, options);
     }
     fn dirAccess(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.AccessOptions) Dir.AccessError!void {
+        if (deviceName(path) != null) return;
         check(u, dir, path) catch |e| return switch (e) {
             error.NotDir => error.FileNotFound,
             else => |other| other,
@@ -263,7 +295,7 @@ const Checked = struct {
     }
     fn dirCreateFile(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.CreateFileOptions) File.OpenError!File {
         try check(u, dir, path);
-        return unguarded.dirCreateFile(u, dir, path, options);
+        return unguarded.dirCreateFile(u, dir, deviceName(path) orelse path, options);
     }
     fn dirCreateFileAtomic(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.CreateFileAtomicOptions) Dir.CreateFileAtomicError!File.Atomic {
         try check(u, dir, path);
@@ -271,7 +303,7 @@ const Checked = struct {
     }
     fn dirOpenFile(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.OpenFileOptions) File.OpenError!File {
         try check(u, dir, path);
-        return unguarded.dirOpenFile(u, dir, path, options);
+        return unguarded.dirOpenFile(u, dir, deviceName(path) orelse path, options);
     }
     fn dirRealPathFile(u: ?*anyopaque, dir: Dir, path: []const u8, out: []u8) Dir.RealPathFileError!usize {
         try check(u, dir, path);
@@ -414,4 +446,12 @@ test "names Windows would cut short" {
         "", ".", "..", "name.", "name ", "dir\\...", "a/../name.", "..\\name", "C:\\x\\name", "C:\\x\\.\\..\\.hidden",
         "C:\\", "\\\\server\\share", "\\\\?\\C:\\x\\name.",
     }) |path| try t.expectEqual(@as(?[]const u8, null), trimmedName(path));
+}
+
+test "device names" {
+    try std.testing.expectEqualStrings("\\\\.\\NUL", deviceName("nul").?);
+    try std.testing.expectEqualStrings("\\\\.\\NUL", deviceName("/dev/null").?);
+    try std.testing.expectEqualStrings("\\\\.\\COM1", deviceName("com1").?);
+    for ([_][]const u8{ "", "NULL", "nul.txt", "dir/NUL", "dir\\NUL", "COM0", "/dev/zero" }) |path|
+        try std.testing.expectEqual(@as(?[]const u8, null), deviceName(path));
 }

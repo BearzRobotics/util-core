@@ -45,6 +45,8 @@ const Open = struct {
     exclusive: bool = false,
     truncate: bool = false,
     file_only: bool = false,
+    /// Each write reaches the disk before it returns (O_SYNC, O_DSYNC).
+    write_through: bool = false,
 };
 
 /// The checks std.Io's paths get from `winpath.guard`, for the calls made here.
@@ -61,7 +63,7 @@ fn verify(dir: w.HANDLE, path: []const u8) Error!void {
 /// A handle on `path`, relative to `dir`, sharing everything with others.
 fn open(dir: w.HANDLE, path: []const u8, options: Open) Error!w.HANDLE {
     try verify(dir, path);
-    const space = Io.Threaded.sliceToPrefixedFileW(dir, path, .{}) catch return error.BadPathName;
+    const space = Io.Threaded.sliceToPrefixedFileW(dir, winpath.deviceName(path) orelse path, .{}) catch return error.BadPathName;
     const name = space.span();
     var status_block: w.IO_STATUS_BLOCK = undefined;
     var handle: w.HANDLE = undefined;
@@ -86,6 +88,7 @@ fn open(dir: w.HANDLE, path: []const u8, options: Open) Error!w.HANDLE {
             .OPEN,
         .{
             .IO = .SYNCHRONOUS_NONALERT,
+            .WRITE_THROUGH = options.write_through,
             .NON_DIRECTORY_FILE = options.file_only,
             .OPEN_REPARSE_POINT = !options.follow,
         },
@@ -252,7 +255,7 @@ pub fn hardLink(old_dir: w.HANDLE, old: []const u8, new_dir: w.HANDLE, new: []co
 /// Open `path` so that every write goes to the end of the file, whoever else
 /// is writing it: O_APPEND. Windows does that for a handle that may append and
 /// may not write.
-pub fn openAppend(dir: w.HANDLE, path: []const u8, create: bool, exclusive: bool, truncate: bool, follow: bool) Error!w.HANDLE {
+pub fn openAppend(dir: w.HANDLE, path: []const u8, create: bool, exclusive: bool, truncate: bool, follow: bool, write_through: bool) Error!w.HANDLE {
     // Truncating needs the right to write data, which would end the appending:
     // empty the file first.
     if (truncate) {
@@ -274,6 +277,20 @@ pub fn openAppend(dir: w.HANDLE, path: []const u8, create: bool, exclusive: bool
         .exclusive = exclusive and !truncate,
         .follow = follow,
         .file_only = true,
+        .write_through = write_through,
+    });
+}
+
+/// Open `path` for reading and writing, every write going through to the disk.
+pub fn openWriteThrough(dir: w.HANDLE, path: []const u8, create: bool, exclusive: bool, truncate: bool, follow: bool) Error!w.HANDLE {
+    return open(dir, path, .{
+        .access = .{ .STANDARD = .{ .SYNCHRONIZE = true }, .GENERIC = .{ .READ = true, .WRITE = true } },
+        .create = create,
+        .exclusive = exclusive and create,
+        .truncate = truncate,
+        .follow = follow,
+        .file_only = true,
+        .write_through = true,
     });
 }
 
