@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! dirname: strip the last path component (library form, decision 0004).
-//! Only '/' is a separator (see basename.zig).
+//! The separators are basename's (see basename.zig).
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 
@@ -26,14 +27,15 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer) 
 /// POSIX dirname. The result borrows from `path` (or is a static literal).
 pub fn dirName(path: []const u8) []const u8 {
     if (path.len == 0) return ".";
-    var end = path.len;
-    while (end > 1 and path[end - 1] == '/') end -= 1; // trailing slashes
+    var end = winpath.trimKeepingRoot(path).len; // trailing slashes
     if (end == 1 and path[0] == '/') return "/";
+    // A root, a drive or a share is its own directory.
+    if (@import("builtin").os.tag == .windows and end <= winpath.rootEnd(path)) return path[0..end];
     // Drop the last component.
-    while (end > 0 and path[end - 1] != '/') end -= 1;
-    if (end == 0) return ".";
+    while (end > 0 and !winpath.isSep(path[end - 1])) end -= 1;
+    if (end == 0) return if (winpath.hasDrive(path)) path[0..2] else ".";
     // Drop the slashes that separated it from the parent.
-    while (end > 1 and path[end - 1] == '/') end -= 1;
+    while (end > @max(1, winpath.driveFloor(path)) and winpath.isSep(path[end - 1])) end -= 1;
     return path[0..end];
 }
 

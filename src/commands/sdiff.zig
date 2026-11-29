@@ -82,7 +82,7 @@ fn runEditor(context: ?*anyopaque, gpa: std.mem.Allocator, text: []const u8) ?[]
         sys.restoreCaughtSignals();
         if (caught) |sig| if (sig != sys.signo.INT) sys.deliverCaughtSignal(sig);
     }
-    const path = subprog.privateCopy(env, arena.allocator(), cli.getenv(ctx, "TMPDIR"), "sdiff", text) catch |e| {
+    const path = subprog.privateCopy(env, arena.allocator(), cli.tempDirectory(ctx), "sdiff", text) catch |e| {
         cli.warn(ctx, "cannot create a temporary file: {s}", .{cli.errText(e)});
         return null;
     };

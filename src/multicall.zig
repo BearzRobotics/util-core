@@ -41,6 +41,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     const invoked = baseName(args[0]);
+    winpath.program = invoked;
     if (commands.find(enabled, invoked)) |run| {
         ctx.name = invoked;
         return cli.finish(ctx, run(ctx));
@@ -50,6 +51,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) return usage(ctx, args.len >= 2);
     if (std.mem.eql(u8, args[1], "--list")) return list(ctx);
     ctx.name = args[1];
+    winpath.program = args[1];
     ctx.args = args[2..];
     if (commands.find(enabled, args[1])) |run| return cli.finish(ctx, run(ctx));
 

@@ -43,6 +43,11 @@ pub fn nextSep(path: []const u8, from: usize) ?usize {
     return std.mem.indexOfAnyPos(u8, path, from, separators);
 }
 
+/// On Windows, `path` starts with a drive, "C:".
+pub fn hasDrive(path: []const u8) bool {
+    return windows and path.len >= 2 and path[1] == ':' and std.ascii.isAlphabetic(path[0]);
+}
+
 /// How much of the start of `path` no trimming may take: the separator that
 /// makes "C:\" the root of the drive ("C:" is the current directory there).
 pub fn driveFloor(path: []const u8) usize {
@@ -90,7 +95,7 @@ pub fn isVolumeRoot(path: []const u8) bool {
 
 /// The bytes at the start of `path` that name a root, which is not looked up:
 /// "\", "C:", "C:\" or "\\server\share\".
-fn rootLength(path: []const u8) usize {
+pub fn rootLength(path: []const u8) usize {
     if (path.len >= 2 and anySep(path[0]) and anySep(path[1])) {
         var i: usize = 2;
         for (0..2) |_| {
@@ -136,9 +141,50 @@ pub const Prefixes = struct {
     }
 };
 
-pub const Error = error{ FileNotFound, NotDir, AccessDenied, NameTooLong, Canceled, Unexpected };
+/// The first name in `path` that Windows would cut short. In a path it makes
+/// absolute (one that starts at a root or a drive, or climbs above where it
+/// starts) it drops the dots and spaces that end a name, so "C:\x\name." means
+/// "name". A plain relative path keeps them, as does one starting "\\?\".
+pub fn trimmedName(path: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, path, "\\\\?\\") or std.mem.startsWith(u8, path, "\\??\\")) return null;
+    const root = rootLength(path);
+    var absolute = root > 0;
+    var depth: usize = 0;
+    var found: ?[]const u8 = null;
+    var it = std.mem.tokenizeAny(u8, path[root..], "/\\");
+    while (it.next()) |name| {
+        if (std.mem.eql(u8, name, ".")) continue;
+        if (std.mem.eql(u8, name, "..")) {
+            if (depth == 0) absolute = true else depth -= 1;
+            continue;
+        }
+        depth += 1;
+        if (found == null and (name[name.len - 1] == '.' or name[name.len - 1] == ' ')) found = name;
+    }
+    return if (absolute) found else null;
+}
+
+/// The command's name, for the note below.
+pub var program: []const u8 = "util-core";
+var explained = false;
+
+/// "Invalid argument" would not say what is wrong, so say it, once.
+fn explain(vtable: *const Io.VTable, userdata: ?*anyopaque, path: []const u8, name: []const u8) void {
+    if (explained) return;
+    explained = true;
+    var buffer: [1024]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, "{s}: refusing '{s}': in a full path Windows drops the dots and spaces ending '{s}' " ++
+        "and would use another name; to mean it as written, start the full path with \\\\?\\\n", .{ program, path, name }) catch return;
+    File.stderr().writeStreamingAll(.{ .vtable = vtable, .userdata = userdata }, text) catch {};
+}
+
+pub const Error = error{ FileNotFound, NotDir, AccessDenied, NameTooLong, BadPathName, Canceled, Unexpected };
 
 fn verifyWith(vtable: *const Io.VTable, userdata: ?*anyopaque, dir: Dir, path: []const u8) Error!void {
+    if (comptime windows) if (trimmedName(path)) |name| {
+        explain(vtable, userdata, path, name);
+        return error.BadPathName;
+    };
     var it: Prefixes = .init(path);
     while (it.next()) |prefix| {
         const st = vtable.dirStatFile(userdata, dir, prefix, .{}) catch |e| return switch (e) {
@@ -155,7 +201,7 @@ fn verifyWith(vtable: *const Io.VTable, userdata: ?*anyopaque, dir: Dir, path: [
 }
 
 /// Fail unless everything before each "." and ".." in `path` (relative to
-/// `dir`) is a directory.
+/// `dir`) is a directory and, on Windows, no name in it would be cut short.
 pub fn verify(io: Io, dir: Dir, path: []const u8) Error!void {
     return verifyWith(io.vtable, io.userdata, dir, path);
 }
@@ -356,4 +402,16 @@ test "verify" {
     try std.testing.expectError(error.FileNotFound, verify(io, tmp.dir, "nosuch/../d/f"));
     try std.testing.expectError(error.NotDir, verify(io, tmp.dir, "d/f/.."));
     try std.testing.expectError(error.NotDir, verify(io, tmp.dir, "d/f/."));
+}
+
+test "names Windows would cut short" {
+    const t = std.testing;
+    for ([_][]const u8{
+        "C:\\x\\name.", "C:\\x\\name ", "C:/x/dir./f", "\\x\\n...", "/tmp/a ", "C:name.", "\\\\server\\share\\n.",
+        "\\\\.\\C:\\x\\n.", "C:\\x\\.. ", "..\\name.", "a\\..\\..\\name.",
+    }) |path| try t.expect(trimmedName(path) != null);
+    for ([_][]const u8{
+        "", ".", "..", "name.", "name ", "dir\\...", "a/../name.", "..\\name", "C:\\x\\name", "C:\\x\\.\\..\\.hidden",
+        "C:\\", "\\\\server\\share", "\\\\?\\C:\\x\\name.",
+    }) |path| try t.expectEqual(@as(?[]const u8, null), trimmedName(path));
 }

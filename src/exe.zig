@@ -23,6 +23,7 @@ pub const panic = if (builtin.mode == .debug) std.debug.FullPanic(std.debug.defa
 pub fn main(init: std.process.Init) !u8 {
     sys.inheritSigpipe(@ptrCast(@alignCast(init.io.userdata.?)));
     // Every path the command uses is checked first (Windows).
+    winpath.program = options.command;
     const io = winpath.guard(init.io);
     const given = try init.minimal.args.toSlice(init.arena.allocator());
     const args = winglob.argv(io, init.arena.allocator(), if (builtin.os.tag == .windows) init.minimal.args.vector, given);

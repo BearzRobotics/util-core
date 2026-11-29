@@ -21,6 +21,14 @@ Windows (still no Windows downloads):
 - Fixed, **data loss**: `dir/nosuch/..` meant `dir`, so a mistyped path could
   delete or overwrite another file (`find dir/nosuch/.. -delete` deleted all of
   `dir`). What stands before `.` or `..` must now exist and be a directory.
+- A full path with a name ending in a dot or a space (`C:\x\name.`) is now
+  refused: Windows would have used `C:\x\name`. Start it with `\\?\` to mean
+  it as written.
+- Fixed: `realpath` and `readlink -f` took `C:\x` for a relative name and put
+  the current directory before it (so did `ln -r` and `ls` through the same
+  code). `basename` and `dirname` did not know `\`; nor did parts of `du`,
+  `grep`, `tree`, `mktemp` and `pathchk`. `mktemp`, `sdiff` and `diff3` now use
+  `TEMP` when `TMPDIR` is unset, and `stat %m` names the drive's root.
 - Fixed: `rm -r`, `rm` and `find -delete` could not remove a junction or a link
   to a directory ("Is a directory"). They remove the link and leave what it
   leads to alone.

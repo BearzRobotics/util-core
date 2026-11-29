@@ -53,6 +53,7 @@ fn verify(dir: w.HANDLE, path: []const u8) Error!void {
         error.FileNotFound => error.FileNotFound,
         error.NotDir => error.NotDir,
         error.AccessDenied => error.AccessDenied,
+        error.BadPathName => error.BadPathName,
         error.NameTooLong, error.Canceled, error.Unexpected => error.Unexpected,
     };
 }

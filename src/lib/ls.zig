@@ -29,6 +29,7 @@
 //! src/commands/ls.zig.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const sys = @import("../sys.zig");
@@ -1182,9 +1183,9 @@ const Ls = struct {
 
     fn baseIsDotOrDotDot(name: []const u8) bool {
         var end = name.len;
-        while (end > 1 and name[end - 1] == '/') end -= 1;
+        while (end > 1 and winpath.isSep(name[end - 1])) end -= 1;
         const trimmed = name[0..end];
-        const base = if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |i| trimmed[i + 1 ..] else trimmed;
+        const base = if (winpath.lastSep(trimmed)) |i| trimmed[i + 1 ..] else trimmed;
         return std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..");
     }
 

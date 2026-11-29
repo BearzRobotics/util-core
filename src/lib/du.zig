@@ -17,6 +17,7 @@
 //! the wording of diagnostics are in src/commands/du.zig.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
@@ -278,7 +279,7 @@ pub const Du = struct {
                 const head = headThroughStar(p.text);
                 var i: usize = 0;
                 while (i <= f.len) : (i += 1) {
-                    if (i > 0 and !(f[i - 1] == '/' and i < f.len and f[i] != '/')) continue;
+                    if (i > 0 and !(winpath.isSep(f[i - 1]) and i < f.len and !winpath.isSep(f[i]))) continue;
                     if (head) |h| {
                         if (!fnmatch.match(h, f[i..], .{})) continue;
                         if (fnmatch.match(p.text, f[i..], .{})) return true;
@@ -289,7 +290,7 @@ pub const Du = struct {
             } else {
                 if (std.mem.eql(u8, p.text, f)) return true;
                 var rest = f;
-                while (std.mem.indexOfScalar(u8, rest, '/')) |i| {
+                while (winpath.nextSep(rest, 0)) |i| {
                     rest = rest[i + 1 ..];
                     if (std.mem.eql(u8, p.text, rest)) return true;
                 }
@@ -419,7 +420,7 @@ fn visit(s: *Du, dir: ?*dirat.Level, name: []const u8, level: u64, parent: *Leve
             }
             s.ancestors.append(ctx.gpa, .{ .dev = devKey(st), .ino = st.ino }) catch {};
             // fts: one trailing slash of the parent is replaced.
-            const trailing_slash = path_len > 0 and s.path.items[path_len - 1] == '/';
+            const trailing_slash = path_len > 0 and winpath.isSep(s.path.items[path_len - 1]);
             const base_len = path_len - @intFromBool(trailing_slash);
             for (entries) |entry| {
                 if (std.mem.eql(u8, entry.name, ".") or std.mem.eql(u8, entry.name, "..")) continue;

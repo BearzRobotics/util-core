@@ -238,7 +238,7 @@ pub fn main(ctx: cli.Context) u8 {
         for (0..3) |i| {
             if (!std.mem.eql(u8, ops[i], "-")) continue;
             const env: subprog.Env = .{ .io = ctx.io, .gpa = gpa, .environ = ctx.environ };
-            const pth = subprog.privateCopy(env, tmp_arena.allocator(), cli.getenv(ctx, "TMPDIR"), "diff3", data[i]) catch |e| {
+            const pth = subprog.privateCopy(env, tmp_arena.allocator(), cli.tempDirectory(ctx), "diff3", data[i]) catch |e| {
                 cli.warn(ctx, "cannot create a temporary file: {s}", .{cli.errText(e)});
                 return 2;
             };

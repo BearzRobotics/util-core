@@ -13,7 +13,7 @@ failure status; it never silently succeeds. WASI is not supported.
 | Target | Compiles (multicall and standalone) | Run | Test status |
 |---|---|---|---|
 | x86_64-linux-musl, aarch64-linux-musl | yes | yes | every `test/test_*.sh` suite (differential against GNU coreutils) |
-| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (127 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
+| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (135 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
 | aarch64-windows | yes | no | compiled only |
 | aarch64-macos, x86_64-macos | yes | no | compiled only; no Mac was available. The libc code in `src/sys/other.zig` is unexecuted |
 
@@ -97,9 +97,11 @@ Unix, and neither are those from PowerShell, so `ls.exe *.txt` gets the text
 
 ### Paths
 
-`/` and `\` both separate names. `basename`, `dirname`, `du`, `grep`'s
-`--include` and `--exclude`, `mktemp` and a program name given with a
-directory (`env`, `xargs`, `find -exec`) have not all been taught `\` yet.
+`/` and `\` both separate names. `realpath` and `readlink -f` write `\`, and
+`stat %m` names the root of the drive or share (a folder another volume is
+mounted on is not told apart). In `--exclude` and the like, a `\` in the
+*pattern* still quotes the next character, as on Unix: write `/` there.
+`mktemp` uses `TMPDIR`, else `TMP` or `TEMP`.
 
 Windows itself takes `.` and `..` out of a path as text, so that
 `dir\nosuch\..` means `dir` although there is no `nosuch`; a mistyped path then
@@ -113,10 +115,14 @@ the current directory of that drive and counts as `.`.
 
 One difference from Unix remains: where `link` is a junction or a symbolic link
 to a directory, `link\..` means the directory that holds `link`, as elsewhere
-on Windows, not the parent of the link's target. And Windows drops dots and
-spaces from the end of a name in a path that starts with a drive or `\\`:
-there `C:\x\name.` means `C:\x\name`, while the relative `name.` is a name of
-its own.
+on Windows, not the parent of the link's target.
+
+Windows also drops the dots and spaces that end a name in a full path (one
+starting with a drive, `\` or `\\`, or a relative one that climbs above where
+it starts): `C:\x\name.` means `C:\x\name`, while a plain relative `name.` is a
+name of its own. Rather than use another file than the one named, the commands
+refuse such a path ("Invalid argument", after a line that says why). Starting
+the full path with `\\?\` makes Windows take it as written.
 
 Checked on Windows 11 on 2026-11-28, junctions and directory links included:
 `rm -r` and `find -delete` remove the link and leave what it leads to alone
@@ -226,11 +232,11 @@ given. Text is never translated (no CRLF conversion).
   work. The suites run against the Linux build only.
 * Windows: `test/test_windows_wine.sh` runs the x86_64-windows build under
   wine 10.0 (in a private wine prefix) and compares standard output and exit
-  status of 127 small cases with the Linux build. The commands covered are cat,
+  status of 135 small cases with the Linux build. The commands covered are cat,
   wc, sort, ls, cp, rm, mkdir, date, find, grep, sed, printf, test, env, seq,
   md5sum, tr, cut, uniq, tee, head, tail, du, stat, basename and readlink. It
   skips cleanly when wine or either build is missing. Standard error is not
-  compared. Result: **127 passed, 0 failed.** Differences found while writing
+  compared. Result: **135 passed, 0 failed.** Differences found while writing
   it and kept out of the comparison on purpose: directory sizes (`ls -S`
   sorts a directory by 4096 on Linux, 0 on Windows).
   **This is wine, not Windows.** Wine runs the same PE binaries against its own

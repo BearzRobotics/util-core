@@ -166,3 +166,14 @@ tw "backslash: cp into a directory" 'cp dir/t.txt dir/sub && ls -R dir' 'cp dir\
 tw "backslash: numbered backups" 'cp --backup=numbered a.txt dir/t.txt && cp --backup=numbered b.txt dir/t.txt && ls -1 dir' 'cp --backup=numbered a.txt dir\t.txt && cp --backup=numbered b.txt dir\t.txt && ls -1 dir'
 tw "backslash: install -D" 'install -D a.txt new/deeper/copy && ls -R new' 'install -D a.txt new\deeper\copy && ls -R new'
 tw "backslash: sed -i with a suffix" 'sed -i.bak d dir/t.txt && ls -1 dir && cat dir/t.txt.bak' 'sed -i.bak d dir\t.txt && ls -1 dir && cat dir\t.txt.bak'
+
+# The commands that take paths apart, and their own output given back.
+tw "backslash: basename" 'basename dir/sub/n.txt .txt' 'basename dir\sub\n.txt .txt'
+tw "backslash: dirname" 'dirname dir/sub/n.txt | tr / _' 'dirname dir\sub\n.txt | tr "\\" _'
+tw "backslash: realpath --relative-to" 'realpath --relative-to=dir dir/sub/n.txt | tr / _' 'realpath --relative-to=dir dir\sub\n.txt | tr "\\" _'
+t "realpath given its own output" 'realpath a.txt | xargs -d "\n" realpath -e | xargs -d "\n" basename'
+t "readlink -f given its own output" 'readlink -f a.txt | xargs -d "\n" readlink -e | xargs -d "\n" cat'
+tw "backslash: mktemp -t refuses a directory" 'mktemp -t dir/XXXXXX || echo refused' 'mktemp -t dir\XXXXXX || echo refused'
+t "mktemp in the temporary folder" 'mktemp | xargs -d "\n" rm && echo made'
+# In a full path Windows would take the dot away and read a.txt.
+t "a full path ending in a dot" 'realpath a.txt | xargs -d "\n" -I{} cat "{}." || echo refused'

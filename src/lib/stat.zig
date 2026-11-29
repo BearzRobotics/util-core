@@ -11,6 +11,7 @@
 //! are in src/commands/stat.zig.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const quotearg = @import("../quotearg.zig");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -441,6 +442,12 @@ fn outMountPoint(s: *Ctx, f: Flags, filename: []const u8, st: *const sys.FileSta
         return true;
     };
     path.appendSlice(gpa, real_buf[0..real_len]) catch return true;
+    if (@import("builtin").os.tag == .windows) {
+        // The root of the drive or share: folders a volume is mounted on are
+        // not told apart (every device number is 0).
+        padStr(&s.out, f, path.items[0..winpath.rootEnd(path.items)]);
+        return false;
+    }
     var dev_major = st.dev_major;
     var dev_minor = st.dev_minor;
     if (is_link) {
