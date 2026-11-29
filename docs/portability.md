@@ -13,27 +13,27 @@ failure status; it never silently succeeds. WASI is not supported.
 | Target | Compiles (multicall and standalone) | Run | Test status |
 |---|---|---|---|
 | x86_64-linux-musl, aarch64-linux-musl | yes | yes | every `test/test_*.sh` suite (differential against GNU coreutils) |
-| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (135 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
+| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (155 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
 | aarch64-windows | yes | no | compiled only |
 | aarch64-macos, x86_64-macos | yes | no | compiled only; no Mac was available. The libc code in `src/sys/other.zig` is unexecuted |
 
 ### Known to fail on Windows
 
 `test/test_windows_vm.sh` runs the cases on a real Windows machine over SSH and
-compares them with the Linux build. On 2026-11-28, on Windows 11:
+compares them with the Linux build. On 2026-11-29, on Windows 11:
 
 | Shell | Passed | Not run |
 |---|---|---|
-| `cmd.exe` | 349 of 350 | |
-| PowerShell 7.7.0 | 334 of 349 | `yes \| head`, checked by hand |
-| Windows PowerShell 5.1 | 281 of 349 | `yes \| head`, which never ends there |
+| `cmd.exe` | 379 of 379 (three outdated cases corrected and run again by themselves) | |
+| PowerShell 7.7.0 | 363 of 378 | `yes \| head`, checked by hand |
+| Windows PowerShell 5.1 | 297 of 378 | `yes \| head`, which never ends there |
 
-The junction case was added after these runs (junctions were tried by hand).
-The runs go over SSH as an administrator, so nothing about running without
-those rights is tested. `df` fails in all three. The other PowerShell failures are how PowerShell treats
-what is typed or what goes through a pipe, see "PowerShell" below. Most
-commands have only a few cases, and nothing interactive is covered (paging on a
-console, Ctrl-C, prompts). No Windows archives are published yet.
+The PowerShell failures are how PowerShell treats what is typed or what goes
+through a pipe, see "PowerShell" below. Most commands have only a few cases
+(some only show that the program starts), and nothing interactive is covered
+(paging on a console, Ctrl-C, prompts). The runs go over SSH with
+administrator rights; see "Administrator rights" for what was tried without.
+No Windows archives are published yet.
 
 Fixed since 0.3.0: setting file times and permissions crashed (`touch`,
 `install`, `mkdir -m`, `cp -p`, `cp -a`); `dd oflag=append` overwrote instead
@@ -122,7 +122,7 @@ name of its own. Rather than use another file than the one named, the commands
 refuse such a path ("Invalid argument", after a line that says why). Starting
 the full path with `\\?\` makes Windows take it as written.
 
-Checked on Windows 11 on 2026-11-28, junctions and directory links included:
+Checked on Windows 11, junctions and directory links included:
 `rm -r` and `find -delete` remove the link and leave what it leads to alone
 (`rm -rf link\` refuses).
 
@@ -146,8 +146,13 @@ the command's message does:
 * opening a drive or volume (`\\.\PhysicalDrive1`), and only when the command is
   in fact not elevated.
 
-The exit status is the one GNU would give. `init.ps1` expands wildcards after
-`sudo` and `gsudo` too. Two things are untested: `sudo` and `gsudo`
+The exit status is the one GNU would give. The first and last lines were
+checked on Windows 11 from a `runas /trustlevel:0x20000` prompt, which lacks the
+rights; the second could not be produced that way and is untested, as is a user
+signed in without them.
+
+`init.ps1` expands wildcards after `sudo` and `gsudo` too. Two more things are
+untested: `sudo` and `gsudo`
 themselves, and wildcards typed in `cmd.exe` after them, where the program that
 starts the command may not be `cmd.exe`. In PowerShell, name the program with
 `.exe` after them (`gsudo rm.exe x`), since the elevated shell has its own
@@ -257,11 +262,11 @@ given. Text is never translated (no CRLF conversion).
   work. The suites run against the Linux build only.
 * Windows: `test/test_windows_wine.sh` runs the x86_64-windows build under
   wine 10.0 (in a private wine prefix) and compares standard output and exit
-  status of 135 small cases with the Linux build. The commands covered are cat,
+  status of 155 small cases with the Linux build. The commands covered are cat,
   wc, sort, ls, cp, rm, mkdir, date, find, grep, sed, printf, test, env, seq,
   md5sum, tr, cut, uniq, tee, head, tail, du, stat, basename and readlink. It
   skips cleanly when wine or either build is missing. Standard error is not
-  compared. Result: **135 passed, 0 failed.** Differences found while writing
+  compared. Result: **155 passed, 0 failed.** Differences found while writing
   it and kept out of the comparison on purpose: directory sizes (`ls -S`
   sorts a directory by 4096 on Linux, 0 on Windows).
   **This is wine, not Windows.** Wine runs the same PE binaries against its own
@@ -270,7 +275,7 @@ given. Text is never translated (no CRLF conversion).
   real Windows file systems, permissions, symbolic links or console behave. A
   run on a real Windows machine is planned before release.
 * `test/windows_init_test.ps1` checks `windows/init.ps1` on a Windows machine
-  (49 checks in PowerShell 7.7.0, 16 in 5.1). It calls the line rewriting
+  (53 checks in PowerShell 7.7.0, 16 in 5.1). It calls the line rewriting
   directly; typing at a prompt was checked separately over SSH on 2026-11-28.
 * macOS: compile-checked only. The libc paths (open, stat, chown, signals, kqueue
   watcher, statfs) have never been executed; treat them as untested.
