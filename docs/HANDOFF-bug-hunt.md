@@ -112,22 +112,36 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
 ## After 0.3.0: Windows
 
 Maintainer, 2026-11-27: release 0.3.0 for Linux only; then widen the Windows
-tests and fix the Windows bugs, keeping Linux as it is.
+tests and fix the Windows bugs, keeping Linux as it is. Branch `windows-fixes`;
+results and behaviour are in `docs/portability.md`, changes in `CHANGELOG.md`.
+Planned as 0.3.1: keep library signatures (only `link.run` has changed; compare
+public declarations with v0.3.0 again before releasing).
 
-- `test/test_windows_wine.sh` is a smoke test (79 cases, fewer than 30 of about
-  105 commands) and wine hides real faults. Windows needs checks of every
-  command, above all those that change files, run on the VM, kept in the repo.
-- Known failures: "Known to fail on Windows" in `docs/portability.md`. Also to
-  examine: `ls 'p.txt*'` says "Invalid argument" (cmd does not expand
-  wildcards), and `xargs` fed by cmd's `echo` got "BadPathName".
-- On the VM, cmd takes `mkdir.exe` and `date.exe` for its own commands: use
-  full paths. SSH is OpenSSH for Windows (user `aimgr`; ask for the password,
-  never store it).
+- Code that splits or trims a path must use `src/winpath.zig` ("/" only on
+  Linux). Code that only knew "/" made `rm -rf dir\..` remove the current
+  directory. The same module wraps `std.Io` on Windows ("." and "..", names
+  Windows would trim, device names, junctions); a direct Windows call needs
+  `winpath.verify` itself.
+- Tests: `test/windows_cases*.sh` through `test/test_windows_wine.sh` and
+  `test/test_windows_vm.sh`; `test/windows_init_test.ps1`;
+  `scripts/run-suites-wine.sh` (the Linux suites under wine, sandboxed). Wine
+  is not Windows: it showed neither the junction failure nor how rights fail.
+- Open: sort the wine suite failures into bugs (left failing) and what cannot
+  pass on Windows or wine (`test/windows_expected_failures.txt`, still empty).
+- Not tested: whole drives (maintainer, on a real installation); `sudo` (on
+  the VM, turned off) and `gsudo` (not installed), including cmd.exe wildcards
+  after them: ask before changing the VM; a user signed in without
+  administrator rights and "elevation required" (740); domain account names.
+- Then publish Windows archives again (`release.yml`, README, release.md).
+- VM: libvirt domain `win11`, OpenSSH, user `aimgr` (ask for the password,
+  never store it). The SSH session is an administrator: keep destructive cases
+  inside nested temporary folders. `runas /trustlevel:0x20000` gives a prompt
+  without the rights. cmd takes `mkdir.exe` and `date.exe` for its own
+  commands: use full paths.
 - On this host a saved NetworkManager connection `virbr0` stops libvirt's
   `default` network: `nmcli connection down virbr0` before
   `virsh net-start default`; afterwards `virsh net-destroy default` and
   `nmcli connection up virbr0`.
-- Then publish Windows archives again (`release.yml`, README, release.md).
 
 ## Release
 
