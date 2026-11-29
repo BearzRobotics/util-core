@@ -294,6 +294,56 @@ pub fn openWriteThrough(dir: w.HANDLE, path: []const u8, create: bool, exclusive
     });
 }
 
+const FindData = extern struct {
+    attributes: u32,
+    creation: [2]u32,
+    access: [2]u32,
+    write: [2]u32,
+    size_high: u32,
+    size_low: u32,
+    reserved: [2]u32,
+    name: [260]u16,
+    short_name: [14]u16,
+    file_type: u32,
+    creator_type: u32,
+    finder_flags: u16,
+};
+extern "kernel32" fn FindFirstFileW(name: [*:0]const u16, data: *FindData) callconv(.winapi) w.HANDLE;
+extern "kernel32" fn FindClose(find: w.HANDLE) callconv(.winapi) c_int;
+
+fn timestamp(parts: [2]u32) Io.Timestamp {
+    // 100 ns units since 1601.
+    const ticks: i64 = @bitCast(@as(u64, parts[1]) << 32 | parts[0]);
+    return .{ .nanoseconds = @as(i96, ticks - 116444736000000000) * 100 };
+}
+
+/// What the directory says of `path` (relative to the current directory),
+/// without opening the file. For one that may not be opened at all while it is
+/// in use, such as pagefile.sys.
+pub fn directoryEntry(path: []const u8) ?Io.File.Stat {
+    // The call would take these as a pattern.
+    if (std.mem.indexOfAny(u8, path, "*?") != null) return null;
+    var wide: [w.PATH_MAX_WIDE:0]u16 = undefined;
+    if (path.len >= wide.len) return null;
+    const length = std.unicode.wtf8ToWtf16Le(&wide, path) catch return null;
+    wide[length] = 0;
+    var data: FindData = undefined;
+    const find = FindFirstFileW(wide[0..length :0], &data);
+    if (find == w.INVALID_HANDLE_VALUE) return null;
+    _ = FindClose(find);
+    return .{
+        .inode = 0,
+        .nlink = 1,
+        .size = @as(u64, data.size_high) << 32 | data.size_low,
+        .permissions = if (data.attributes & attribute_read_only != 0) @enumFromInt(attribute_read_only) else .default_file,
+        .kind = if (data.attributes & attribute_directory != 0) .directory else .file,
+        .atime = timestamp(data.access),
+        .mtime = timestamp(data.write),
+        .ctime = timestamp(data.write),
+        .block_size = 4096,
+    };
+}
+
 extern "kernel32" fn SetPriorityClass(process: w.HANDLE, class: u32) callconv(.winapi) c_int;
 extern "advapi32" fn GetUserNameW(buffer: [*]u16, size: *u32) callconv(.winapi) c_int;
 

@@ -283,7 +283,13 @@ const Checked = struct {
     fn dirStatFile(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.StatFileOptions) Dir.StatFileError!File.Stat {
         if (deviceName(path) != null) return device_stat;
         try check(u, dir, path);
-        return unguarded.dirStatFile(u, dir, path, options);
+        return unguarded.dirStatFile(u, dir, path, options) catch |e| {
+            // pagefile.sys and its like cannot be opened to be examined.
+            if (e == error.FileBusy and (dir.handle == Dir.cwd().handle or std.fs.path.isAbsolute(path))) {
+                if (@import("sys/windows.zig").directoryEntry(path)) |st| return st;
+            }
+            return e;
+        };
     }
     fn dirAccess(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.AccessOptions) Dir.AccessError!void {
         if (deviceName(path) != null) return;
