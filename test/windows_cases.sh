@@ -177,3 +177,21 @@ tw "backslash: mktemp -t refuses a directory" 'mktemp -t dir/XXXXXX || echo refu
 t "mktemp in the temporary folder" 'mktemp | xargs -d "\n" rm && echo made'
 # In a full path Windows would take the dot away and read a.txt.
 t "a full path ending in a dot" 'realpath a.txt | xargs -d "\n" -I{} cat "{}." || echo refused'
+
+# Devices. Windows spells the null device NUL; "/dev/null" works there too.
+tw "device: NUL takes output and makes no file" 'cat a.txt | tee /dev/null | wc -l && ls -1' 'cat a.txt | tee.exe NUL | wc -l && ls -1'
+t "device: /dev/null reads as empty" 'cat /dev/null a.txt | head -n 1'
+t "dd from /dev/zero" 'dd if=/dev/zero bs=512 count=3 status=none | od -A d -t x1'
+t "dd from /dev/urandom" 'dd if=/dev/urandom bs=100 count=1 status=none | wc -c'
+t "dd oflag=sync" 'dd if=a.txt of=s.bin oflag=sync status=none && cmp a.txt s.bin && echo same'
+t "dd oflag=dsync append" 'dd if=a.txt of=b.txt oflag=dsync,append conv=notrunc status=none && wc -c b.txt'
+
+# Commands with no other case. What they say differs from system to system, or
+# they cannot work on Windows: those only have to start.
+t "[ file" '[ -f a.txt ] && echo yes'
+t "[ false" '[ -d a.txt ] || echo no'
+t "printenv through env" 'env UCVAR=2 printenv UCVAR'
+t "sync a file" 'sync a.txt && echo synced'
+for cmd in chroot hostid logname mkfifo mknod nohup stdbuf users locate updatedb; do
+    t "$cmd starts" "$cmd --help | head -n 1 | wc -l"
+done

@@ -39,6 +39,11 @@ pub const Result = struct {
 /// that is refused, and without waiting (opening a FIFO waits for the other
 /// end). On failure `err` says why it could not be read.
 fn openOperand(name: []const u8, err: *std.os.linux.E) ?sys.Handle {
+    // Windows flushes only through a handle that may write.
+    if (builtin.os.tag == .windows) {
+        var write_first: std.os.linux.E = .SUCCESS;
+        if (sys.openFd(name, sys.O.WRONLY | sys.O.NONBLOCK, 0, &write_first)) |fd| return fd;
+    }
     if (sys.openFd(name, sys.O.RDONLY | sys.O.NONBLOCK, 0, err)) |fd| return fd;
     var write_error: std.os.linux.E = .SUCCESS;
     return sys.openFd(name, sys.O.WRONLY | sys.O.NONBLOCK, 0, &write_error);
