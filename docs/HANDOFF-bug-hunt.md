@@ -128,10 +128,17 @@ public declarations with v0.3.0 again before releasing).
   is not Windows: it showed neither the junction failure nor how rights fail.
 - Open: sort the wine suite failures into bugs (left failing) and what cannot
   pass on Windows or wine (`test/windows_expected_failures.txt`, still empty).
-- Not tested: whole drives (maintainer, on a real installation); `sudo` (on
-  the VM, turned off) and `gsudo` (not installed), including cmd.exe wildcards
-  after them: ask before changing the VM; a user signed in without
-  administrator rights and "elevation required" (740); domain account names.
+- VM now has `gsudo` 2.6.1 in `C:\Users\aimgr\gsudo-2.6.1` (not on PATH) and
+  Windows' `sudo` in inline mode (set up 2026-11-29). `sudo` refuses an SSH
+  session ("not allowed": it wants a desktop sign-in with a split token), and
+  a `runas /trustlevel` prompt does not make `gsudo` elevate.
+- Wildcards are expanded after `gsudo` (it keeps the quotes), never after
+  `sudo` (it loses them): `winglob.typedInCmd`.
+- Not tested: whole drives (maintainer, on a real installation); a real
+  elevation through `gsudo` or `sudo`, and "elevation required" (740): both
+  need someone signed in on the VM's desktop
+  (`C:\Users\aimgr\uc-sudo\run-me.cmd`, if still there); a user without
+  administrator rights; domain account names.
 - Then publish Windows archives again (`release.yml`, README, release.md).
 - VM: libvirt domain `win11`, OpenSSH, user `aimgr` (ask for the password,
   never store it). The SSH session is an administrator: keep destructive cases

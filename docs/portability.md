@@ -88,7 +88,8 @@ quotes (`find . -name "*.txt"` gets the pattern), a pattern that matches nothing
 stays, matches are sorted, and a name starting with "." needs a pattern starting
 with ".". Names match whatever their case (ASCII letters only). `[` is an
 ordinary character, and the hidden attribute does not hide a file. This happens
-only when `cmd.exe` is the program that started the command. Arguments passed
+only when `cmd.exe` is the program that started the command, or started the
+`gsudo` that did. Arguments passed
 by other programs (`xargs`, `find -exec`, `env`) are never expanded, as on
 Unix, and neither are those from PowerShell, so `ls.exe *.txt` gets the text
 `*.txt` there.
@@ -151,12 +152,20 @@ checked on Windows 11 from a `runas /trustlevel:0x20000` prompt, which lacks the
 rights; the second could not be produced that way and is untested, as is a user
 signed in without them.
 
-`init.ps1` expands wildcards after `sudo` and `gsudo` too. Two more things are
-untested: `sudo` and `gsudo`
-themselves, and wildcards typed in `cmd.exe` after them, where the program that
-starts the command may not be `cmd.exe`. In PowerShell, name the program with
-`.exe` after them (`gsudo rm.exe x`), since the elevated shell has its own
-`rm`.
+In `cmd.exe`, wildcards work after `gsudo` (`gsudo rm *.log`): it hands the
+command line on with its quotes. They are **not** expanded after Windows'
+`sudo`, which quotes again only the arguments that hold a space or a tab, so
+`"*.txt"` and `*.txt` reach the command alike; such a command then says, for
+example, `cannot access '*.txt': Invalid argument`. `init.ps1` expands
+wildcards after both in PowerShell. There, name the program with `.exe` after
+them (`gsudo rm.exe x`), since the elevated shell has its own `rm`.
+
+`gsudo` 2.6.1 was tried on Windows 11 from a prompt that already had the rights
+(wildcards, quoting, exit status, pipes, the current directory). A real switch
+to administrator rights through `gsudo`, and anything through `sudo`, are
+untested: `sudo` refuses to run in the SSH session the tests use, so both need
+someone signed in on the desktop. What is said of `sudo` and wildcards comes
+from its source.
 
 ### Not tested: whole drives
 

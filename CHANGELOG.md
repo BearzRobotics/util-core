@@ -5,8 +5,9 @@
 Windows (still no Windows downloads):
 
 - Wildcards such as `*.txt` are expanded for commands started by `cmd.exe`.
-  Quoted ones are left alone. Not done for PowerShell or for arguments another
-  program passes on (see docs/portability.md).
+  Quoted ones are left alone. Done after `gsudo` too. Not done for PowerShell,
+  after Windows' `sudo`, or for arguments another program passes on (see
+  docs/portability.md).
 - New `windows/init.ps1` for PowerShell 7.4 and later: puts the commands on
   `PATH`, removes the aliases that hide them and expands wildcards typed at the
   prompt. Windows PowerShell 5.1 is not supported.

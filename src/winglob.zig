@@ -11,7 +11,10 @@
 //!
 //! Only cmd.exe is answered this way, because only its command line still shows
 //! what was quoted, and because arguments that another program passes (xargs,
-//! find -exec, env) are never patterns.
+//! find -exec, env) are never patterns. gsudo typed in cmd.exe counts as
+//! cmd.exe: it hands the command line on with its quotes. Microsoft's sudo does
+//! not (it quotes again only what holds a space or a tab), so after it nothing
+//! is expanded.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -25,8 +28,24 @@ pub fn argv(io: Io, arena: std.mem.Allocator, cmd_line: if (builtin.os.tag == .w
     if (builtin.os.tag != .windows) return args;
     const line = std.unicode.wtf16LeToWtf8Alloc(arena, cmd_line) catch return args;
     if (std.mem.indexOfAny(u8, line, "*?") == null) return args;
-    if (!@import("sys/windows.zig").startedByCmd()) return args;
+    var ancestors = @import("sys/windows.zig").Ancestors.init();
+    defer ancestors.deinit();
+    if (!typedInCmd(&ancestors)) return args;
     return expandLine(arena, line, args, Directory{ .io = io }) catch args;
+}
+
+/// Whether the command line is as cmd.exe wrote it: cmd.exe started this
+/// program, or started the gsudo that did. `ancestors.next(buf)` gives the
+/// file names of the programs this one descends from, nearest first.
+fn typedInCmd(ancestors: anytype) bool {
+    var buf: [3 * 1024]u8 = undefined;
+    // gsudo elevates through a second gsudo.
+    for (0..4) |_| {
+        const name = ancestors.next(&buf) orelse return false;
+        if (std.ascii.eqlIgnoreCase(name, "cmd.exe")) return true;
+        if (!std.ascii.eqlIgnoreCase(name, "gsudo.exe")) return false;
+    }
+    return false;
 }
 
 /// One argument as the command line wrote it.
@@ -268,6 +287,35 @@ const Directory = struct {
 };
 
 const testing = std.testing;
+
+test "the command line is cmd.exe's own, or gsudo handed it on" {
+    const Fake = struct {
+        names: []const []const u8,
+
+        pub fn next(self: *@This(), _: []u8) ?[]const u8 {
+            if (self.names.len == 0) return null;
+            defer self.names = self.names[1..];
+            return self.names[0];
+        }
+    };
+    const expect = struct {
+        fn run(want: bool, names: []const []const u8) !void {
+            var fake: Fake = .{ .names = names };
+            try testing.expectEqual(want, typedInCmd(&fake));
+        }
+    }.run;
+    try expect(true, &.{"cmd.exe"});
+    try expect(true, &.{ "CMD.EXE", "explorer.exe" });
+    try expect(true, &.{ "gsudo.exe", "cmd.exe" });
+    try expect(true, &.{ "gsudo.exe", "GSudo.exe", "cmd.exe" });
+    try expect(false, &.{ "sudo.exe", "cmd.exe" });
+    try expect(false, &.{ "pwsh.exe", "gsudo.exe", "pwsh.exe", "cmd.exe" });
+    try expect(false, &.{ "gsudo.exe", "pwsh.exe", "cmd.exe" });
+    try expect(false, &.{ "xargs.exe", "cmd.exe" });
+    try expect(false, &.{"gsudo.exe"});
+    try expect(false, &.{ "gsudo.exe", "gsudo.exe", "gsudo.exe", "gsudo.exe", "cmd.exe" });
+    try expect(false, &.{});
+}
 
 test "command lines split as std splits them" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

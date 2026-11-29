@@ -391,22 +391,41 @@ extern "advapi32" fn GetUserNameW(buffer: [*]u16, size: *u32) callconv(.winapi) 
 extern "kernel32" fn OpenProcess(access: u32, inherit: c_int, id: u32) callconv(.winapi) ?w.HANDLE;
 extern "kernel32" fn QueryFullProcessImageNameW(process: w.HANDLE, flags: u32, name: [*]u16, size: *u32) callconv(.winapi) c_int;
 
-/// Whether the program that started this one is cmd.exe.
-pub fn startedByCmd() bool {
-    var basic: w.PROCESS.BASIC_INFORMATION = undefined;
-    const status = w.ntdll.NtQueryInformationProcess(w.GetCurrentProcess(), .BasicInformation, &basic, @sizeOf(w.PROCESS.BASIC_INFORMATION), null);
-    if (status != .SUCCESS) return false;
-    const limited_information: u32 = 0x1000; // PROCESS_QUERY_LIMITED_INFORMATION
-    const parent = OpenProcess(limited_information, 0, @truncate(basic.InheritedFromUniqueProcessId)) orelse return false;
-    defer w.CloseHandle(parent);
-    var wide: [1024]u16 = undefined;
-    var size: u32 = wide.len;
-    if (QueryFullProcessImageNameW(parent, 0, &wide, &size) == 0) return false;
-    var buf: [3 * wide.len]u8 = undefined;
-    const path = buf[0..std.unicode.wtf16LeToWtf8(&buf, wide[0..size])];
-    const slash = std.mem.lastIndexOfScalar(u8, path, '\\') orelse return false;
-    return std.ascii.eqlIgnoreCase(path[slash + 1 ..], "cmd.exe");
-}
+/// The programs this one descends from, nearest first. `process` starts as the
+/// pseudo handle of this process; call `deinit` when done.
+pub const Ancestors = struct {
+    process: w.HANDLE,
+    opened: bool = false,
+
+    pub fn init() Ancestors {
+        return .{ .process = w.GetCurrentProcess() };
+    }
+
+    pub fn deinit(self: *Ancestors) void {
+        if (self.opened) w.CloseHandle(self.process);
+        self.opened = false;
+    }
+
+    /// The file name of the next one, as UTF-8 in `buf`; null when it has
+    /// ended or Windows will not say.
+    pub fn next(self: *Ancestors, buf: []u8) ?[]const u8 {
+        var basic: w.PROCESS.BASIC_INFORMATION = undefined;
+        const status = w.ntdll.NtQueryInformationProcess(self.process, .BasicInformation, &basic, @sizeOf(w.PROCESS.BASIC_INFORMATION), null);
+        if (status != .SUCCESS) return null;
+        const limited_information: u32 = 0x1000; // PROCESS_QUERY_LIMITED_INFORMATION
+        const parent = OpenProcess(limited_information, 0, @truncate(basic.InheritedFromUniqueProcessId)) orelse return null;
+        self.deinit();
+        self.process = parent;
+        self.opened = true;
+        var wide: [1024]u16 = undefined;
+        var size: u32 = wide.len;
+        if (QueryFullProcessImageNameW(parent, 0, &wide, &size) == 0) return null;
+        if (3 * @as(usize, size) > buf.len) return null;
+        const path = buf[0..std.unicode.wtf16LeToWtf8(buf, wide[0..size])];
+        const slash = std.mem.lastIndexOfScalar(u8, path, '\\') orelse return null;
+        return path[slash + 1 ..];
+    }
+};
 
 /// Windows has priority classes where POSIX has niceness. A program started
 /// from here keeps the two lower ones. False when the class cannot be set.
