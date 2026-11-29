@@ -344,6 +344,29 @@ pub fn directoryEntry(path: []const u8) ?Io.File.Stat {
     };
 }
 
+pub extern "kernel32" fn GetLogicalDrives() callconv(.winapi) u32;
+extern "kernel32" fn GetDriveTypeW(root: [*:0]const u16) callconv(.winapi) u32;
+extern "kernel32" fn GetVolumeInformationW(root: [*:0]const u16, label: ?[*]u16, label_size: u32, serial: ?*u32, component: ?*u32, flags: ?*u32, file_system: [*]u16, file_system_size: u32) callconv(.winapi) c_int;
+
+pub const Volume = struct {
+    /// "NTFS", "FAT32" and so on, in the buffer given to `volume`.
+    file_system: []const u8,
+    remote: bool,
+};
+
+/// What is on drive `letter` ('A' to 'Z'); null for no drive, or one with
+/// nothing in it.
+pub fn volume(letter: u8, buf: []u8) ?Volume {
+    const root = [_:0]u16{ letter, ':', '\\' };
+    const kind = GetDriveTypeW(&root);
+    if (kind <= 1) return null; // unknown, or no such drive
+    var wide: [64]u16 = undefined;
+    if (GetVolumeInformationW(&root, null, 0, null, null, null, &wide, wide.len) == 0) return null;
+    const length = std.mem.indexOfScalar(u16, &wide, 0) orelse wide.len;
+    if (length * 3 > buf.len) return null;
+    return .{ .file_system = buf[0..std.unicode.wtf16LeToWtf8(buf, wide[0..length])], .remote = kind == 4 };
+}
+
 extern "kernel32" fn SetPriorityClass(process: w.HANDLE, class: u32) callconv(.winapi) c_int;
 extern "advapi32" fn GetUserNameW(buffer: [*]u16, size: *u32) callconv(.winapi) c_int;
 
