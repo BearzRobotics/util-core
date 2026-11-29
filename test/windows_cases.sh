@@ -192,6 +192,9 @@ t "[ file" '[ -f a.txt ] && echo yes'
 t "[ false" '[ -d a.txt ] || echo no'
 t "printenv through env" 'env UCVAR=2 printenv UCVAR'
 t "sync a file" 'sync a.txt && echo synced'
+# Wine cannot make symbolic links: there the failed ones must leave nothing.
+tw "ln -s leaves no plain file" 'ln -s a.txt ln1; find . -name ln1 -type f' 'ln -s a.txt ln1 & find.exe . -name ln1 -type f'
+tw "ln -s leaves no plain directory" 'ln -s dir ln2; find . -name ln2 -type d' 'ln -s dir ln2 & find.exe . -name ln2 -type d'
 for cmd in chroot hostid logname mkfifo mknod nohup stdbuf users locate updatedb; do
     t "$cmd starts" "$cmd --help | head -n 1 | wc -l"
 done
