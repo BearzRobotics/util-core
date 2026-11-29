@@ -19,6 +19,7 @@ const winapi = @import("windows.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const sys = @import("../sys.zig");
+const winpath = @import("../winpath.zig");
 
 const E = sys.E;
 const Handle = sys.Handle;
@@ -33,7 +34,7 @@ const is_libc_posix = !is_win and builtin.os.tag != .linux and builtin.os.tag !=
 const c = std.c;
 
 fn io() Io {
-    return Io.Threaded.global_single_threaded.io();
+    return winpath.guard(Io.Threaded.global_single_threaded.io());
 }
 
 fn cwd() Io.Dir {

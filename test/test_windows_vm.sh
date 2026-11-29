@@ -71,10 +71,11 @@ SKIP='^$'
 [ "$WIN_SHELL" = cmd ] || SKIP='^yes head$'
 if [ -n "${ONLY:-}" ] || [ "$WIN_SHELL" != cmd ]; then
     sep=$(printf '\001')
-    paste -d "$sep" "$TMP/names" "$TMP/tests" |
+    paste -d "$sep" "$TMP/names" "$TMP/tests" "$TMP/wtests" |
         awk -F "$sep" -v re="${ONLY:-.}" -v skip="$SKIP" '$1 ~ re && $1 !~ skip' > "$TMP/picked"
     cut -d "$sep" -f 1 "$TMP/picked" > "$TMP/names"
-    cut -d "$sep" -f 2- "$TMP/picked" > "$TMP/tests"
+    cut -d "$sep" -f 2 "$TMP/picked" > "$TMP/tests"
+    cut -d "$sep" -f 3 "$TMP/picked" > "$TMP/wtests"
     NTESTS=$(wc -l < "$TMP/tests")
 fi
 
@@ -122,7 +123,7 @@ ps_cases() {
                 # A byte order mark: 5.1 reads UTF-8 only with one.
                 printf "\357\273\277%s%s\r\n", out, close_braces
             }' > "$TMP/send/case/$i.ps1"
-    done < "$TMP/tests"
+    done < "$TMP/wtests"
     {
         printf '$base = $PSScriptRoot\r\n'
         printf '$env:Path = "$base\\bin;" + $env:Path\r\n'
@@ -161,7 +162,7 @@ if [ "$WIN_SHELL" = cmd ]; then
             printf 'cd /d "%s\\w" || exit /b 1\r\n' "$RBASE"
             printf '(%s) 2>"%s\\err\\%d.txt" <nul\r\n' "$esc" "$RBASE" "$i"
             printf 'echo status=%%errorlevel%%\r\n'
-        done < "$TMP/tests"
+        done < "$TMP/wtests"
     } > "$TMP/send/run.bat"
 else
     ps_cases

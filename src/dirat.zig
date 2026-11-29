@@ -26,6 +26,7 @@
 //! overflow the stack or exhaust memory.
 
 const std = @import("std");
+const winpath = @import("winpath.zig");
 const builtin = @import("builtin");
 const sys = @import("sys.zig");
 
@@ -163,9 +164,8 @@ pub const Spot = struct {
     /// The kernel would resolve the leading directories of `path` the same
     /// way (following links), and fail with the same errno.
     pub fn open(path: []const u8, err: *sys.E) ?Spot {
-        var end = path.len;
-        while (end > 0 and path[end - 1] == '/') end -= 1;
-        const slash = std.mem.lastIndexOfScalar(u8, path[0..end], '/');
+        const end = std.mem.trimEnd(u8, path, winpath.separators).len;
+        const slash = winpath.lastSep(path[0..end]);
         const start = if (slash) |s| s + 1 else 0;
         // A path of slashes only names an existing directory.
         const name = if (end == 0) path else path[start..];

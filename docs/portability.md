@@ -13,14 +13,15 @@ failure status; it never silently succeeds. WASI is not supported.
 | Target | Compiles (multicall and standalone) | Run | Test status |
 |---|---|---|---|
 | x86_64-linux-musl, aarch64-linux-musl | yes | yes | every `test/test_*.sh` suite (differential against GNU coreutils) |
-| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (106 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
+| x86_64-windows | yes | yes | `test/test_windows_wine.sh` (127 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
 | aarch64-windows | yes | no | compiled only |
 | aarch64-macos, x86_64-macos | yes | no | compiled only; no Mac was available. The libc code in `src/sys/other.zig` is unexecuted |
 
 ### Known to fail on Windows
 
 `test/test_windows_vm.sh` runs the cases on a real Windows machine over SSH and
-compares them with the Linux build. On 2026-11-28, on Windows 11:
+compares them with the Linux build. On 2026-11-28, on Windows 11 (before the
+path cases below were added):
 
 | Shell | Passed | Not run |
 |---|---|---|
@@ -92,6 +93,28 @@ only when `cmd.exe` is the program that started the command. Arguments passed
 by other programs (`xargs`, `find -exec`, `env`) are never expanded, as on
 Unix, and neither are those from PowerShell, so `ls.exe *.txt` gets the text
 `*.txt` there.
+
+### Paths
+
+`/` and `\` both separate names. `basename`, `dirname`, `du`, `grep`'s
+`--include` and `--exclude`, `mktemp` and a program name given with a
+directory (`env`, `xargs`, `find -exec`) have not all been taught `\` yet.
+
+Windows itself takes `.` and `..` out of a path as text, so that
+`dir\nosuch\..` means `dir` although there is no `nosuch`; a mistyped path then
+names another file. util-core does as Unix does: whatever stands before `.` or
+`..` must exist and be a directory, or the command fails with "No such file or
+directory" or "Not a directory". This differs from many Windows programs. It
+covers the commands, not programs that use the library. `rm -r`, `rmdir` and
+`mv` refuse a path that ends in `.` or `..`, with either separator, and `rm -r`
+refuses the root of a drive or share (`D:\`) as it refuses `/`; a bare `D:` is
+the current directory of that drive and counts as `.`.
+
+One difference from Unix remains: where `link` is a symbolic link to a
+directory, `link\..` means the directory that holds `link`, as elsewhere on
+Windows, not the parent of the link's target.
+
+So far this has been tested under wine only.
 
 ### Not tested: whole drives
 
@@ -197,11 +220,11 @@ given. Text is never translated (no CRLF conversion).
   work. The suites run against the Linux build only.
 * Windows: `test/test_windows_wine.sh` runs the x86_64-windows build under
   wine 10.0 (in a private wine prefix) and compares standard output and exit
-  status of 106 small cases with the Linux build. The commands covered are cat,
+  status of 127 small cases with the Linux build. The commands covered are cat,
   wc, sort, ls, cp, rm, mkdir, date, find, grep, sed, printf, test, env, seq,
   md5sum, tr, cut, uniq, tee, head, tail, du, stat, basename and readlink. It
   skips cleanly when wine or either build is missing. Standard error is not
-  compared. Result: **106 passed, 0 failed.** Differences found while writing
+  compared. Result: **127 passed, 0 failed.** Differences found while writing
   it and kept out of the comparison on purpose: directory sizes (`ls -S`
   sorts a directory by 4096 on Linux, 0 on Windows).
   **This is wine, not Windows.** Wine runs the same PE binaries against its own

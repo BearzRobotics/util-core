@@ -14,6 +14,16 @@ Windows (still no Windows downloads):
   commands from wherever it is unpacked.
 - Tested under `cmd.exe`, PowerShell 7.7.0 and Windows PowerShell 5.1;
   docs/portability.md says what to watch for in PowerShell.
+- Fixed, **data loss**: `rm -rf dir\..` removed the whole current directory,
+  and `rm -rf .\` emptied it. The checks that protect `.` and `..` only knew
+  `/`. `rm -r` now also refuses the root of any drive or share unless
+  `--no-preserve-root` is given.
+- Fixed, **data loss**: `dir/nosuch/..` meant `dir`, so a mistyped path could
+  delete or overwrite another file (`find dir/nosuch/.. -delete` deleted all of
+  `dir`). What stands before `.` or `..` must now exist and be a directory.
+- Fixed: `mv`, `cp`, `ln`, `install`, `mkdir -p`, `rmdir -p`, `sed -i`,
+  `shred`, backups and `find` did not take `\` as a separator everywhere:
+  `mkdir -p x\y\z` failed.
 - Fixed: setting file times and permissions crashed (`touch`, `install`,
   `mkdir -m`, `cp -p`, `cp -a`); `dd oflag=append` overwrote instead of
   appending; `split`, `link`, `ln`, `cp -l`, `shred -u`, `whoami`, changing the

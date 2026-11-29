@@ -7,6 +7,7 @@
 const std = @import("std");
 const Io = std.Io;
 const w = std.os.windows;
+const winpath = @import("../winpath.zig");
 
 pub const Error = error{
     FileNotFound,
@@ -46,8 +47,19 @@ const Open = struct {
     file_only: bool = false,
 };
 
+/// The checks std.Io's paths get from `winpath.guard`, for the calls made here.
+fn verify(dir: w.HANDLE, path: []const u8) Error!void {
+    winpath.verify(Io.Threaded.global_single_threaded.io(), .{ .handle = dir }, path) catch |e| return switch (e) {
+        error.FileNotFound => error.FileNotFound,
+        error.NotDir => error.NotDir,
+        error.AccessDenied => error.AccessDenied,
+        error.NameTooLong, error.Canceled, error.Unexpected => error.Unexpected,
+    };
+}
+
 /// A handle on `path`, relative to `dir`, sharing everything with others.
 fn open(dir: w.HANDLE, path: []const u8, options: Open) Error!w.HANDLE {
+    try verify(dir, path);
     const space = Io.Threaded.sliceToPrefixedFileW(dir, path, .{}) catch return error.BadPathName;
     const name = space.span();
     var status_block: w.IO_STATUS_BLOCK = undefined;
@@ -217,6 +229,7 @@ pub fn hardLink(old_dir: w.HANDLE, old: []const u8, new_dir: w.HANDLE, new: []co
         .file_only = true,
     });
     defer w.CloseHandle(handle);
+    try verify(new_dir, new);
     const space = Io.Threaded.sliceToPrefixedFileW(new_dir, new, .{}) catch return error.BadPathName;
     const name = space.span();
     var info: LinkInformation = undefined;
@@ -290,9 +303,9 @@ pub fn startedByCmd() bool {
 /// from here keeps the two lower ones. False when the class cannot be set.
 pub fn setNice(value: i32) bool {
     const class: u32 = if (value >= 10) 0x40 // IDLE_PRIORITY_CLASS
-    else if (value > 0) 0x4000 // BELOW_NORMAL_PRIORITY_CLASS
-    else if (value == 0) 0x20 // NORMAL_PRIORITY_CLASS
-    else 0x8000; // ABOVE_NORMAL_PRIORITY_CLASS
+        else if (value > 0) 0x4000 // BELOW_NORMAL_PRIORITY_CLASS
+        else if (value == 0) 0x20 // NORMAL_PRIORITY_CLASS
+        else 0x8000; // ABOVE_NORMAL_PRIORITY_CLASS
     return SetPriorityClass(w.GetCurrentProcess(), class) != 0;
 }
 

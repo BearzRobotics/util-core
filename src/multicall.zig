@@ -13,6 +13,7 @@ const cli = @import("cli.zig");
 const sys = @import("sys.zig");
 const commands = @import("commands.zig");
 const winglob = @import("winglob.zig");
+const winpath = @import("winpath.zig");
 
 const enabled = options.commands;
 
@@ -27,12 +28,14 @@ pub const panic = if (builtin.mode == .debug) std.debug.FullPanic(std.debug.defa
 
 pub fn main(init: std.process.Init) !u8 {
     sys.inheritSigpipe(@ptrCast(@alignCast(init.io.userdata.?)));
+    // Every path the command uses is checked first (Windows).
+    const io = winpath.guard(init.io);
     const given = try init.minimal.args.toSlice(init.arena.allocator());
-    const args = winglob.argv(init.io, init.arena.allocator(), if (builtin.os.tag == .windows) init.minimal.args.vector, given);
+    const args = winglob.argv(io, init.arena.allocator(), if (builtin.os.tag == .windows) init.minimal.args.vector, given);
     var ctx: cli.Context = .{
         .name = "",
         .args = args[1..],
-        .io = init.io,
+        .io = io,
         .gpa = init.gpa,
         .environ = init.environ_map,
     };
@@ -50,7 +53,7 @@ pub fn main(init: std.process.Init) !u8 {
     ctx.args = args[2..];
     if (commands.find(enabled, args[1])) |run| return cli.finish(ctx, run(ctx));
 
-    cli.warn(.{ .name = invoked, .args = &.{}, .io = init.io, .gpa = init.gpa }, "unknown command '{s}'", .{args[1]});
+    cli.warn(.{ .name = invoked, .args = &.{}, .io = io, .gpa = init.gpa }, "unknown command '{s}'", .{args[1]});
     return 127;
 }
 

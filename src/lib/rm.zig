@@ -17,6 +17,7 @@
 //! (failures, refusals, the -v "removed" lines) through the `Observer`.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -115,10 +116,14 @@ pub fn run(env: Env, options: Options, paths: []const []const u8, observer: Obse
 fn removeArg(st: *State, path: []const u8) void {
     const cfg = st.opts;
     // "." and ".." as the last component are never removed.
-    const trimmed = std.mem.trimEnd(u8, path, "/");
-    const last = if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |i| trimmed[i + 1 ..] else trimmed;
-    if (cfg.recursive and (std.mem.eql(u8, last, ".") or std.mem.eql(u8, last, ".."))) {
+    if (cfg.recursive and winpath.endsInDots(path)) {
         st.observer.emit(.{ .refuse_dot = path });
+        st.fail();
+        return;
+    }
+    // Every drive and share has a root of its own to preserve.
+    if (cfg.recursive and cfg.preserve_root and winpath.isVolumeRoot(path)) {
+        st.observer.emit(.{ .refuse_root = .{ .path = path, .literal = false } });
         st.fail();
         return;
     }

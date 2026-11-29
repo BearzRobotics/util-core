@@ -21,6 +21,7 @@
 //! Extensions (docs/compatibility/find.md): the `-json` action.
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const numparse = @import("../numparse.zig");
 const rx = @import("../regexutil.zig");
 const Io = std.Io;
@@ -1196,9 +1197,8 @@ fn evalNode(st: *State, n: *Node) bool {
             // for a start point the whole argument without trailing slashes counts
             var b = base;
             if (st.cur_depth == 0) {
-                var p = st.cur_path;
-                while (p.len > 1 and p[p.len - 1] == '/') p = p[0 .. p.len - 1];
-                b = if (std.mem.lastIndexOfScalar(u8, p, '/')) |k| (if (p.len == 1) p else p[k + 1 ..]) else p;
+                const p = winpath.trimKeepingRoot(st.cur_path);
+                b = if (winpath.lastSep(p)) |k| (if (p.len == 1) p else p[k + 1 ..]) else p;
             }
             if (n.kind == .iname) {
                 return fnmatch.match(n.str, b, .{ .casefold = true });
@@ -1554,9 +1554,7 @@ fn runCommand(st: *State, argv: []const []const u8, cwd: ?sys.Handle, asked: boo
 }
 
 fn stripSlashes(p: []const u8) []const u8 {
-    var t = p;
-    while (t.len > 1 and t[t.len - 1] == '/') t = t[0 .. t.len - 1];
-    return t;
+    return winpath.trimKeepingRoot(p);
 }
 
 /// %f for any path: the last component, plus a slash if the path ends with
@@ -1564,7 +1562,7 @@ fn stripSlashes(p: []const u8) []const u8 {
 fn baseOf(p: []const u8) []const u8 {
     const t = stripSlashes(p);
     if (std.mem.eql(u8, t, "/")) return "/";
-    const comp = if (std.mem.lastIndexOfScalar(u8, t, '/')) |k| t[k + 1 ..] else t;
+    const comp = if (winpath.lastSep(t)) |k| t[k + 1 ..] else t;
     if (t.len < p.len) return p[p.len - (p.len - t.len) - comp.len .. p.len - (p.len - t.len) + 1];
     return comp;
 }
@@ -1573,7 +1571,7 @@ fn baseOf(p: []const u8) []const u8 {
 fn dirnameOf(p: []const u8) []const u8 {
     const t = stripSlashes(p);
     if (std.mem.eql(u8, t, "/")) return if (p.len > 1) p[0 .. p.len - 1] else "";
-    if (std.mem.lastIndexOfScalar(u8, t, '/')) |k| return if (k == 0) "/" else t[0..k];
+    if (winpath.lastSep(t)) |k| return t[0..@max(if (k == 0) 1 else k, winpath.driveFloor(t))];
     if (t.len < p.len) {
         if (std.mem.eql(u8, t, "..")) return ".";
         return p[0 .. p.len - 1];
@@ -1582,9 +1580,8 @@ fn dirnameOf(p: []const u8) []const u8 {
 }
 
 fn dirOf(path: []const u8) []const u8 {
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |k| {
-        if (k == 0) return "/";
-        return path[0..k];
+    if (winpath.lastSep(path)) |k| {
+        return path[0..@max(if (k == 0) 1 else k, winpath.driveFloor(path))];
     }
     return ".";
 }
@@ -2384,9 +2381,8 @@ fn runWalk(st: *State, starts_in: []const []const u8) error{OutOfMemory}!Result 
             if (sys.fileStat(sp, false, &err)) |rs| rdev = devKey(rs);
         }
         // name offset: after the last slash that is not trailing
-        var tl = sp.len;
-        while (tl > 1 and sp[tl - 1] == '/') tl -= 1;
-        const off = if (std.mem.lastIndexOfScalar(u8, sp[0..tl], '/')) |k| (if (tl == 1) 0 else k + 1) else 0;
+        const tl = winpath.trimKeepingRoot(sp).len;
+        const off = if (winpath.lastSep(sp[0..tl])) |k| (if (tl == 1) 0 else k + 1) else 0;
         if (st.has_execdir) {
             // Opened before anything runs, so that no command can redirect it.
             st.start_dir = holdDir(sys.cwdFd(), dirOf(sp[0..tl]), &st.start_dir_errno);

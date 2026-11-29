@@ -17,12 +17,18 @@ mkfixture() {
 # Test lines run unchanged by sh on Linux and by cmd.exe on Windows, so they use
 # only double quotes, && chaining and |.
 : > "$TMP/tests"
+: > "$TMP/wtests"
 : > "$TMP/names"
 NTESTS=0
 t() {
+    tw "$1" "$2" "$2"
+}
+# `tw NAME LINUXLINE WINDOWSLINE` is for what is written differently on Windows.
+tw() {
     NTESTS=$((NTESTS + 1))
     printf '%s\n' "$1" >> "$TMP/names"
     printf '%s\n' "$2" >> "$TMP/tests"
+    printf '%s\n' "$3" >> "$TMP/wtests"
 }
 
 t "cat file" 'cat a.txt'
@@ -135,3 +141,28 @@ t "cat no match" 'cat *.zip'
 t "ls no match" 'ls *.zip'
 t "test no match" 'test -e *.zip'
 t "realpath no match" 'realpath -e *.zip'
+
+
+# ---- paths that must not name something else. Windows takes "." and ".." out
+# of a path as text; each of these lists what is left after the refusal.
+t "dotdot: rm past a missing name" 'rm dir/nosuch/../t.txt || ls -R .'
+t "dotdot: cp past a missing name" 'cp a.txt nosuch/../b.txt || cat b.txt'
+t "dotdot: mv past a missing name" 'mv a.txt nosuch/../b.txt || cat a.txt b.txt'
+t "dotdot: find -delete past a missing name" 'find dir/nosuch/.. -delete || ls -R .'
+t "dotdot: redirect past a file" 'truncate -s 0 a.txt/../b.txt || cat b.txt'
+t "dotdot: valid ones" 'cat dir/sub/../t.txt dir/./t.txt'
+t "dotdot: mkdir -p through new names" 'mkdir -p n1/new/../other && ls -R n1'
+tw "backslash: rm -rf of dir/.." 'rm -rf dir/.. || ls -R .' 'rm -rf dir\.. || ls -R .'
+tw "backslash: rm -rf of dir/." 'rm -rf dir/. || ls -R .' 'rm -rf dir\. || ls -R .'
+tw "backslash: rm -rf of ./" 'rm -rf ./ || ls -R .' 'rm -rf .\ || ls -R .'
+tw "backslash: rm -rf of ./.." 'rm -rf ./.. || ls -R .' 'rm -rf .\.. || ls -R .'
+tw "backslash: rmdir of dir/." 'mkdir e && rmdir e/. || ls -1' 'mkdir e && rmdir e\. || ls -1'
+tw "backslash: mv of dir/." 'mv dir/. moved || ls -R .' 'mv dir\. moved || ls -R .'
+tw "backslash: rm -r" 'rm -r ./dir/ && ls -1' 'rm -r .\dir\ && ls -1'
+tw "backslash: mkdir -p" 'mkdir -p x/y/z && find x | sort' 'mkdir -p x\y\z && find x | sort'
+tw "backslash: rmdir -p" 'mkdir -p x/y && rmdir -p x/y && ls -1' 'mkdir -p x\y && rmdir -p x\y && ls -1'
+tw "backslash: mv into a directory" 'mv dir/t.txt dir/sub && ls -R dir' 'mv dir\t.txt dir\sub && ls -R dir'
+tw "backslash: cp into a directory" 'cp dir/t.txt dir/sub && ls -R dir' 'cp dir\t.txt dir\sub && ls -R dir'
+tw "backslash: numbered backups" 'cp --backup=numbered a.txt dir/t.txt && cp --backup=numbered b.txt dir/t.txt && ls -1 dir' 'cp --backup=numbered a.txt dir\t.txt && cp --backup=numbered b.txt dir\t.txt && ls -1 dir'
+tw "backslash: install -D" 'install -D a.txt new/deeper/copy && ls -R new' 'install -D a.txt new\deeper\copy && ls -R new'
+tw "backslash: sed -i with a suffix" 'sed -i.bak d dir/t.txt && ls -1 dir && cat dir/t.txt.bak' 'sed -i.bak d dir\t.txt && ls -1 dir && cat dir\t.txt.bak'

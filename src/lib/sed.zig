@@ -22,6 +22,7 @@
 //! Extensions beyond GNU sed 4.9: none (docs/compatibility/sed.md).
 
 const std = @import("std");
+const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const posixre = @import("../posixre.zig");
 const regex = @import("regex");
@@ -1548,7 +1549,7 @@ const Exec = struct {
     }
 
     fn beginInPlace(e: *Exec, name: []const u8) Err!bool {
-        const dir_end = std.mem.lastIndexOfScalar(u8, name, '/');
+        const dir_end = winpath.lastSep(name);
         const dir = if (dir_end) |d| name[0 .. d + 1] else "./";
         var err: LX.E = .SUCCESS;
         var attempt: u32 = 0;
@@ -1583,10 +1584,10 @@ const Exec = struct {
             var err: LX.E = .SUCCESS;
             const len = sys.readlinkPath(cur, &buf, &err) orelse return cur;
             const tgt = buf[0..len];
-            if (tgt.len > 0 and tgt[0] == '/') {
+            if (std.fs.path.isAbsolute(tgt)) {
                 cur = e.ar().dupe(u8, tgt) catch return error.OutOfMemory;
             } else {
-                const slash = std.mem.lastIndexOfScalar(u8, cur, '/');
+                const slash = winpath.lastSep(cur);
                 cur = if (slash) |sl|
                     std.fmt.allocPrint(e.ar(), "{s}{s}", .{ cur[0 .. sl + 1], tgt }) catch return error.OutOfMemory
                 else
@@ -1615,7 +1616,7 @@ const Exec = struct {
         }
         if (e.s.opts.suffix) |suf| {
             const name = e.in_place_target;
-            const slash = std.mem.lastIndexOfScalar(u8, name, '/');
+            const slash = winpath.lastSep(name);
             const base = if (slash) |sl| name[sl + 1 ..] else name;
             const dir = if (slash) |sl| name[0 .. sl + 1] else "";
             var bk: std.ArrayList(u8) = .empty;
@@ -1627,7 +1628,7 @@ const Exec = struct {
                 bk.appendSlice(e.ar(), base) catch return error.OutOfMemory;
                 bk.appendSlice(e.ar(), suf) catch return error.OutOfMemory;
             }
-            const full = if (std.mem.indexOfScalar(u8, bk.items, '/') != null)
+            const full = if (winpath.lastSep(bk.items) != null)
                 bk.items
             else
                 std.fmt.allocPrint(e.ar(), "{s}{s}", .{ dir, bk.items }) catch return error.OutOfMemory;

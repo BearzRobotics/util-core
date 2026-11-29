@@ -90,7 +90,7 @@ BAT="$TMP/run.bat"
         printf 'cd /d %s\r\n' "$WWORK"
         printf '%s\r\n' "$esc"
         printf 'echo status=%%errorlevel%%\r\n'
-    done < "$TMP/tests"
+    done < "$TMP/wtests"
 } > "$BAT"
 "$WINE" cmd /c "$("$WINE" winepath -w "$BAT" | tr -d '\r')" 2>/dev/null </dev/null | sed -E '/^(===T|status=)/s/\r$//' > "$TMP/windows.out"
 
