@@ -232,3 +232,6 @@ t "dot dot path" 'cat dir/sub/../t.txt'
 t "trailing slash dir" 'ls -1 dir/'
 t "CRLF input" 'printf "b\r\na\r\n" | sort | od -c'
 t "binary round trip" 'head -c 65536 a.txt > h.bin && cmp a.txt h.bin && echo same'
+
+# Only on real Windows: wine cannot make a junction.
+tw "junction: rm -r removes only the link" 'mkdir o && cp a.txt o && ln -s ../o dir/j && rm -r dir && ls -1 . o' 'mkdir o && cp a.txt o && cmd.exe /c mklink /j dir\\j o > nul && rm -r dir && ls -1 . o'

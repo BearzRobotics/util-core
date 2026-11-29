@@ -20,16 +20,17 @@ failure status; it never silently succeeds. WASI is not supported.
 ### Known to fail on Windows
 
 `test/test_windows_vm.sh` runs the cases on a real Windows machine over SSH and
-compares them with the Linux build. On 2026-11-28, on Windows 11 (before the
-path cases below were added):
+compares them with the Linux build. On 2026-11-28, on Windows 11:
 
 | Shell | Passed | Not run |
 |---|---|---|
-| `cmd.exe` | 328 of 329 | |
-| PowerShell 7.7.0 | 314 of 328 | `yes \| head`, checked by hand |
-| Windows PowerShell 5.1 | 273 of 328 | `yes \| head`, which never ends there |
+| `cmd.exe` | 349 of 350 | |
+| PowerShell 7.7.0 | 334 of 349 | `yes \| head`, checked by hand |
+| Windows PowerShell 5.1 | 281 of 349 | `yes \| head`, which never ends there |
 
-`df` fails in all three. The other PowerShell failures are how PowerShell treats
+The junction case was added after these runs (junctions were tried by hand).
+The runs go over SSH as an administrator, so nothing about running without
+those rights is tested. `df` fails in all three. The other PowerShell failures are how PowerShell treats
 what is typed or what goes through a pipe, see "PowerShell" below. Most
 commands have only a few cases, and nothing interactive is covered (paging on a
 console, Ctrl-C, prompts). No Windows archives are published yet.
@@ -64,7 +65,7 @@ host.
 | Text, data and hashing commands (cat, wc, sort, cut, tr, uniq, sed, grep, seq, printf, md5sum, ...) | yes | yes | yes |
 | File commands (cp, mv, rm, mkdir, touch, ln, find, ls, du, stat, tail, tee, ...) | yes | yes | yes, with the differences below |
 | `date` | yes | yes | yes; `date -s` is `Function not implemented` |
-| Owner and group names (`ls -l`, `stat %U %G`, `find -ls`, `-printf %u %g`, the `--json` forms) | yes | yes | the account names of the file's Windows owner and primary group, a space shown as `_`; `?` or `UNKNOWN` where Windows will not say (checked under wine only so far) |
+| Owner and group names (`ls -l`, `stat %U %G`, `find -ls`, `-printf %u %g`, the `--json` forms) | yes | yes | the account names of the file's Windows owner and primary group, a space shown as `_`; `?` or `UNKNOWN` where Windows will not say (checked with local accounts, not domain ones) |
 | Numeric ids, device numbers, hard-link counts; `find -user`, `test -O` | yes | yes | Windows has no numeric ids: every file reports owner and group 0 (so `ls -n` and `stat %u` print 0, and `find -user NAME` does not match by Windows name), devices 0; `chown`-style requests succeed only for owner 0 or "unchanged", else `Operation not permitted` |
 | Permission bits | yes | yes | only the read-only attribute: `chmod` toggles it, `stat` shows 644/755 (755 for directories and `.exe .bat .cmd .com`), read-only files lose write bits |
 | Symbolic links (`ln -s`, `readlink`, `cp -P`) | yes | yes | need the symlink privilege (error otherwise) |
@@ -76,7 +77,7 @@ host.
 | `sync` | yes | yes | per-file sync works; plain `sync` is `Function not implemented` |
 | `df` | yes (`statfs`) | yes | total/free/available of the volume; no filesystem type or inode counts |
 | `tee -a`, `nohup.out` append | atomic `O_APPEND` | atomic `O_APPEND` | open, then seek to the end (not atomic between writers) |
-| Disk usage (`du`, `ls -s`, the `total` of `ls -l`, `stat %b`) | allocated blocks | allocated blocks | the allocation Windows reports (checked under wine only so far); each file and directory is opened once more to ask |
+| Disk usage (`du`, `ls -s`, the `total` of `ls -l`, `stat %b`) | allocated blocks | allocated blocks | the allocation Windows reports (checked on Windows 11 with sparse, compressed and tiny files); each file and directory is opened once more to ask |
 | Sparse copy (`cp --sparse`, `dd conv=sparse` hole detection) | yes | yes | holes are written as data |
 | Open flags (`dd iflag=`/`oflag=` such as `append`, `dsync`, `sync`, `nonblock`, `noctty`, `nofollow`; `touch`, `truncate`, `sync` and `split` not waiting on a FIFO) | yes | yes, through `openat(2)` and `fcntl` (compile-checked); `direct` and `noatime` are ignored | ignored |
 | SELinux / extended-attribute contexts (`ls -Z`, `stat %C`, `cp --context`) | yes | not supported | not supported |
@@ -110,11 +111,16 @@ covers the commands, not programs that use the library. `rm -r`, `rmdir` and
 refuses the root of a drive or share (`D:\`) as it refuses `/`; a bare `D:` is
 the current directory of that drive and counts as `.`.
 
-One difference from Unix remains: where `link` is a symbolic link to a
-directory, `link\..` means the directory that holds `link`, as elsewhere on
-Windows, not the parent of the link's target.
+One difference from Unix remains: where `link` is a junction or a symbolic link
+to a directory, `link\..` means the directory that holds `link`, as elsewhere
+on Windows, not the parent of the link's target. And Windows drops dots and
+spaces from the end of a name in a path that starts with a drive or `\\`:
+there `C:\x\name.` means `C:\x\name`, while the relative `name.` is a name of
+its own.
 
-So far this has been tested under wine only.
+Checked on Windows 11 on 2026-11-28, junctions and directory links included:
+`rm -r` and `find -delete` remove the link and leave what it leads to alone
+(`rm -rf link\` refuses).
 
 ### Not tested: whole drives
 

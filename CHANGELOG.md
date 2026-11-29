@@ -21,6 +21,9 @@ Windows (still no Windows downloads):
 - Fixed, **data loss**: `dir/nosuch/..` meant `dir`, so a mistyped path could
   delete or overwrite another file (`find dir/nosuch/.. -delete` deleted all of
   `dir`). What stands before `.` or `..` must now exist and be a directory.
+- Fixed: `rm -r`, `rm` and `find -delete` could not remove a junction or a link
+  to a directory ("Is a directory"). They remove the link and leave what it
+  leads to alone.
 - Fixed: `mv`, `cp`, `ln`, `install`, `mkdir -p`, `rmdir -p`, `sed -i`,
   `shred`, backups and `find` did not take `\` as a separator everywhere:
   `mkdir -p x\y\z` failed.

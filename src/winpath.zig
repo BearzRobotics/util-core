@@ -231,9 +231,25 @@ const Checked = struct {
         try check(u, dir, path);
         return unguarded.dirRealPathFile(u, dir, path, out);
     }
+    // A junction or a link to a directory is a directory to Windows, which
+    // will not delete it as a file. To the commands it is a link (that is how
+    // it is examined), and removing it leaves what it leads to alone.
     fn dirDeleteFile(u: ?*anyopaque, dir: Dir, path: []const u8) Dir.DeleteFileError!void {
         try check(u, dir, path);
-        return unguarded.dirDeleteFile(u, dir, path);
+        unguarded.dirDeleteFile(u, dir, path) catch |failed| {
+            // "link/" asks for the directory itself.
+            if (failed != error.IsDir or isSep(path[path.len - 1])) return failed;
+            const st = unguarded.dirStatFile(u, dir, path, .{ .follow_symlinks = false }) catch return failed;
+            if (st.kind != .sym_link) return failed;
+            unguarded.dirDeleteDir(u, dir, path) catch |e| return switch (e) {
+                error.FileNotFound => error.FileNotFound,
+                error.AccessDenied => error.AccessDenied,
+                error.PermissionDenied => error.PermissionDenied,
+                error.FileBusy => error.FileBusy,
+                error.Canceled => error.Canceled,
+                else => failed,
+            };
+        };
     }
     // POSIX refuses to remove or rename "x/." and "x/.."; Windows would take
     // the dots away and do it to the directory they stand for.
