@@ -194,17 +194,17 @@ const device_stat: File.Stat = .{
     .block_size = 1,
 };
 
-/// The command's name, for the note below.
+/// The command's name, for the notes below.
 pub var program: []const u8 = "util-core";
 var explained = false;
 
-/// "Invalid argument" would not say what is wrong, so say it, once.
-fn explain(vtable: *const Io.VTable, userdata: ?*anyopaque, path: []const u8, name: []const u8) void {
+/// A line, ahead of the command's own message, saying what Windows' error does
+/// not. Once.
+fn note(vtable: *const Io.VTable, userdata: ?*anyopaque, comptime fmt: []const u8, args: anytype) void {
     if (explained) return;
     explained = true;
     var buffer: [1024]u8 = undefined;
-    const text = std.fmt.bufPrint(&buffer, "{s}: refusing '{s}': in a full path Windows drops the dots and spaces ending '{s}' " ++
-        "and would use another name; to mean it as written, start the full path with \\\\?\\\n", .{ program, path, name }) catch return;
+    const text = std.fmt.bufPrint(&buffer, "{s}: " ++ fmt ++ "\n", .{program} ++ args) catch return;
     File.stderr().writeStreamingAll(.{ .vtable = vtable, .userdata = userdata }, text) catch {};
 }
 
@@ -212,7 +212,9 @@ pub const Error = error{ FileNotFound, NotDir, AccessDenied, NameTooLong, BadPat
 
 fn verifyWith(vtable: *const Io.VTable, userdata: ?*anyopaque, dir: Dir, path: []const u8) Error!void {
     if (comptime windows) if (trimmedName(path)) |name| {
-        explain(vtable, userdata, path, name);
+        // "Invalid argument" would not say what is wrong.
+        note(vtable, userdata, "refusing '{s}': in a full path Windows drops the dots and spaces ending '{s}' " ++
+            "and would use another name; to mean it as written, start the full path with \\\\?\\", .{ path, name });
         return error.BadPathName;
     };
     var it: Prefixes = .init(path);
@@ -258,11 +260,20 @@ pub fn guard(io: Io) Io {
         guarded.dirHardLink = Checked.dirHardLink;
         guarded.dirSymLink = Checked.dirSymLink;
         guarded.processSetCurrentPath = Checked.processSetCurrentPath;
+        guarded.processSpawn = Checked.processSpawn;
         ready = true;
     }
     // Only the table that was copied can stand in for itself.
     if (io.vtable != unguarded) return io;
     return .{ .userdata = io.userdata, .vtable = &guarded };
+}
+
+/// A drive or volume ("\\.\PhysicalDrive1", "\\.\C:") refused to someone
+/// without administrator rights.
+fn noteVolume(userdata: ?*anyopaque, path: []const u8) void {
+    if (!std.mem.startsWith(u8, path, "\\\\.\\") and !std.mem.startsWith(u8, path, "//./")) return;
+    if (@import("sys/windows.zig").elevated() != false) return;
+    note(unguarded, userdata, "opening '{s}' needs administrator rights; use an elevated prompt, sudo or gsudo", .{path});
 }
 
 fn check(userdata: ?*anyopaque, dir: Dir, path: []const u8) Error!void {
@@ -301,7 +312,10 @@ const Checked = struct {
     }
     fn dirCreateFile(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.CreateFileOptions) File.OpenError!File {
         try check(u, dir, path);
-        return unguarded.dirCreateFile(u, dir, deviceName(path) orelse path, options);
+        return unguarded.dirCreateFile(u, dir, deviceName(path) orelse path, options) catch |e| {
+            if (e == error.AccessDenied) noteVolume(u, path);
+            return e;
+        };
     }
     fn dirCreateFileAtomic(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.CreateFileAtomicOptions) Dir.CreateFileAtomicError!File.Atomic {
         try check(u, dir, path);
@@ -309,7 +323,10 @@ const Checked = struct {
     }
     fn dirOpenFile(u: ?*anyopaque, dir: Dir, path: []const u8, options: Dir.OpenFileOptions) File.OpenError!File {
         try check(u, dir, path);
-        return unguarded.dirOpenFile(u, dir, deviceName(path) orelse path, options);
+        return unguarded.dirOpenFile(u, dir, deviceName(path) orelse path, options) catch |e| {
+            if (e == error.AccessDenied) noteVolume(u, path);
+            return e;
+        };
     }
     fn dirRealPathFile(u: ?*anyopaque, dir: Dir, path: []const u8, out: []u8) Dir.RealPathFileError!usize {
         try check(u, dir, path);
@@ -387,7 +404,22 @@ const Checked = struct {
     // The target is only text to be stored.
     fn dirSymLink(u: ?*anyopaque, dir: Dir, target: []const u8, path: []const u8, flags: Dir.SymLinkFlags) Dir.SymLinkError!void {
         try check(u, dir, path);
-        return unguarded.dirSymLink(u, dir, target, path, flags);
+        return unguarded.dirSymLink(u, dir, target, path, flags) catch |e| {
+            // std.Io reports PRIVILEGE_NOT_HELD, and only that, this way.
+            if (e == error.PermissionDenied)
+                note(unguarded, u, "Windows creates symbolic links only with administrator rights, or with Developer Mode on", .{});
+            return e;
+        };
+    }
+    fn processSpawn(u: ?*anyopaque, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
+        return unguarded.processSpawn(u, options) catch |e| {
+            // std.Io has no name for ERROR_ELEVATION_REQUIRED (740).
+            if (e == error.Unexpected and @intFromEnum(std.os.windows.GetLastError()) == 740) {
+                note(unguarded, u, "'{s}' asks for administrator rights; start the command from an elevated prompt, or with sudo or gsudo", .{options.argv[0]});
+                return error.AccessDenied;
+            }
+            return e;
+        };
     }
     fn processSetCurrentPath(u: ?*anyopaque, path: []const u8) std.process.SetCurrentPathError!void {
         try check(u, Dir.cwd(), path);

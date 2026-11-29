@@ -29,6 +29,14 @@ Windows (still no Windows downloads):
   code). `basename` and `dirname` did not know `\`; nor did parts of `du`,
   `grep`, `tree`, `mktemp` and `pathchk`. `mktemp`, `sdiff` and `diff3` now use
   `TEMP` when `TMPDIR` is unset, and `stat %m` names the drive's root.
+- Fixed: `df` printed nothing; it now lists the drives.
+- Fixed: `dd of=NUL`, `tee nul` and the like made an ordinary file called
+  `NUL`. Bare device names and `/dev/null` are the devices. `dd` reads
+  `/dev/zero` and `/dev/urandom`, honours `oflag=sync` and `dsync`, and refuses
+  `direct`.
+- Fixed: `ls` could not list files in use such as `pagefile.sys`; messages
+  doubled the backslashes in paths.
+- Errors that come from missing administrator rights now say so.
 - Fixed: `rm -r`, `rm` and `find -delete` could not remove a junction or a link
   to a directory ("Is a directory"). They remove the link and leave what it
   leads to alone.

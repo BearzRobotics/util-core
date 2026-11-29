@@ -367,6 +367,21 @@ pub fn volume(letter: u8, buf: []u8) ?Volume {
     return .{ .file_system = buf[0..std.unicode.wtf16LeToWtf8(buf, wide[0..length])], .remote = kind == 4 };
 }
 
+extern "advapi32" fn OpenProcessToken(process: w.HANDLE, access: u32, token: *w.HANDLE) callconv(.winapi) c_int;
+extern "advapi32" fn GetTokenInformation(token: w.HANDLE, class: u32, information: *anyopaque, size: u32, needed: *u32) callconv(.winapi) c_int;
+
+/// Whether this process runs with administrator rights; null when Windows
+/// will not say.
+pub fn elevated() ?bool {
+    var token: w.HANDLE = undefined;
+    if (OpenProcessToken(w.GetCurrentProcess(), 0x8, &token) == 0) return null; // TOKEN_QUERY
+    defer w.CloseHandle(token);
+    var is: u32 = 0;
+    var size: u32 = 0;
+    if (GetTokenInformation(token, 20, &is, @sizeOf(u32), &size) == 0) return null; // TokenElevation
+    return is != 0;
+}
+
 extern "kernel32" fn SetPriorityClass(process: w.HANDLE, class: u32) callconv(.winapi) c_int;
 extern "advapi32" fn GetUserNameW(buffer: [*]u16, size: *u32) callconv(.winapi) c_int;
 

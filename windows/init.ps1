@@ -120,6 +120,17 @@ function global:ConvertTo-UtilCoreLine([string]$Line) {
     $commands = $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)
     foreach ($command in $commands) {
         $name = $command.GetCommandName()
+        # The arguments of the command: what follows its name.
+        $first = 1
+        if ($name -match '^g?sudo(\.exe)?$') {
+            # sudo or gsudo: the command is the first word after their options.
+            $name = $null
+            while ($first -lt $command.CommandElements.Count) {
+                $word = $command.CommandElements[$first].Extent.Text
+                $first++
+                if ($word -notmatch '^-') { $name = $word; break }
+            }
+        }
         if (-not $name -or $name -match '[\\/:]') { continue }
         # Only when the name really runs a util-core program.
         $found = Get-Command -Name ([WildcardPattern]::Escape($name)) -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -127,7 +138,7 @@ function global:ConvertTo-UtilCoreLine([string]$Line) {
         if ((Split-Path -Parent $found.Source) -ne $global:UtilCoreBin) { continue }
         # After --% the user has asked for the text as it is.
         if ($command.Extent.Text -match '(^|\s)--%(\s|$)') { continue }
-        foreach ($element in ($command.CommandElements | Select-Object -Skip 1)) {
+        foreach ($element in ($command.CommandElements | Select-Object -Skip $first)) {
             $constant = $element -is [System.Management.Automation.Language.StringConstantExpressionAst]
             $expandable = $element -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
             if (-not ($constant -or $expandable)) { continue }

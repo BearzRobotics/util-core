@@ -35,8 +35,6 @@ what is typed or what goes through a pipe, see "PowerShell" below. Most
 commands have only a few cases, and nothing interactive is covered (paging on a
 console, Ctrl-C, prompts). No Windows archives are published yet.
 
-- `df` does not list the file systems.
-
 Fixed since 0.3.0: setting file times and permissions crashed (`touch`,
 `install`, `mkdir -m`, `cp -p`, `cp -a`); `dd oflag=append` overwrote instead
 of appending; `split`, `link`, `ln`, `cp -l`, `shred -u`, `whoami`, changing
@@ -75,11 +73,11 @@ host.
 | `timeout` | yes | yes (kqueue) | yes: waits on the process handle, terminates it on timeout (status 124); signal choice is ignored, no signal forwarding |
 | `env --block-signal/--default-signal/--ignore-signal` | yes | yes | fail with a diagnostic |
 | `sync` | yes | yes | per-file sync works; plain `sync` is `Function not implemented` |
-| `df` | yes (`statfs`) | yes | total/free/available of the volume; no filesystem type or inode counts |
+| `df` | yes (`statfs`) | yes | the drive letters, with total, used and free space and the file system type (`-T`); no inode counts, and volumes mounted only on folders are not listed |
 | `tee -a`, `nohup.out` append | atomic `O_APPEND` | atomic `O_APPEND` | open, then seek to the end (not atomic between writers) |
 | Disk usage (`du`, `ls -s`, the `total` of `ls -l`, `stat %b`) | allocated blocks | allocated blocks | the allocation Windows reports (checked on Windows 11 with sparse, compressed and tiny files); each file and directory is opened once more to ask |
 | Sparse copy (`cp --sparse`, `dd conv=sparse` hole detection) | yes | yes | holes are written as data |
-| Open flags (`dd iflag=`/`oflag=` such as `append`, `dsync`, `sync`, `nonblock`, `noctty`, `nofollow`; `touch`, `truncate`, `sync` and `split` not waiting on a FIFO) | yes | yes, through `openat(2)` and `fcntl` (compile-checked); `direct` and `noatime` are ignored | ignored |
+| Open flags (`dd iflag=`/`oflag=` such as `append`, `dsync`, `sync` (see "Devices"), `nonblock`, `noctty`, `nofollow`; `touch`, `truncate`, `sync` and `split` not waiting on a FIFO) | yes | yes, through `openat(2)` and `fcntl` (compile-checked); `direct` and `noatime` are ignored | ignored |
 | SELinux / extended-attribute contexts (`ls -Z`, `stat %C`, `cp --context`) | yes | not supported | not supported |
 | `uname`, `arch`, `hostid`, `nproc` | yes | yes | `uname` reports `Windows_NT`, the computer name, the NT version and build; `nproc` as `std` reports it |
 | Signals (`kill`-like behaviour, `ls` colour reset on SIGINT, SIGPIPE) | yes | yes | no signals; the code compiles to no-ops |
@@ -127,6 +125,33 @@ the full path with `\\?\` makes Windows take it as written.
 Checked on Windows 11 on 2026-11-28, junctions and directory links included:
 `rm -r` and `find -delete` remove the link and leave what it leads to alone
 (`rm -rf link\` refuses).
+
+### Devices
+
+A bare device name (`NUL`, `CON`, `COM1` and the like, in any case) is the
+device, as on Windows 11, and so is `/dev/null`. `dd` also reads `/dev/zero`,
+`/dev/urandom` and `/dev/random`; other commands do not. `dd oflag=sync` and
+`oflag=dsync` write through to the disk; `iflag=direct` and `oflag=direct` are
+refused ("Operation not supported").
+
+### Administrator rights
+
+No command asks for rights or starts itself elevated. Run it from an elevated
+prompt, or through `sudo` (Windows 11, with it turned on) or `gsudo`. Where
+Windows' own error would not say that rights are what is missing, a line before
+the command's message does:
+
+* creating a symbolic link without Developer Mode;
+* starting a program that asks for administrator rights;
+* opening a drive or volume (`\\.\PhysicalDrive1`), and only when the command is
+  in fact not elevated.
+
+The exit status is the one GNU would give. `init.ps1` expands wildcards after
+`sudo` and `gsudo` too. Two things are untested: `sudo` and `gsudo`
+themselves, and wildcards typed in `cmd.exe` after them, where the program that
+starts the command may not be `cmd.exe`. In PowerShell, name the program with
+`.exe` after them (`gsudo rm.exe x`), since the elevated shell has its own
+`rm`.
 
 ### Not tested: whole drives
 

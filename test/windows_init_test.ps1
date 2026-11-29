@@ -82,6 +82,10 @@ Check 'rm' @('[q].dat', 'sub', 'x.c') (Run 'rm *.txt; ls -1')
 Check 'cp' @('a.txt', 'b c.txt', 'M.TXT', 'n.txt') (Run 'cp *.txt sub; ls -1 sub' | Sort-Object { $_ -cne 'a.txt' }, { $_ -cne 'b c.txt' }, { $_ -cne 'M.TXT' })
 Check 'rm -f with no match' '0' (Run 'rm -f *.zip; echo $LASTEXITCODE')
 
+foreach ($sudo in 'sudo', 'gsudo.exe', 'sudo -n') {
+    Check "wildcards after $sudo" "$sudo ls (Expand-UtilCoreWildcard '*.txt')" (ConvertTo-UtilCoreLine "$sudo ls *.txt")
+}
+Check 'sudo before another program' 'sudo cmd /c dir *.txt' (ConvertTo-UtilCoreLine 'sudo cmd /c dir *.txt')
 Check 'PowerShell commands are left alone' 'Get-ChildItem *.txt' (ConvertTo-UtilCoreLine 'Get-ChildItem *.txt')
 Check 'other programs are left alone' 'cmd /c dir *.txt' (ConvertTo-UtilCoreLine 'cmd /c dir *.txt')
 Check 'a line that does not parse is left alone' 'echo *.txt "' (ConvertTo-UtilCoreLine 'echo *.txt "')
