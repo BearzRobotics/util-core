@@ -35,7 +35,8 @@ Search for files in a directory hierarchy.
 : Output actions; -printf supports all GNU directives and flags.
 
 -exec, -execdir, -ok, -okdir (; and +), -delete, -prune, -quit
-: Command, removal and control actions.
+: Command, removal and control actions. On Windows, -delete needs a starting
+directory ("find . -delete"): a shell can drop an empty one before find starts.
 
 ( ) ! -not -a -and -o -or ,
 : Operators with GNU's precedence and error messages.
@@ -82,5 +83,5 @@ docs/compatibility/find.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.0.
+This manual describes util-core 0.3.1.
 

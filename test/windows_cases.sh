@@ -201,6 +201,12 @@ t "empty: rm" 'rm "" || echo refused'
 t "empty: rmdir" 'rmdir "" || echo refused'
 t "empty: unlink" 'unlink "" || echo refused'
 t "empty: find -delete" 'find "" -delete || find . -type f | sort'
+# Windows only: PowerShell drops an empty argument to a program named find.exe.
+tw "find: -delete wants a starting directory" 'echo refused && ls -1' 'find -name a.txt -delete || echo refused && ls -1'
+tw "find: -delete alone wants one too" 'echo refused && ls -1' 'find -delete || echo refused && ls -1'
+t "find: -delete with a starting directory" 'find . -name a.txt -delete && ls -1'
+t "find: no starting directory without -delete" 'find -name a.txt'
+t "find: -delete as a name to look for" 'find -name -delete && ls -1'
 t "empty: find" 'find "" -type f || echo refused'
 t "empty: mv from" 'mv "" moved || ls -1R'
 t "empty: mv to" 'mv dir/t.txt "" || ls -1R'
@@ -220,8 +226,8 @@ t "empty: test -e" 'test -e "" || echo refused'
 t "empty: env -C" 'env -C "" pwd || echo refused'
 
 # Wine cannot make symbolic links: there the failed ones must leave nothing.
-tw "ln -s leaves no plain file" 'ln -s a.txt ln1; find . -name ln1 -type f' 'ln -s a.txt ln1 & find.exe . -name ln1 -type f'
-tw "ln -s leaves no plain directory" 'ln -s dir ln2; find . -name ln2 -type d' 'ln -s dir ln2 & find.exe . -name ln2 -type d'
+t "ln -s leaves no plain file" 'ln -s a.txt ln1 || find . -name ln1 -type f'
+t "ln -s leaves no plain directory" 'ln -s dir ln2 || find . -name ln2 -type d'
 for cmd in chroot hostid logname mkfifo mknod nohup stdbuf users locate updatedb; do
     t "$cmd starts" "$cmd --help | head -n 1 | wc -l"
 done

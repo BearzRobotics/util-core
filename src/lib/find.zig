@@ -2261,6 +2261,11 @@ pub const Expr = struct {
         return .{ .follow = e.st.follow, .maxdepth = e.st.maxdepth, .mindepth = e.st.mindepth, .depth_first = e.st.depth_first, .xdev = e.st.xdev, .ignore_race = e.st.ignore_race };
     }
 
+    /// Whether the expression has a -delete action.
+    pub fn deletes(e: *const Expr) bool {
+        return e.st.saw_delete;
+    }
+
     /// Walk `starts` (the current directory when empty), apply the expression
     /// to every entry and write the output to `writer`.
     pub fn run(e: *Expr, starts: []const []const u8, writer: *Io.Writer, options: RunOptions, observer: Observer) error{OutOfMemory}!Result {
