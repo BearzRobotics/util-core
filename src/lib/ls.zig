@@ -844,7 +844,7 @@ const Ls = struct {
         var out: std.ArrayList(u8) = .empty;
         if (!(dirname.len == 1 and dirname[0] == '.')) {
             try out.appendSlice(a, dirname);
-            if (dirname.len > 0 and dirname[dirname.len - 1] != '/') try out.append(a, '/');
+            if (dirname.len > 0 and !winpath.isSep(dirname[dirname.len - 1])) try out.append(a, '/');
         }
         try out.appendSlice(a, name);
         return out.items;
@@ -1204,7 +1204,7 @@ const Ls = struct {
                     var full: std.ArrayList(u8) = .empty;
                     defer full.deinit(s.gpa);
                     full.appendSlice(s.gpa, d) catch {};
-                    if (d.len == 0 or d[d.len - 1] != '/') full.append(s.gpa, '/') catch {};
+                    if (d.len == 0 or !winpath.isSep(d[d.len - 1])) full.append(s.gpa, '/') catch {};
                     full.appendSlice(s.gpa, f.name) catch {};
                     s.queueDirectory(full.items, f.linkname, command_line_arg);
                 }

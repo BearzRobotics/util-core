@@ -102,7 +102,7 @@ pub fn prepare(arena: std.mem.Allocator, opts: Options, tmpdir_env: ?[]const u8)
             dir = opt_dir orelse (env_dir orelse "/tmp");
             if (std.fs.path.isAbsolute(template) or winpath.hasDrive(template)) return .{ .bad = .{ .template_absolute = template } };
         }
-        const sep: []const u8 = if (winpath.isSep(dir[dir.len - 1])) "" else "/";
+        const sep: []const u8 = if (winpath.isSep(dir[dir.len - 1])) "" else std.fs.path.sep_str;
         full = try std.fmt.allocPrint(arena, "{s}{s}{s}{s}", .{ dir, sep, body, suffix });
     } else {
         full = try std.fmt.allocPrint(arena, "{s}{s}", .{ body, suffix });

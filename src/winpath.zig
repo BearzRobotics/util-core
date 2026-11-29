@@ -272,7 +272,7 @@ pub fn guard(io: Io) Io {
 /// without administrator rights.
 fn noteVolume(userdata: ?*anyopaque, path: []const u8) void {
     if (!std.mem.startsWith(u8, path, "\\\\.\\") and !std.mem.startsWith(u8, path, "//./")) return;
-    if (@import("sys/windows.zig").elevated() != false) return;
+    if (@import("sys/windows.zig").administrator() != false) return;
     note(unguarded, userdata, "opening '{s}' needs administrator rights; use an elevated prompt, sudo or gsudo", .{path});
 }
 
