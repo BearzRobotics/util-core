@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Added:
+
+- `wc --files0-from` and `--total`.
+
+Fixed:
+
+- `wc` reports a file's error where it happens instead of before all the
+  counts, and quotes a name with a newline as GNU does.
+
 ## 0.3.1
 
 Windows fixes, and Windows downloads again: portable zips for x86_64 and ARM64
