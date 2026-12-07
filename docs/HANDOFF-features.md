@@ -1,5 +1,10 @@
 # Missing features (started 2026-12-07)
 
+**Released 2026-12-07:** util-core 0.4.0 (with the vendored source archive),
+util-unix 0.6.0 and dkman 0.7.2. dkbuild, dkde and util-terminal were told.
+What is left is the unticked item at the end and what waits for the
+maintainer's word.
+
 Maintainer: implement all of these and whatever dkbuild reports, then release.
 regex-zig and dkman may be changed too; a regex-zig release means updating
 util-core and dkman (dkman also builds against util-core, for `less`).
