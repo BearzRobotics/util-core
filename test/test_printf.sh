@@ -248,4 +248,15 @@ for L in C C.UTF-8; do
     CMP_LOCALE=$L run_cmp "$L constant, bad byte" '%d\n' "'$(printf '\377')"
 done
 
+# digit grouping of the locale
+if make_locales en_US de_DE fr_FR; then
+    for l in en_US de_DE fr_FR; do
+        for v in 0 999 -1234567 123456789012; do
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l grouped integer $v" "[%'d|%'15d|%'-15d|%'015d|%'+i|%'.12d]\n" $v $v $v $v $v $v
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l grouped float $v" "[%'f|%'.2f|%'15.1f|%'015.1f|%'-15.1f|%'g]\n" $v $v $v $v $v $v
+        done
+    done
+    drop_locales
+fi
+
 print_summary

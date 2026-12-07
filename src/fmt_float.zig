@@ -10,9 +10,11 @@
 //! half-to-even on the exact binary value, as glibc does.
 //!
 //! Not implemented: %a / %A (hexadecimal floating point) and locale
-//! decimal points or thousands grouping (the C locale is assumed).
+//! decimal points; thousands grouping only where `Spec.group` asks for it.
 
 const std = @import("std");
+const localedata = @import("localedata.zig");
+const unicode = @import("unicode.zig");
 const big = std.math.big;
 const Allocator = std.mem.Allocator;
 
@@ -26,6 +28,9 @@ pub const Spec = struct {
     precision: ?usize = null,
     /// One of e E f F g G, or a A with `formatAllocLong`.
     conv: u8 = 'f',
+    /// The ' flag with a locale: group the whole digits of f, F and g and
+    /// use its decimal point.
+    group: ?localedata.Numeric = null,
 };
 
 /// A finite non-negative value as mant * 2^exp (mant == 0 for zero).
@@ -56,12 +61,62 @@ const Dec = struct {
 
 /// Format `value` according to `spec`; the caller owns the returned slice.
 pub fn formatAlloc(gpa: Allocator, spec: Spec, value: f64) ![]u8 {
+    if (spec.group != null) return grouped(gpa, spec, value);
     return formatAllocT(f64, gpa, spec, value);
 }
 
 /// Same for an x87 long double (what GNU printf and seq format with).
 pub fn formatAllocLong(gpa: Allocator, spec: Spec, value: f80) ![]u8 {
+    if (spec.group != null) return grouped(gpa, spec, value);
     return formatAllocT(f80, gpa, spec, value);
+}
+
+/// Format without a field, put the separators in, then pad.
+fn grouped(gpa: Allocator, spec: Spec, value: f80) ![]u8 {
+    var bare = spec;
+    bare.group = null;
+    bare.width = 0;
+    bare.zero = false;
+    const text = try formatAllocT(f80, gpa, bare, value);
+    defer gpa.free(text);
+    const locale = spec.group.?;
+    var sign: usize = 0;
+    if (text.len > 0 and (text[0] == '-' or text[0] == '+' or text[0] == ' ')) sign = 1;
+    var end = sign;
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(gpa);
+    const plain = switch (spec.conv) {
+        'f', 'F', 'g', 'G' => std.mem.indexOfAny(u8, text, "eEn") != null,
+        else => true,
+    };
+    if (plain) {
+        // Exponent form: not grouped, but with the locale's decimal point.
+        for (text[sign..]) |c| {
+            if (c == '.') try body.appendSlice(gpa, locale.decimal_point) else try body.append(gpa, c);
+        }
+    } else {
+        try locale.writeGrouped(&body, gpa, text[sign..end]);
+        if (end < text.len and text[end] == '.') {
+            try body.appendSlice(gpa, locale.decimal_point);
+            end += 1;
+        }
+        try body.appendSlice(gpa, text[end..]);
+    }
+    return padded(gpa, text[0..sign], body.items, spec.width, spec.left, spec.zero and end > sign);
+}
+
+/// `sign` and `body` in a field of `width` characters.
+pub fn padded(gpa: Allocator, sign: []const u8, body: []const u8, width: usize, left: bool, zero: bool) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    const fill = width -| (sign.len + unicode.count(body));
+    if (!left and !zero) try out.appendNTimes(gpa, ' ', fill);
+    try out.appendSlice(gpa, sign);
+    if (!left and zero) try out.appendNTimes(gpa, '0', fill);
+    try out.appendSlice(gpa, body);
+    if (left) try out.appendNTimes(gpa, ' ', fill);
+    return out.toOwnedSlice(gpa);
 }
 
 /// %a for an x87 long double as glibc prints it: the first hex digit is the top

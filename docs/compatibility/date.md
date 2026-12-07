@@ -50,3 +50,7 @@ Per decision 0005 every departure from GNU is listed here.
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- Names and formats follow `LC_TIME` (Linux); `-R` stays English. Eras and alternative digits (`%E`, `%O`) are not followed, and `%^` upper-cases non-ASCII letters.

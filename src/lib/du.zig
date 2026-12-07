@@ -25,6 +25,7 @@ const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
 const human = @import("../human.zig");
+const localedata = @import("../localedata.zig");
 const diskusage = @import("../diskusage.zig");
 const dirat = @import("../dirat.zig");
 const fnmatch = @import("../fnmatch.zig");
@@ -141,6 +142,9 @@ pub const Du = struct {
     time_format: []const u8,
     zone: tzmod.Zone = undefined,
     zone_loaded: bool = false,
+    /// For sizes written with the ' flag, with the memory it lives in.
+    numeric_locale: ?localedata.Numeric = null,
+    locale_arena: ?std.heap.ArenaAllocator = null,
     deref: Deref,
     xdev: bool,
     patterns: std.ArrayList(Pattern) = .empty,
@@ -183,6 +187,10 @@ pub const Du = struct {
             .seen = std.AutoHashMap(DevIno, void).init(env.gpa),
         };
         if (options.json) s.json = .init(env.gpa);
+        if (options.human_opts & human.group_digits != 0) {
+            s.locale_arena = std.heap.ArenaAllocator.init(env.gpa);
+            s.numeric_locale = localedata.numeric(env.io, s.locale_arena.?.allocator(), env.environ);
+        }
         s.entries = options.entries;
         for (options.excludes) |text| s.addPattern(text);
         return s;
@@ -196,6 +204,7 @@ pub const Du = struct {
         s.path.deinit(s.env.gpa);
         if (s.zone_loaded) s.zone.deinit();
         if (s.json) |*aw| aw.deinit();
+        if (s.locale_arena) |*arena| arena.deinit();
     }
 
     /// Process one command-line argument (du.c process_file on a root).
@@ -247,7 +256,7 @@ pub const Du = struct {
         const n = if (s.inodes) d.inodes else d.size;
         if (n == std.math.maxInt(u64)) {
             s.out.write("Infinity");
-        } else s.out.write(human.readable(n, &hb, s.human_opts, 1, s.block_size));
+        } else s.out.write(human.readableIn(n, &hb, s.human_opts, 1, s.block_size, s.numeric_locale));
         if (s.show_time) {
             s.out.writeByte('\t');
             var text: std.ArrayList(u8) = .empty;

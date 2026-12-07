@@ -22,7 +22,7 @@ GNU coreutils 9.7 (`/usr/bin/numfmt --version` on the development machine, insta
 - `--invalid=MODE`: abort, fail, warn, ignore.
 - `-z, --zero-terminated`: NUL line delimiter.
 - `--debug`: Print warnings about invalid input.
-- `--grouping`: Accepted; has no effect in the C locale.
+- `--grouping`: Group digits as the locale does; no effect in the C locale.
 - `--help, --version`: Print help or version and exit.
 
 ## Supported behaviour
@@ -46,3 +46,7 @@ None.
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- `--grouping` and the `'` flag use the locale's separators (Linux). Input is read with a `.` decimal point.

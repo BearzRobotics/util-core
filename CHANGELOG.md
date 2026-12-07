@@ -6,6 +6,11 @@
   escapes, `wc` counts words, characters and widths as GNU does (and `-m`
   counts bytes in the C locale), `expr` counts characters, and
   `printf "'é"` gives the character's code.
+- Locales (Linux, read from the system's locale data): day and month names and
+  date formats in `date`, `ls -l`, `find` and `sort -M`; digit grouping for
+  the `'` flag in `printf`, `seq`, `numfmt` and block sizes; `sort -n`, `-h`
+  and `-g` follow the locale's number separators. Sorting text stays byte
+  order.
 
 Added:
 

@@ -9,6 +9,7 @@ const Io = std.Io;
 const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
 const numfmt = @import("../lib/numfmt.zig");
+const localedata = @import("../localedata.zig");
 
 const help_text = @embedFile("../help/numfmt.txt");
 
@@ -198,7 +199,12 @@ pub fn main(ctx: cli.Context) u8 {
             cli.warn(ctx, "grouping cannot be combined with --to", .{});
             return 1;
         }
-        if (o.debug) cli.warn(ctx, "grouping has no effect in this locale", .{});
+        if (o.debug) {
+            var locale_arena = std.heap.ArenaAllocator.init(gpa);
+            defer locale_arena.deinit();
+            const locale = localedata.numeric(ctx.io, locale_arena.allocator(), ctx.environ);
+            if (locale == null or locale.?.thousands_sep.len == 0) cli.warn(ctx, "grouping has no effect in this locale", .{});
+        }
     }
 
     var buf: [8192]u8 = undefined;

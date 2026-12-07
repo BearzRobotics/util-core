@@ -490,4 +490,17 @@ for p in /nonexistent false; do
     check "--compress-program=$p fails" "timeout 60 $S -S 20K --compress-program=$p spill >/dev/null; [ \$? -eq 2 ]"
 done
 
+# numbers and months as the locale writes them
+printf '%s\n' '1,000' 999 '1.500' 2 '-1,5' ',5' '1,,0' .5 '-1.000' '1.000.000' 0,001 5K 1,5K 2K 1.2M 1e3 1,5e2 x '' > "$TEST_TMP/locnum"
+printf '%s\n' Mar Jan Mär mai May ' apr' avr. févr. janv. déc. Dez DEC foo > "$TEST_TMP/locmon"
+if make_locales en_US de_DE fr_FR; then
+    for l in en_US de_DE fr_FR; do
+        for o in -n -g -h -nr; do
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l sort -s $o" -s $o "$TEST_TMP/locnum"
+        done
+        CMP_LOCALE=$l.UTF-8 run_cmp "$l sort -M" -s -M "$TEST_TMP/locmon"
+    done
+    drop_locales
+fi
+
 print_summary

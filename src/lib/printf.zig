@@ -20,6 +20,7 @@ const fmt_float = @import("../fmt_float.zig");
 const numparse = @import("../numparse.zig");
 
 pub const Env = common.Env;
+const localedata = @import("../localedata.zig");
 const fu = @import("fu_common.zig");
 const unicode = @import("../unicode.zig");
 
@@ -61,6 +62,9 @@ pub const Error = error{ OutOfMemory, WriteFailed };
 
 const State = struct {
     env: Env,
+    locale_arena: std.heap.ArenaAllocator,
+    numeric_read: bool = false,
+    numeric_locale: ?localedata.Numeric = null,
     observer: Observer,
     out: *Sink,
     args: []const []const u8,
@@ -70,6 +74,15 @@ const State = struct {
     used_any: bool = false,
     oom: bool = false,
     too_wide: bool = false,
+
+    /// The locale's number conventions, read when first asked for.
+    fn numeric(s: *State) ?localedata.Numeric {
+        if (!s.numeric_read) {
+            s.numeric_read = true;
+            s.numeric_locale = localedata.numeric(s.env.io, s.locale_arena.allocator(), s.env.environ);
+        }
+        return s.numeric_locale;
+    }
 
     fn peekArg(s: *const State) []const u8 {
         return if (s.next < s.args.len) s.args[s.next] else "";
@@ -89,7 +102,8 @@ const State = struct {
 /// produced is flushed to `w` before returning, also after a fatal event.
 pub fn run(env: Env, format: []const u8, args: []const []const u8, w: *Io.Writer, observer: Observer) Error!Result {
     var out = Sink.init(w);
-    var st: State = .{ .env = env, .observer = observer, .out = &out, .args = args };
+    var st: State = .{ .env = env, .observer = observer, .out = &out, .args = args, .locale_arena = std.heap.ArenaAllocator.init(env.gpa) };
+    defer st.locale_arena.deinit();
     var result: Result = .{};
     while (true) {
         const before = st.next;
@@ -359,7 +373,7 @@ fn conversion(st: *State, f: []const u8, i: usize) ?usize {
         },
         'e', 'E', 'f', 'F', 'g', 'G', 'a', 'A' => {
             const v = floatArg(st);
-            const s = fmt_float.formatAllocLong(st.env.gpa, .{ .left = sp.left, .plus = sp.plus, .space = sp.space, .alt = sp.alt, .zero = sp.zero, .width = sp.width, .precision = sp.precision, .conv = conv }, v) catch {
+            const s = fmt_float.formatAllocLong(st.env.gpa, .{ .left = sp.left, .plus = sp.plus, .space = sp.space, .alt = sp.alt, .zero = sp.zero, .width = sp.width, .precision = sp.precision, .conv = conv, .group = if (sp.quote) st.numeric() else null }, v) catch {
                 st.oom = true;
                 return null;
             };
@@ -552,7 +566,7 @@ fn fmtSigned(st: *State, v: i64, sp: Spec) void {
     const mag: u64 = if (neg) @intCast(-@as(i128, v)) else @intCast(v);
     const text = std.fmt.bufPrint(&digits, "{d}", .{mag}) catch unreachable;
     const sign: []const u8 = if (neg) "-" else if (sp.plus) "+" else if (sp.space) " " else "";
-    emitNumber(st, sign, "", text, sp, mag == 0);
+    emitGrouped(st, sign, text, sp, mag == 0);
 }
 
 fn fmtUnsigned(st: *State, v: u64, conv: u8, sp: Spec) void {
@@ -578,10 +592,23 @@ fn fmtUnsigned(st: *State, v: u64, conv: u8, sp: Spec) void {
             precision != null and precision.? > text.len;
         if (!starts_with_zero) prefix = "0";
     }
+    if (conv == 'u') return emitGrouped(st, "", text, sp, v == 0);
     emitNumber(st, "", prefix, text, sp, v == 0);
 }
 
 /// Sign, prefix and digits with precision (minimum digits) and width.
+/// A decimal integer, with the locale's separators for the ' flag.
+fn emitGrouped(st: *State, sign: []const u8, digits: []const u8, sp: Spec, is_zero: bool) void {
+    if (sp.quote) if (st.numeric()) |locale| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(st.env.gpa);
+        // A precision counts digits, not separators.
+        if (sp.precision) |p| if (p > digits.len) out.appendNTimes(st.env.gpa, '0', p - digits.len) catch {};
+        if (locale.writeGrouped(&out, st.env.gpa, digits)) |_| return emitNumber(st, sign, "", out.items, sp, is_zero) else |_| {}
+    };
+    emitNumber(st, sign, "", digits, sp, is_zero);
+}
+
 fn emitNumber(st: *State, sign: []const u8, prefix: []const u8, digits: []const u8, sp: Spec, is_zero: bool) void {
     var body_digits = digits;
     var zero_digits: usize = 0;

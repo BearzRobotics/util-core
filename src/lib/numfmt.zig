@@ -6,7 +6,8 @@
 //! Arithmetic uses x87 extended precision (f80) like GNU's `long double`, and
 //! the scaling, rounding, padding and field-splitting rules follow the
 //! algorithm in GNU numfmt.c (coreutils 9.6 sources, consulted 2026-11-07).
-//! The C locale is assumed: no digit grouping and a '.' decimal point.
+//! Numbers are read with a '.' decimal point; --grouping writes them with the
+//! locale's separators.
 //!
 //! The library does not exit: when `--invalid=abort` (the default) meets a
 //! bad number it stops and reports `Result.aborted`; the caller picks the
@@ -17,6 +18,8 @@ const Io = std.Io;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const fmt_float = @import("../fmt_float.zig");
+const localedata = @import("../localedata.zig");
+const unicode = @import("../unicode.zig");
 
 pub const Env = common.Env;
 
@@ -48,7 +51,7 @@ pub const Options = struct {
     /// --from-unit and --to-unit multipliers.
     from_unit: u64 = 1,
     to_unit: u64 = 1,
-    /// Set by --grouping or a ' flag in the format; has no effect in the C locale.
+    /// Set by --grouping or a ' flag in the format; no effect in the C locale.
     grouping: bool = false,
     /// --padding; negative pads on the right. Zero: none (or automatic).
     padding_width: i64 = 0,
@@ -137,6 +140,7 @@ const State = struct {
     ranges: []const Range,
     have_ranges: bool,
     gpa: std.mem.Allocator,
+    group: ?localedata.Numeric = null,
     /// An abort-mode error ended the run.
     aborted: bool = false,
 };
@@ -170,6 +174,9 @@ pub fn run(env: Env, o: Options, input: Input, w: *Io.Writer, observer: Observer
         .have_ranges = o.fields != null,
         .gpa = env.gpa,
     };
+    var locale_arena = std.heap.ArenaAllocator.init(env.gpa);
+    defer locale_arena.deinit();
+    if (o.grouping) st.group = localedata.numeric(env.io, locale_arena.allocator(), env.environ);
     var valid_numbers = true;
     switch (input) {
         .operands => |operands| {
@@ -417,7 +424,7 @@ fn strtodHuman(s: []const u8, allowed: Scale, separator: ?[]const u8) Parsed {
 }
 
 fn formatF(st: *State, val: f80, prec: usize, zero_w: usize) ![]u8 {
-    return fmt_float.formatAllocLong(st.gpa, .{ .conv = 'f', .precision = prec, .zero = zero_w > 0, .width = zero_w }, val);
+    return fmt_float.formatAllocLong(st.gpa, .{ .conv = 'f', .precision = prec, .zero = zero_w > 0, .width = zero_w, .group = st.group }, val);
 }
 
 /// double_to_human: returns the formatted number text (caller frees).
@@ -538,11 +545,18 @@ fn processField(st: *State, text: []const u8, field: u64) bool {
     var pad: i64 = 0;
     if (st.padding_width != 0) {
         var printable = true;
-        for (num) |c| if (c < 0x20 or c >= 0x7f) {
-            printable = false;
-        };
+        var columns: usize = 0;
+        var i: usize = 0;
+        while (i < num.len) {
+            // With a locale's separators, characters beyond ASCII count too.
+            const d = unicode.decode(num, i);
+            printable = printable and d.valid and d.cp >= 0x20 and d.cp != 0x7f and
+                (d.cp < 0x80 or (st.group != null and unicode.isPrint(d.cp)));
+            columns += 1;
+            i += d.len;
+        }
         if (printable) {
-            const w: i64 = @intCast(num.len);
+            const w: i64 = @intCast(columns);
             if (st.padding_width < 0) {
                 if (st.padding_width < -w) pad = st.padding_width + w;
             } else if (w < st.padding_width) pad = st.padding_width - w;

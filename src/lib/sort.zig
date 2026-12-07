@@ -336,6 +336,13 @@ pub const Ordering = struct {
     reverse: bool = false, // -r
     skip_sblanks: bool = false, // -b on the start position
     skip_eblanks: bool = false, // -b on the end position
+    /// The locale's decimal point, and the separator that -n and -h skip in
+    /// whole numbers.
+    point: u8 = '.',
+    separator: ?u8 = null,
+    /// The month names of -M, blanks removed and letters upper-cased; null
+    /// for JAN to DEC.
+    month_names: ?*const [12][]const u8 = null,
 
     /// GNU default_key_compare() plus "no -r": a key like this inherits the
     /// global options.
@@ -471,10 +478,12 @@ const max_exact_digits = 15;
 /// Order-preserving integer for a parsed number; `exact` is false when it has
 /// too many digits for the double to be trusted (see above).
 fn numericPrefix(n: Num) struct { bits: u64, exact: bool } {
-    const digits = n.int.len + n.frac.len;
+    const digits = n.digits + n.frac.len;
     if (digits > max_exact_digits) return .{ .bits = 0, .exact = false };
     var m: u64 = 0;
-    for (n.int) |c| m = m * 10 + (c - '0');
+    for (n.int) |c| if (std.ascii.isDigit(c)) {
+        m = m * 10 + (c - '0');
+    };
     for (n.frac) |c| m = m * 10 + (c - '0');
     var scale: f64 = 1;
     for (n.frac) |_| scale *= 10; // powers of ten up to 1e15 are exact doubles
@@ -588,8 +597,8 @@ fn sortLines(gpa: std.mem.Allocator, s: *const Sorter, lines: [][]const u8) !voi
         for (s.keys, 0..) |k, j| {
             var f = field(line, k, s.tab);
             switch (k.ord.mode) {
-                .numeric => nums[i * nk + j] = parseNum(f),
-                .general => gens[i * nk + j] = parseGeneral(f),
+                .numeric => nums[i * nk + j] = parseNum(f, k.ord),
+                .general => gens[i * nk + j] = parseGeneral(f, k.ord.point),
                 .lex => if (k.ord.fold or k.ord.ignores()) {
                     const start = xpos;
                     for (f) |ch| {
@@ -755,10 +764,10 @@ fn field(line: []const u8, k: Key, tab: ?u8) []const u8 {
 fn compareField(rand: *const Rand, o: Ordering, a: []const u8, b: []const u8) i32 {
     return switch (o.mode) {
         .lex => compareLex(o, a, b),
-        .numeric => compareNumeric(a, b),
-        .general => compareGeneral(a, b),
-        .human => compareHuman(a, b),
-        .month => monthOf(a) - monthOf(b),
+        .numeric => compareNumeric(a, b, o),
+        .general => compareGeneral(a, b, o.point),
+        .human => compareHuman(a, b, o),
+        .month => monthOf(a, o.month_names) - monthOf(b, o.month_names),
         .random => compareRandom(rand, o, a, b),
         .version => if (o.fold or o.ignores()) filteredVercmp(o, a, b) else filevercmp(a, b),
     };
@@ -919,17 +928,18 @@ fn compareLex(o: Ordering, a: []const u8, b: []const u8) i32 {
 
 const Num = struct {
     neg: bool,
-    int: []const u8, // integer digits without leading zeros
+    int: []const u8, // integer digits without leading zeros, separators among them
+    digits: usize = 0, // how many digits `int` holds
     frac: []const u8, // fraction digits without trailing zeros
 
     fn isZero(n: Num) bool {
-        return n.int.len == 0 and n.frac.len == 0;
+        return n.digits == 0 and n.frac.len == 0;
     }
 };
 
-/// Leading blanks, optional '-', digits, optional '.' and digits. "-0" and
-/// "0" are the same number; no match is zero.
-fn parseNum(s: []const u8) Num {
+/// Leading blanks, optional '-', digits, optional decimal point and digits.
+/// "-0" and "0" are the same number; no match is zero.
+fn parseNum(s: []const u8, o: Ordering) Num {
     var i: usize = 0;
     while (i < s.len and isBlank(s[i])) i += 1;
     var neg = false;
@@ -938,36 +948,56 @@ fn parseNum(s: []const u8) Num {
         i += 1;
     }
     var st = i;
-    while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+    var digits: usize = 0;
+    while (i < s.len and (std.ascii.isDigit(s[i]) or (o.separator != null and s[i] == o.separator.?))) : (i += 1) {
+        digits += @intFromBool(std.ascii.isDigit(s[i]));
+    }
     var int = s[st..i];
-    while (int.len > 0 and int[0] == '0') int = int[1..];
+    while (int.len > 0 and (int[0] == '0' or !std.ascii.isDigit(int[0]))) {
+        digits -= @intFromBool(int[0] == '0');
+        int = int[1..];
+    }
     var frac: []const u8 = &.{};
-    if (i < s.len and s[i] == '.') {
+    if (i < s.len and s[i] == o.point) {
         i += 1;
         st = i;
         while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
         frac = s[st..i];
         while (frac.len > 0 and frac[frac.len - 1] == '0') frac = frac[0 .. frac.len - 1];
     }
-    var n: Num = .{ .neg = neg, .int = int, .frac = frac };
+    var n: Num = .{ .neg = neg, .int = int, .digits = digits, .frac = frac };
     if (n.isZero()) n.neg = false;
     return n;
+}
+
+/// Order two runs of the same number of digits, passing over separators.
+fn orderDigits(a: []const u8, b: []const u8) i32 {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and !std.ascii.isDigit(a[i])) i += 1;
+        while (j < b.len and !std.ascii.isDigit(b[j])) j += 1;
+        if (i >= a.len or j >= b.len) return 0;
+        if (a[i] != b[j]) return if (a[i] < b[j]) -1 else 1;
+        i += 1;
+        j += 1;
+    }
 }
 
 fn compareNum(x: Num, y: Num) i32 {
     if (x.neg != y.neg) return if (x.neg) -1 else 1;
     var d: i32 = 0;
-    if (x.int.len != y.int.len) {
-        d = if (x.int.len < y.int.len) -1 else 1;
+    if (x.digits != y.digits) {
+        d = if (x.digits < y.digits) -1 else 1;
     } else {
-        d = sign(orderBytes(x.int, y.int));
+        d = orderDigits(x.int, y.int);
         if (d == 0) d = sign(orderBytes(x.frac, y.frac)); // a longer fraction has a nonzero tail
     }
     return if (x.neg) -d else d;
 }
 
-fn compareNumeric(a: []const u8, b: []const u8) i32 {
-    return compareNum(parseNum(a), parseNum(b));
+fn compareNumeric(a: []const u8, b: []const u8, o: Ordering) i32 {
+    return compareNum(parseNum(a, o), parseNum(b, o));
 }
 
 // -h: sign, then SI suffix order, then numeric value.
@@ -996,12 +1026,14 @@ fn unitOrder(c: u8) i32 {
 /// blanks): the order of the character after the digits, negated for a
 /// negative number, and 0 when the number is zero or the unit is unknown.
 /// Checked against GNU 9.7 `sort -h`, where "0K" and "x" both count as 0.
-fn findUnitOrder(s: []const u8) i32 {
+fn findUnitOrder(s: []const u8, o: Ordering) i32 {
     const minus = at(s, 0) == '-';
     var p: usize = @intFromBool(minus);
     var nonzero = false;
-    while (std.ascii.isDigit(at(s, p))) : (p += 1) nonzero = nonzero or s[p] != '0';
-    if (at(s, p) == '.') {
+    while (std.ascii.isDigit(at(s, p)) or (o.separator != null and at(s, p) == o.separator.?)) : (p += 1) {
+        nonzero = nonzero or (std.ascii.isDigit(s[p]) and s[p] != '0');
+    }
+    if (at(s, p) == o.point) {
         p += 1;
         while (std.ascii.isDigit(at(s, p))) : (p += 1) nonzero = nonzero or s[p] != '0';
     }
@@ -1010,15 +1042,15 @@ fn findUnitOrder(s: []const u8) i32 {
     return if (minus) -order else order;
 }
 
-fn compareHuman(a: []const u8, b: []const u8) i32 {
+fn compareHuman(a: []const u8, b: []const u8, o: Ordering) i32 {
     var i: usize = 0;
     while (i < a.len and isBlank(a[i])) i += 1;
     var j: usize = 0;
     while (j < b.len and isBlank(b[j])) j += 1;
-    const ua = findUnitOrder(a[i..]);
-    const ub = findUnitOrder(b[j..]);
+    const ua = findUnitOrder(a[i..], o);
+    const ub = findUnitOrder(b[j..], o);
     if (ua != ub) return if (ua < ub) -1 else 1;
-    return compareNum(parseNum(a[i..]), parseNum(b[j..]));
+    return compareNum(parseNum(a[i..], o), parseNum(b[j..], o));
 }
 
 // -g: compare as floating point (double here; GNU uses long double).
@@ -1030,7 +1062,7 @@ fn isSpaceC(c: u8) bool {
 }
 
 /// strtold-like: the longest valid prefix after optional whitespace.
-fn parseGeneral(s: []const u8) General {
+fn parseGeneral(s: []const u8, point: u8) General {
     var i: usize = 0;
     while (i < s.len and isSpaceC(s[i])) i += 1;
     const start = i;
@@ -1076,7 +1108,9 @@ fn parseGeneral(s: []const u8) General {
     var k: usize = 0;
     var digits: usize = 0;
     while (k < rest.len and std.ascii.isDigit(rest[k])) : (k += 1) digits += 1;
-    if (k < rest.len and rest[k] == '.') {
+    var point_at: ?usize = null;
+    if (k < rest.len and rest[k] == point) {
+        point_at = k;
         k += 1;
         while (k < rest.len and std.ascii.isDigit(rest[k])) : (k += 1) digits += 1;
     }
@@ -1090,7 +1124,14 @@ fn parseGeneral(s: []const u8) General {
         }
     }
     _ = start;
-    const v = std.fmt.parseFloat(f64, rest[0..k]) catch 0;
+    var number = rest[0..k];
+    var copy: [512]u8 = undefined;
+    if (point != '.' and point_at != null and k <= copy.len) {
+        @memcpy(copy[0..k], number);
+        copy[point_at.?] = '.';
+        number = copy[0..k];
+    }
+    const v = std.fmt.parseFloat(f64, number) catch 0;
     return .{ .parsed = true, .value = if (neg) -v else v };
 }
 
@@ -1098,8 +1139,8 @@ fn startsWithNoCase(s: []const u8, prefix: []const u8) bool {
     return s.len >= prefix.len and std.ascii.eqlIgnoreCase(s[0..prefix.len], prefix);
 }
 
-fn compareGeneral(a: []const u8, b: []const u8) i32 {
-    return compareGen(parseGeneral(a), parseGeneral(b));
+fn compareGeneral(a: []const u8, b: []const u8, point: u8) i32 {
+    return compareGen(parseGeneral(a, point), parseGeneral(b, point));
 }
 
 /// Order-preserving integer for -g keys: numbers by value (-0 equals +0),
@@ -1126,9 +1167,15 @@ fn compareGen(x: General, y: General) i32 {
 const months = [_][]const u8{ "APR", "AUG", "DEC", "FEB", "JAN", "JUL", "JUN", "MAR", "MAY", "NOV", "OCT", "SEP" };
 const month_numbers = [_]i32{ 4, 8, 12, 2, 1, 7, 6, 3, 5, 11, 10, 9 };
 
-fn monthOf(s: []const u8) i32 {
+fn monthOf(s: []const u8, names: ?*const [12][]const u8) i32 {
     var i: usize = 0;
     while (i < s.len and isBlank(s[i])) i += 1;
+    if (names) |all| {
+        for (all, 1..) |name, number| {
+            if (name.len > 0 and name.len <= s.len - i and std.ascii.eqlIgnoreCase(s[i..][0..name.len], name)) return @intCast(number);
+        }
+        return 0;
+    }
     if (s.len - i < 3) return 0;
     var up: [3]u8 = undefined;
     for (s[i..][0..3], 0..) |c, n| up[n] = std.ascii.toUpper(c);
@@ -1299,7 +1346,7 @@ fn debugMark(out: *wsink.Sink, cfg: *const Options, line: []const u8, key: ?Key)
             if (lim < beg) {
                 tight = lim;
             } else if (o.mode == .month) {
-                if (monthOf(line[beg..lim]) != 0 and lim - beg >= 3) tight = beg + 3;
+                if (monthOf(line[beg..lim], null) != 0 and lim - beg >= 3) tight = beg + 3;
             } else if (o.mode == .general) {
                 tight = beg + strtoldLen(line[beg..lim]);
             } else if (o.mode == .numeric or o.mode == .human) {
@@ -1967,19 +2014,19 @@ test "begField and limField follow GNU for blank-separated fields" {
 
 test "numeric comparison is exact" {
     const t = std.testing;
-    try t.expectEqual(@as(i32, -1), compareNumeric("9", "10"));
-    try t.expectEqual(@as(i32, 0), compareNumeric("-0", "0.000"));
-    try t.expectEqual(@as(i32, -1), compareNumeric("-2", "-1"));
-    try t.expectEqual(@as(i32, 1), compareNumeric("1.0000000000000000000001", "1"));
-    try t.expectEqual(@as(i32, 0), compareNumeric("abc", ""));
-    try t.expectEqual(@as(i32, -1), compareNumeric("-5", "abc"));
+    try t.expectEqual(@as(i32, -1), compareNumeric("9", "10", .{}));
+    try t.expectEqual(@as(i32, 0), compareNumeric("-0", "0.000", .{}));
+    try t.expectEqual(@as(i32, -1), compareNumeric("-2", "-1", .{}));
+    try t.expectEqual(@as(i32, 1), compareNumeric("1.0000000000000000000001", "1", .{}));
+    try t.expectEqual(@as(i32, 0), compareNumeric("abc", "", .{}));
+    try t.expectEqual(@as(i32, -1), compareNumeric("-5", "abc", .{}));
 }
 
 test "month names" {
     const t = std.testing;
-    try t.expectEqual(@as(i32, 1), monthOf("  jan"));
-    try t.expectEqual(@as(i32, 12), monthOf("Decx"));
-    try t.expectEqual(@as(i32, 0), monthOf("ja"));
+    try t.expectEqual(@as(i32, 1), monthOf("  jan", null));
+    try t.expectEqual(@as(i32, 12), monthOf("Decx", null));
+    try t.expectEqual(@as(i32, 0), monthOf("ja", null));
 }
 
 test "orderBytes agrees with std.mem.order" {
@@ -1999,12 +2046,12 @@ test "numericPrefix orders like compareNum for exact numbers" {
     const t = std.testing;
     const nums = [_][]const u8{ "-1000", "-1.5", "-0.1", "0", "0.000000000000001", "0.1", "0.10", "1", "1.5", "999999999999999", "123456789012345", "1e5" };
     for (nums) |x| for (nums) |y| {
-        const px = numericPrefix(parseNum(x));
-        const py = numericPrefix(parseNum(y));
+        const px = numericPrefix(parseNum(x, .{}));
+        const py = numericPrefix(parseNum(y, .{}));
         if (!px.exact or !py.exact) continue;
-        const want = compareNumeric(x, y);
+        const want = compareNumeric(x, y, .{});
         const got: i32 = if (px.bits < py.bits) -1 else if (px.bits > py.bits) 1 else 0;
         try t.expectEqual(want, got);
     };
-    try t.expect(!numericPrefix(parseNum("1234567890123456")).exact);
+    try t.expect(!numericPrefix(parseNum("1234567890123456", .{})).exact);
 }

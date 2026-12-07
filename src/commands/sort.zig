@@ -8,6 +8,7 @@ const std = @import("std");
 const numparse = @import("../numparse.zig");
 const cli = @import("../cli.zig");
 const sort = @import("../lib/sort.zig");
+const localedata = @import("../localedata.zig");
 const Io = std.Io;
 
 const no_field = sort.no_field;
@@ -52,6 +53,39 @@ fn takesArg(c: u8) bool {
 }
 
 const fail_status: u8 = 2;
+
+/// Give the keys that read numbers or months the locale's conventions.
+fn applyLocale(ctx: cli.Context, arena: std.mem.Allocator, cfg: *Config) void {
+    var numbers = false;
+    var months = false;
+    for (cfg.keys.items) |k| switch (k.ord.mode) {
+        .numeric, .general, .human => numbers = true,
+        .month => months = true,
+        else => {},
+    };
+    var point: u8 = '.';
+    var separator: ?u8 = null;
+    if (numbers) if (localedata.numeric(ctx.io, arena, ctx.environ)) |l| {
+        // As GNU: only conventions of a single byte are followed.
+        if (l.decimal_point.len == 1) point = l.decimal_point[0];
+        if (l.thousands_sep.len == 1) separator = l.thousands_sep[0];
+    };
+    var names: ?*const [12][]const u8 = null;
+    if (months) if (localedata.time(ctx.io, arena, ctx.environ)) |l| {
+        if (arena.create([12][]const u8)) |table| {
+            for (table, l.abmon) |*name, abbreviated| {
+                const trimmed = std.mem.trim(u8, abbreviated, " ");
+                name.* = std.ascii.allocUpperString(arena, trimmed) catch trimmed;
+            }
+            names = table;
+        } else |_| {}
+    };
+    for (cfg.keys.items) |*k| {
+        k.ord.point = point;
+        k.ord.separator = separator;
+        k.ord.month_names = names;
+    }
+}
 
 pub fn main(ctx: cli.Context) u8 {
     var cfg: Config = .{};
@@ -238,6 +272,10 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "options '-{c}o' are incompatible", .{@as(u8, if (cfg.check == .quiet) 'C' else 'c')});
         return fail_status;
     }
+
+    var locale_arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer locale_arena.deinit();
+    applyLocale(ctx, locale_arena.allocator(), &cfg);
 
     var opts: sort.Options = .{
         .gkey = cfg.gkey,

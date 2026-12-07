@@ -79,3 +79,7 @@ Remaining gap: `-k` with a lexicographic key follows two table lookups on a pref
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- `-n`, `-h`, `-g` and `-M` follow the locale's number separators and month names (Linux). Text is ordered by bytes (no collation).

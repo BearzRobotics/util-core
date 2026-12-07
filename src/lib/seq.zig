@@ -21,6 +21,7 @@ const Io = std.Io;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const ff = @import("../fmt_float.zig");
+const localedata = @import("../localedata.zig");
 
 pub const Env = common.Env;
 
@@ -408,7 +409,7 @@ fn floatFallback(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec
     return floatPath(env, observer, out, .{ decToFloat(first), decToFloat(step), decToFloat(last) }, null, prec, sep, width);
 }
 
-const Parsed = struct { prefix: []const u8, spec: ff.Spec, suffix: []const u8 };
+const Parsed = struct { prefix: []const u8, spec: ff.Spec, suffix: []const u8, grouping: bool = false };
 
 /// Split FORMAT around its single float conversion. Messages follow GNU seq.
 fn parseFormat(observer: Observer, f: []const u8) ?Parsed {
@@ -435,13 +436,14 @@ fn parseFormat(observer: Observer, f: []const u8) ?Parsed {
         const start = i;
         i += 1;
         var spec: ff.Spec = .{};
+        var grouping = false;
         while (i < f.len and std.mem.indexOfScalar(u8, "-+ #0'", f[i]) != null) : (i += 1) switch (f[i]) {
             '-' => spec.left = true,
             '+' => spec.plus = true,
             ' ' => spec.space = true,
             '#' => spec.alt = true,
             '0' => spec.zero = true,
-            else => {},
+            else => grouping = true,
         };
         var w: usize = 0;
         while (i < f.len and std.ascii.isDigit(f[i])) : (i += 1) w = w *| 10 +| (f[i] - '0');
@@ -463,7 +465,7 @@ fn parseFormat(observer: Observer, f: []const u8) ?Parsed {
             return null;
         }
         spec.conv = c;
-        found = .{ .prefix = f[0..start], .spec = spec, .suffix = "" };
+        found = .{ .prefix = f[0..start], .spec = spec, .suffix = "", .grouping = grouping };
         prefix_end = i + 1;
         i += 1;
     }
@@ -501,6 +503,9 @@ fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f80, format: ?[]con
         plain.width = width;
         parsed = .{ .prefix = "", .spec = plain, .suffix = "" };
     }
+    var locale_arena = std.heap.ArenaAllocator.init(env.gpa);
+    defer locale_arena.deinit();
+    if (parsed.grouping) parsed.spec.group = localedata.numeric(env.io, locale_arena.allocator(), env.environ);
     var k: u64 = 0;
     var first_item = true;
     while (true) : (k += 1) {

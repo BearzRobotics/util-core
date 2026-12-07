@@ -49,7 +49,7 @@ See docs/compatibility/seq.md for details.
 
 - The -f / hex / non-decimal path computes in x87 long double on every platform, as GNU does on x86.
 - Decimal operands whose exact value does not fit in 128 bits fall back to the long double path. They are still printed with the decimal places of FIRST and INCREMENT, as in GNU, but the digits are those of a double.
-- Locale decimal points and thousands separators are not supported (C locale only).
+- The `'` flag of `-f` groups digits and uses the locale's decimal point (Linux); otherwise numbers are written and read with `.`.
 - An option that follows a number-like operand is still parsed as an option (GNU stops option parsing at the first negative-number operand).
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 

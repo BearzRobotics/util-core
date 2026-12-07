@@ -187,21 +187,15 @@ for f in '%Y' '%C' '%y' '%G' '%g' '%F' '%c' '%x' '%D' '%+6Y' '%_6Y' '%10F'; do
 done
 
 # names and formats of the locale, from locales built for the purpose
-if command -v localedef > /dev/null && [ -e /usr/share/i18n/locales/de_DE ]; then
-    LOCPATH_DIR=$(mktemp -d)
-    for l in de_DE fr_FR en_US; do localedef -i $l -f UTF-8 --no-archive "$LOCPATH_DIR/$l.utf8" > /dev/null 2>&1; done
-    if [ -f "$LOCPATH_DIR/de_DE.utf8/LC_TIME" ]; then
-        LOCPATH=$LOCPATH_DIR; export LOCPATH
-        for l in de_DE fr_FR en_US; do
-            for t in 0 1234567890; do
-                CMP_LOCALE=$l.UTF-8 run_cmp "$l default @$t" -u -d @$t
-                CMP_LOCALE=$l.UTF-8 run_cmp "$l names @$t" -u -d @$t '+%a|%A|%b|%B|%c|%x|%X|%r|%p|%P|%^a|%#p'
-                CMP_LOCALE=$l.UTF-8 run_cmp "$l -R @$t" -u -d @$t -R
-            done
+if make_locales de_DE fr_FR en_US; then
+    for l in de_DE fr_FR en_US; do
+        for t in 0 1234567890; do
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l default @$t" -u -d @$t
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l names @$t" -u -d @$t '+%a|%A|%b|%B|%c|%x|%X|%r|%p|%P|%^a|%#p'
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l -R @$t" -u -d @$t -R
         done
-        unset LOCPATH
-    fi
-    rm -rf "$LOCPATH_DIR"
+    done
+    drop_locales
 fi
 
 print_summary

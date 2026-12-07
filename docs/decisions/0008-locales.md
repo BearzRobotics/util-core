@@ -1,6 +1,6 @@
 # 0008: Locales
 
-Status: part 1 done; part 2 waits for the maintainer. Date: 2026-12-07
+Status: done, with collation left out. Date: 2026-12-07
 
 ## Part 1: characters (done)
 
@@ -9,7 +9,7 @@ the Unicode tables in the binary. `grep`, `sed`, `find` and `tree` did this
 already; `ls`, `stat`, `wc`, `expr` and `printf` do now. No other multibyte
 encoding is supported.
 
-## Part 2: what differs between languages (open)
+## Part 2: what differs between languages
 
 Measured against GNU 9.7 in `en_US.UTF-8`:
 
@@ -36,3 +36,21 @@ with. Choices:
 Recommendation: choice 1 for dates and grouping; leave collation out until
 something needs it. Byte order is predictable, and changing the default order
 of `sort` and `ls` changes what existing scripts see.
+
+## Outcome
+
+The maintainer took the recommendation. `src/localedata.zig` reads LC_TIME and
+LC_NUMERIC from `$LOCPATH`, the locale archive or a locale directory, on Linux;
+elsewhere, and for a locale that is not installed, the C forms apply.
+
+- Names and date formats: `date`, `ls -l`, `find -ls` and `-printf %T`,
+  `sort -M`.
+- Digit grouping: the `'` flag of `printf`, `seq -f` and `numfmt` (and
+  `--grouping`), and of a block size in `ls`, `du` and `df`.
+- `sort -n`, `-h` and `-g` read the locale's decimal point and separator.
+
+Not followed: collation (`sort`, `ls`, `join`, `comm` order by bytes); the
+decimal comma anywhere but in `'` output and in `sort`; eras and alternative
+digits (`%E`, `%O`); translated messages and the translated `ls` time layouts.
+`%^` upper-cases non-ASCII letters, which GNU leaves alone. In `ls` columns a
+separator of several bytes (as in fr_FR) is counted by bytes.

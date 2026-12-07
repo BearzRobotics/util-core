@@ -218,6 +218,8 @@ const Ls = struct {
     eolbyte: u8 = '\n',
     long_time_format: [2][]const u8 = .{ "%b %e  %Y", "%b %e %H:%M" },
     time_locale: ?*const localedata.Time = null,
+    /// For sizes written with the ' flag.
+    numeric_locale: ?localedata.Numeric = null,
     /// What %b writes in a long listing: the locale's months at one width.
     padded_months: ?[12][]const u8 = null,
     align_variable_outer_quotes: bool = false,
@@ -1022,7 +1024,7 @@ const Ls = struct {
         const blocks: u64 = if (f.stat_ok) f.st.blocks else 0;
         if (s.format == .long or s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
-            const t = human.readable(blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = human.readableIn(blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             if (s.block_size_width < t.len) s.block_size_width = t.len;
         }
         if (s.format == .long) {
@@ -1054,7 +1056,7 @@ const Ls = struct {
                 if (s.file_size_width < len) s.file_size_width = len;
             } else {
                 var hb: [human.longest]u8 = undefined;
-                const t = human.readable(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size);
+                const t = human.readableIn(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size, s.numeric_locale);
                 if (s.file_size_width < t.len) s.file_size_width = t.len;
             }
         }
@@ -1330,7 +1332,7 @@ const Ls = struct {
 
         if (!s.textless() and (s.format == .long or s.print_block_size)) {
             var hb: [human.longest]u8 = undefined;
-            const t = human.readable(total_blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = human.readableIn(total_blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             s.diredIndent();
             s.put("total ");
             s.put(t);
@@ -1483,7 +1485,7 @@ const Ls = struct {
         }
         if (s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readable(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             s.putRight(t, if (s.format == .with_commas) 0 else s.block_size_width);
             s.putByte(' ');
         }
@@ -1507,7 +1509,7 @@ const Ls = struct {
             var hb: [human.longest]u8 = undefined;
             len += 1 + (if (s.format == .with_commas)
                 blk: {
-                const t: []const u8 = if (!f.stat_ok) "?" else human.readable(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+                const t: []const u8 = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
                 break :blk t.len;
             }
             else
@@ -1742,7 +1744,7 @@ const Ls = struct {
 
         if (s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readable(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             s.putRight(t, s.block_size_width);
             s.putByte(' ');
         }
@@ -1775,7 +1777,7 @@ const Ls = struct {
             s.putByte(' ');
         } else {
             var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readable(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size);
+            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size, s.numeric_locale);
             s.putRight(t, s.file_size_width);
             s.putByte(' ');
         }
@@ -2444,6 +2446,9 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         .long_time_format = o.long_time_format,
         .align_variable_outer_quotes = o.align_variable_outer_quotes,
     };
+    if ((o.human_output_opts | o.file_human_output_opts) & human.group_digits != 0) {
+        s.numeric_locale = localedata.numeric(env.io, s.cfg.allocator(), env.environ);
+    }
     if (o.format == .long) {
         s.time_locale = localedata.time(env.io, s.cfg.allocator(), env.environ);
         if (s.time_locale) |l| s.padded_months = alignedMonths(s.cfg.allocator(), l);

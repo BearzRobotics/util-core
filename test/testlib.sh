@@ -302,3 +302,23 @@ help_cmp() {
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi
 }
+
+# Build the locales named (as in /usr/share/i18n/locales) and point LOCPATH at
+# them; false where that cannot be done. `drop_locales` undoes it.
+make_locales() {
+    command -v localedef > /dev/null || return 1
+    LOCALES_DIR=$(mktemp -d) || return 1
+    for _l in "$@"; do
+        [ -e "/usr/share/i18n/locales/$_l" ] || { rm -rf "$LOCALES_DIR"; return 1; }
+        localedef -i "$_l" -f UTF-8 --no-archive "$LOCALES_DIR/$_l.utf8" > /dev/null 2>&1
+        [ -f "$LOCALES_DIR/$_l.utf8/LC_TIME" ] || { rm -rf "$LOCALES_DIR"; return 1; }
+    done
+    LOCPATH=$LOCALES_DIR
+    export LOCPATH
+}
+
+drop_locales() {
+    unset LOCPATH
+    rm -rf "$LOCALES_DIR"
+}
+

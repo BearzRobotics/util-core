@@ -50,7 +50,7 @@ Convert numbers from/to human-readable strings.
 : Print warnings about invalid input.
 
 --grouping
-: Accepted; has no effect in the C locale.
+: Group digits as the locale does; no effect in the C locale.
 
 --help, --version
 : Print help or version and exit.

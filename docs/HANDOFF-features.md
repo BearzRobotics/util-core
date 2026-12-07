@@ -26,8 +26,8 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
 - [x] `du`: optional dust-style view (`--chart`) (SPECS 8.3)
 - [x] UTF-8 characters (`ls`, `stat`, `wc`, `expr`, `printf`)
-- [ ] collation, date formats, digit grouping: maintainer to choose, see
-      `docs/decisions/0008-locales.md`
+- [x] date formats and digit grouping (maintainer said add them; collation
+      stays byte order), `docs/decisions/0008-locales.md`
 - [x] docs: `status.md` and `architecture.md` are out of date
 
 ## util-unix

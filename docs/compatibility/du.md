@@ -62,3 +62,7 @@ Per decision 0005 every departure from GNU is listed here.
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- A `'` before the block size groups digits as the locale does (Linux), as in `ls` and `df`.
