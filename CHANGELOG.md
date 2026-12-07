@@ -16,6 +16,12 @@ Added:
   `numfmt --unit-separator`, `env --env0-from`, `basenc --base58`.
 - `--help` of the checksum commands, `cksum` and `realpath` lists the options
   they accept.
+- `less` does far more of what less does: regular-expression search with
+  highlighting, counts, marks, separate files (`:n`, `:p`), `+commands`, the
+  `LESS` variable, overstruck manual pages, sideways scrolling, and most
+  options (`-e -j -J -m -M -o -p -s -x -X -z -~`, `--header`, `--incsearch`,
+  `--mouse`, `--follow-name`, `--wordwrap` and more). Chopped lines end in
+  `>`.
 - `seq -f %a`. `seq` now works in long double throughout, as GNU does, and
   `-w` pads as GNU does: leading zeros of an operand count (`seq -w 08 11`),
   hexadecimal operands do not.

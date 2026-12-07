@@ -37,6 +37,16 @@ if command -v python3 >/dev/null 2>&1; then
 else
     SKIP=$((SKIP+1)); echo "SKIP pseudo-terminal session (no python3)"
 fi
+# The same keys to GNU less and ours, on screens of a private tmux server.
+if command -v tmux >/dev/null 2>&1 && command -v bash >/dev/null 2>&1 && [ -x /usr/bin/less ]; then
+    bash "$(dirname "$0")/tmux_less.sh" "$BIN_DIR" > "$TEST_TMP/tmux.out" 2>&1
+    PASS=$((PASS + $(grep -c '^PASS' "$TEST_TMP/tmux.out")))
+    bad=$(grep -c '^FAIL' "$TEST_TMP/tmux.out")
+    FAIL=$((FAIL + bad))
+    [ "$bad" -eq 0 ] || grep -v '^PASS' "$TEST_TMP/tmux.out"
+else
+    skip_test "screen comparison (needs tmux, bash and /usr/bin/less)"
+fi
 # A read error is not the end of the file (VIEW-027).
 out=$( (ulimit -v 1000000; "$BIN_DIR/less" "$TEST_TMP") </dev/null 2>&1 >/dev/null; echo "status $?")
 case $out in

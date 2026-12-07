@@ -22,7 +22,7 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `cp --reflink`
 - [x] `mv --exchange`
 - [ ] `sort`: external merge (`-S`, `-T`, `--batch-size`, `--compress-program`), `--parallel`
-- [ ] `less`: regex search, `:n`/`:p`, marks, numeric prefixes, `+CMD`, `LESS`
+- [x] `less`: regex search, `:n`/`:p`, marks, numeric prefixes, `+CMD`, `LESS`
 - [ ] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
 - [ ] `du`: optional dust-style view (SPECS 8.3)
 - [ ] locale and multibyte support (design first)
@@ -65,7 +65,7 @@ version, URL and sha256.
 - [x] `tail --debug`, `--max-unchanged-stats`
 - [x] `wc --debug` (`--total`, `--files0-from` done)
 - [ ] `uname -A`/`--all-labeled` (util-unix)
-- [ ] `less`: many options (-a -A -b -B -D -f -g -G -h -j -J -k -o -O -p -P -r
+- [x] `less`: many options (done except tags -t -T; -D -P --use-color accepted only) (-a -A -b -B -D -f -g -G -h -j -J -k -o -O -p -P -r
       -t -T -u -V -W -x -y -z, --mouse, --use-color, --incsearch,
       --follow-name, --header, --wordwrap and more); "the one people will notice"
 - [x] `--help` text omits accepted options: checksum `-b -t` (b2sum `-l`),

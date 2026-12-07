@@ -1,37 +1,74 @@
-Usage: less [OPTION]... [FILE]...
+Usage: less [OPTION]... [+COMMAND]... [FILE]...
 Page FILE(s), or standard input, on the terminal. The input is shown as it
 arrives, so a pipe can be scrolled while it is still being written. When
 standard output is not a terminal, less copies its input like cat.
 
+  -a, -A, --search-skip-screen  start a forward search after the screen
+  -e, --quit-at-eof           quit the second time the end is reached
+  -E, --QUIT-AT-EOF           quit the first time the end is reached
   -F, --quit-if-one-screen    quit at once if the text fits on one screen
-  -R, --RAW-CONTROL-CHARS     show colour escape sequences as colours (-r: same)
-  -S, --chop-long-lines       cut long lines at the screen edge instead of
-                              wrapping them
-  -N, --LINE-NUMBERS          number the lines
+  -g, --hilite-search         highlight only the line a search stopped at
+  -G, --HILITE-SEARCH         do not highlight matches
   -i, --ignore-case           ignore case in searches unless the pattern has
                               capital letters
   -I, --IGNORE-CASE           ignore case in searches always
-  -X -e -E -q -Q -s -c -d -m -M -w -L -K -n
+  -j, --jump-target=N         screen row for search results and jumps
+                              (negative: from the bottom; .5: half way)
+  -J, --status-column         mark matching and marked lines on the left
+  -m, --long-prompt           show how far through the file
+  -M, --LONG-PROMPT           show the name, lines and percentage
+  -N, --LINE-NUMBERS          number the lines
+  -o, --log-file=FILE         keep a copy of what is read from a pipe
+  -O, --LOG-FILE=FILE         the same, overwriting FILE
+  -p, --pattern=PATTERN       start at the first match
+  -R, --RAW-CONTROL-CHARS     show colour escape sequences as colours (-r: same)
+  -s, --squeeze-blank-lines   show runs of blank lines as one
+  -S, --chop-long-lines       cut long lines at the screen edge instead of
+                              wrapping them
+  -U, --UNDERLINE-SPECIAL     show backspaces as ^H
+  -w, -W, --hilite-unread     highlight the first new line after paging
+  -x, --tabs=N                tab stops every N columns
+  -X, --no-init               stay on the normal screen
+  -z, --window=N              rows moved by a page (negative: all but N)
+  -~, --tilde                 leave rows after the end empty
+  -#, --shift=N               columns moved sideways
+      --follow-name           when following, reopen a replaced file
+      --header=N              keep the first N lines at the top
+      --incsearch             search while the pattern is typed
+      --mouse                 scroll with the mouse wheel
+      --wheel-lines=N         rows for one step of the wheel
+      --wordwrap              wrap at blanks
+  -V, --version               output version information and exit
+  -?, --help                  display this help and exit
+  -b -B -c -C -d -D -f -h -k -K -L -n -P -q -Q -u -y --use-color
                               accepted for compatibility, no effect
-      --help                  display this help and exit
-      --version               output version information and exit
 
-Keys:
-  space, f, ^F, PgDn          forward one screen
-  b, ^B, PgUp                 backward one screen
+The LESS variable holds options and +commands to apply first. A +COMMAND is
+run once the input has been read (+F at once): +G, +F, +/PATTERN, +NUMBER.
+
+Keys (a number typed first gives a count or a line):
+  space, f, ^F, ^V, PgDn      forward a screen (z: and set its size)
+  b, ^B, PgUp                 backward a screen (w: and set its size)
   d, ^D / u, ^U               forward / backward half a screen
-  j, e, ^N, Enter, Down       forward one row
-  k, y, ^P, Up                backward one row
-  g, <, Home                  top
-  G, >, End                   bottom
-  /PATTERN, ?PATTERN          search forward / backward (plain text)
+  j, e, ^E, ^N, Enter, Down   forward a row
+  k, y, ^Y, ^P, Up            backward a row
+  g, <, Home / G, >, End      first / last line, or line N
+  p, %                        N percent of the way through
+  Left, Right, ESC-( ESC-)    sideways (with -S)
+  /PATTERN, ?PATTERN          search forward / backward for an extended
+                              regular expression; at the prompt, ^N or !
+                              finds lines without it and ^R takes it as text
   n, N                        repeat the search in the same / other direction
+  ESC-u                       highlighting off and on
+  mX, 'X, ''                  set a mark, go to it, go back
+  :n, :p, :x, :f              next, previous, first file; position
+  -S, -N, -i, -I              toggle that option
   F                           follow: show new data as it arrives
   ^X, ^C (while following)    stop following
-  =                           show the position
+  =, ^G                       show the position
   r, R, ^L                    redraw
   h                           one-line help
-  q, Q, ^C                    quit
+  q, Q, ZZ, :q, ^C            quit
 
-Not implemented: several files as separate buffers (they are shown one after
-the other), regular-expression search, marks, the LESS variable, editing.
+Not implemented: tags (-t), editing (v), filtering (&), shell commands (!, |),
+lesskey files and input preprocessors (LESSOPEN).
