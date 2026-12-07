@@ -14,6 +14,9 @@ Estimate file space usage.
 
 # OPTIONS
 
+-A
+: Short for `--apparent-size`.
+
 -a, --all
 : Write counts for all files, not just directories.
 

@@ -10,6 +10,7 @@ GNU coreutils 9.7 (`/usr/bin/numfmt --version` on the development machine, insta
 
 ## Supported options
 
+- `--unit-separator=SEP` (9.12): written between number and unit, and accepted there on input. Written from the 9.12 source; no 9.12 binary was run.
 - `--from=UNIT, --to=UNIT`: none, auto, si, iec, iec-i scaling.
 - `--from-unit=N, --to-unit=N`: Unit sizes.
 - `--round=METHOD`: up, down, from-zero, towards-zero, nearest.

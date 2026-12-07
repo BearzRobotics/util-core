@@ -13,6 +13,9 @@ Print the resolved absolute file name.
 
 # OPTIONS
 
+-E, --canonicalize
+: All but the last component must exist, the default.
+
 -e, -m
 : All components must exist / none need to.
 

@@ -57,11 +57,11 @@ version, URL and sha256.
 
 - [x] `cut -F -O -w --whitespace-delimited --no-partial` (`-M` is not in GNU 9.12: tell dkbuild)
 - [ ] `basenc --base58`
-- [ ] `du -A`
-- [ ] `env --env0-from`
-- [ ] `fold -c`/`--characters`
-- [ ] `numfmt --unit-separator`
-- [ ] `realpath -E`
+- [x] `du -A`
+- [x] `env --env0-from`
+- [x] `fold -c`/`--characters`
+- [x] `numfmt --unit-separator`
+- [x] `realpath -E`
 - [x] `tail --debug`, `--max-unchanged-stats`
 - [x] `wc --debug` (`--total`, `--files0-from` done)
 - [ ] `uname -A`/`--all-labeled` (util-unix)

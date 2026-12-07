@@ -12,6 +12,7 @@ Module `util_core.du` (`src/lib/du.zig`); the executable `src/commands/du.zig` i
 
 ## Supported options
 
+- `-A`: short for `--apparent-size` (9.12). Written from the 9.12 source; no 9.12 binary was run.
 - `-a, --all`: Write counts for all files, not just directories.
 - `--apparent-size, -b, --bytes`: Apparent sizes (`st_size` of regular files and symbolic links; 0 otherwise).
 - `-B, --block-size=SIZE, -k, -m, -h, --si`: Size units, including the `human-readable` and `si` specifications; DU_BLOCK_SIZE, BLOCK_SIZE and BLOCKSIZE are honoured.

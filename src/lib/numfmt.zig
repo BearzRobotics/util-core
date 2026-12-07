@@ -42,6 +42,9 @@ pub const Options = struct {
     invalid: Inval = .abort,
     /// Suffix to strip from the input and add to the output (--suffix).
     suffix: ?[]const u8 = null,
+    /// Written between a number and its unit, and accepted there on input
+    /// (--unit-separator, coreutils 9.12).
+    unit_separator: ?[]const u8 = null,
     /// --from-unit and --to-unit multipliers.
     from_unit: u64 = 1,
     to_unit: u64 = 1,
@@ -117,6 +120,7 @@ const State = struct {
     round_style: Round,
     inval: Inval,
     suffix: ?[]const u8,
+    unit_separator: ?[]const u8,
     from_unit: u64,
     to_unit: u64,
     padding_width: i64,
@@ -148,6 +152,7 @@ pub fn run(env: Env, o: Options, input: Input, w: *Io.Writer, observer: Observer
         .round_style = o.round,
         .inval = o.invalid,
         .suffix = o.suffix,
+        .unit_separator = o.unit_separator,
         .from_unit = o.from_unit,
         .to_unit = o.to_unit,
         .padding_width = o.padding_width,
@@ -373,7 +378,7 @@ fn strtodFloat(s: []const u8, value: *f80, precision: *usize) struct { e: Sse, e
     return .{ .e = e, .end = end };
 }
 
-fn strtodHuman(s: []const u8, allowed: Scale) Parsed {
+fn strtodHuman(s: []const u8, allowed: Scale, separator: ?[]const u8) Parsed {
     var power: u32 = 0;
     var scale_base = baseOf(allowed);
     var value: f80 = 0;
@@ -383,7 +388,12 @@ fn strtodHuman(s: []const u8, allowed: Scale) Parsed {
     var end = r.end;
     if (e != .ok and e != .precision_loss) return .{ .e = e, .end = end, .value = value, .precision = precision };
     if (end < s.len) {
-        while (end < s.len and isBlank(s[end])) end += 1;
+        if (separator) |sep| {
+            // The separator, or else one blank; an empty one allows neither.
+            if (std.mem.startsWith(u8, s[end..], sep)) {
+                end += sep.len;
+            } else if (isBlank(s[end])) end += 1;
+        } else while (end < s.len and isBlank(s[end])) end += 1;
         // GNU's strchr also "finds" the terminating NUL, so trailing blanks
         // count as an (empty) valid suffix.
         const at_end = end >= s.len;
@@ -441,7 +451,8 @@ fn doubleToHuman(st: *State, val0: f80, precision: usize) ![]u8 {
     defer st.gpa.free(num);
     const sc: []const u8 = if (power == 1 and st.scale_to == .si) "k" else suffixChar(power);
     const i_suffix: []const u8 = if (st.scale_to == .iec_i and power > 0) "i" else "";
-    return std.fmt.allocPrint(st.gpa, "{s}{s}{s}{s}", .{ num, sc, i_suffix, st.suffix orelse "" });
+    const sep: []const u8 = if (power > 0) st.unit_separator orelse "" else "";
+    return std.fmt.allocPrint(st.gpa, "{s}{s}{s}{s}{s}", .{ num, sep, sc, i_suffix, st.suffix orelse "" });
 }
 
 /// Report a failure and decide whether the run stops (abort mode).
@@ -467,7 +478,7 @@ fn processField(st: *State, text: []const u8, field: u64) bool {
     if (st.auto_padding) st.padding_width = if (p > 0 or field > 1) @intCast(t.len) else 0;
 
     const body = t[p..];
-    const parsed = strtodHuman(body, st.scale_from);
+    const parsed = strtodHuman(body, st.scale_from, st.unit_separator);
     var valid = true;
     var val: f80 = parsed.value;
     var precision: usize = parsed.precision;

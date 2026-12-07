@@ -182,9 +182,9 @@ fn realMain(s: *S) u8 {
         s.block_size = bs.size;
     }
 
-    var p = getopt.Parser.init(ctx, "0abd:chHklmst:xB:DLPSX:", &.{
+    var p = getopt.Parser.init(ctx, "0aAbd:chHklmst:xB:DLPSX:", &.{
         .{ .name = "all", .id = 'a' },
-        .{ .name = "apparent-size", .id = 1100 },
+        .{ .name = "apparent-size", .id = 'A' },
         .{ .name = "block-size", .arg = .required, .id = 'B' },
         .{ .name = "bytes", .id = 'b' },
         .{ .name = "count-links", .id = 'l' },
@@ -219,7 +219,7 @@ fn realMain(s: *S) u8 {
                 unit_opt = true;
             },
             'a' => s.opt_all = true,
-            1100 => s.apparent_size = true,
+            'A' => s.apparent_size = true,
             'b' => {
                 s.apparent_size = true;
                 s.human_opts = 0;

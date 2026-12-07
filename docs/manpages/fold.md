@@ -9,6 +9,9 @@ fold - wrap each input line to fit in specified width
 
 # OPTIONS
 
+-c, --characters
+: Count characters; they are bytes here, so this is the same as columns.
+
 -b, --bytes
 : Count bytes instead of columns.
 

@@ -3,7 +3,7 @@
 # manual "du invocation", POSIX du. Both programs measure the same fixture.
 UTIL="du"
 . "$(dirname "$0")/testlib.sh"
-help_cmp
+HELP_SED='s/^  -A, --apparent-size /      --apparent-size /' help_cmp
 W="$(mktemp -d)"; cd "$W"
 export TZ=America/New_York
 mkdir -p t/a/b/c t/d t/empty "t/with space" t/.hid
@@ -282,4 +282,8 @@ for pat in 'a*' '*a' 'd*f1' 'a*/*' 'a/*' '*/f?' '?*1' '[ab]*' 'a?*b'; do
     run_cmp "exclude wildcard $pat" -a --exclude="$pat" $N
 done
 
-cd /; print_summary
+cd /; d=$(mktemp -d); printf 12345 > "$d/f"
+run_expect "-A is --apparent-size" '' "5\t$d/f\n" 0 -A -B1 "$d/f"
+rm -rf "$d"
+
+print_summary

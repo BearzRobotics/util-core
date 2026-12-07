@@ -87,6 +87,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "padding", .arg = .required, .id = 1105 },
         .{ .name = "suffix", .arg = .required, .id = 1106 },
         .{ .name = "grouping", .id = 1107 },
+        .{ .name = "unit-separator", .arg = .required, .id = 1130 },
         .{ .name = "delimiter", .arg = .required, .id = 'd' },
         .{ .name = "field", .arg = .required, .id = 1108 },
         .{ .name = "debug", .id = 1109 },
@@ -135,6 +136,7 @@ pub fn main(ctx: cli.Context) u8 {
                 o.padding_width = v;
             },
             1106 => o.suffix = opt.arg,
+            1130 => o.unit_separator = opt.arg,
             1107 => o.grouping = true,
             'd' => {
                 const a = opt.arg.?;

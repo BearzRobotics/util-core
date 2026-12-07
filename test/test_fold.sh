@@ -77,4 +77,7 @@ run_cmp "-w missing arg"   -w
 run_cmp "missing file"     nope
 
 cd /; rm -rf "$W"
+run_expect "-c counts characters"  'abcdef\n' 'abc\ndef\n' 0 -c -w3
+run_expect "-b then --characters"  'a\tbc\n'  'a\t\nbc\n' 0 -b --characters -w8
+
 print_summary

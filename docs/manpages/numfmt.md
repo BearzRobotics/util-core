@@ -13,6 +13,9 @@ Convert numbers from/to human-readable strings.
 
 # OPTIONS
 
+--unit-separator=SEP
+: Written between number and unit, and accepted there on input.
+
 --from=UNIT, --to=UNIT
 : none, auto, si, iec, iec-i scaling.
 
