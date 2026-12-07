@@ -3,8 +3,8 @@
 //!
 //! References, consulted 2026-11-07: GNU coreutils manual "mv invocation"
 //! (9.7), POSIX.1-2024 mv, and GNU coreutils 9.6 src/mv.c; the rename and
-//! cross-device copy logic is in src/copy.zig. `--exchange` is not
-//! implemented.
+//! cross-device copy logic is in src/copy.zig. `Options.exchange` swaps the
+//! two names (mv --exchange).
 //!
 //! The caller parses the command line and resolves the destination; this
 //! module moves each source (rename, or copy and remove across devices).

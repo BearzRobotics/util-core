@@ -1477,6 +1477,25 @@ pub noinline fn unlinkAt(dir: Handle, path: []const u8, removedir: bool) ?LX.E {
     return errOf(LX.unlinkat(dir, p, if (removedir) LX.AT.REMOVEDIR else 0));
 }
 
+/// Make `dst` share the data of `src` (ioctl FICLONE, as cp --reflink does).
+/// Anything already in `dst` past the length of `src` stays.
+pub fn cloneFile(dst: Handle, src: Handle) ?LX.E {
+    if (comptime !is_linux) return .OPNOTSUPP;
+    const ficlone = LX.IOCTL.IOW(0x94, 9, c_int);
+    return errOf(LX.ioctl(dst, ficlone, @as(usize, @intCast(src))));
+}
+
+/// Whether `src` could be cloned into the directory `path` of `dir`, tried on
+/// a file with no name there; null when it could, or when that cannot be told.
+pub fn cloneProbe(dir: Handle, path: []const u8, src: Handle) ?LX.E {
+    if (comptime !is_linux) return .OPNOTSUPP;
+    var e: LX.E = .SUCCESS;
+    const unnamed = openBits(.{ .TMPFILE = true, .DIRECTORY = true });
+    const fd = openFdAt(dir, path, O.WRONLY | unnamed, 0o600, &e) orelse return null;
+    defer _ = closeFd(fd);
+    return cloneFile(fd, src);
+}
+
 pub const RENAME_NOREPLACE: u32 = 1;
 pub const RENAME_EXCHANGE: u32 = 2;
 

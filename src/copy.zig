@@ -3,7 +3,7 @@
 //! GNU coreutils 9.6 src/copy.c (copy_internal, copy_reg, copy_dir,
 //! same_file_ok, overwrite_ok and friends), consulted 2026-11-07, checked
 //! against the 9.7 binary. SELinux contexts, ACLs, extended attributes,
-//! reflink and the exchange mode of mv are not implemented.
+//! --reflink clones through ioctl FICLONE; mv --exchange uses renameat2.
 //!
 //! Library code (decision 0004): it prints nothing and never reads the
 //! process umask or standard input. Diagnostics, verbose output and the
@@ -83,6 +83,8 @@ pub const Opts = struct {
     sparse: Sparse = .auto,
     reflink: Reflink = .auto,
     move_mode: bool = false,
+    /// With `move_mode`: swap the source and the destination (mv --exchange).
+    exchange: bool = false,
     install_mode: bool = false,
     no_copy: bool = false,
     recursive: bool = false,
@@ -550,7 +552,8 @@ pub const Copier = struct {
         const dst: Entry = if (dst_in.name.len > 0) dst_in else .{ .dir = dst_in.dir, .name = "." };
 
         if (x.move_mode) {
-            if (rename_errno < 0) {
+            // An exchange needs both names: nothing is tried beforehand.
+            if (rename_errno < 0 and !x.exchange) {
                 rename_errno = if (sys.renameAt(src.fd(), src.name, dst.fd(), dst.name, sys.RENAME_NOREPLACE)) |re| @intFromEnum(re) else 0;
             }
             nonexistent_dst = @intFromBool(rename_errno == 0);
@@ -660,7 +663,7 @@ pub const Copier = struct {
                     }
                     if (return_now) return return_val;
 
-                    if (src_sb.isDir() != dst_sb.isDir() and x.backup_type == .none) {
+                    if (src_sb.isDir() != dst_sb.isDir() and x.backup_type == .none and !x.exchange) {
                         if (src_sb.isDir()) {
                             c.errPrint("cannot overwrite non-directory {f} with directory {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) });
                         } else c.errPrint("cannot overwrite directory {f} with non-directory {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) });
@@ -668,14 +671,6 @@ pub const Copier = struct {
                     }
                     if (!dst_sb.isDir() and command_line_arg and x.backup_type != .numbered and c.seenFile(&c.dest_info, dst_name, dst_sb)) {
                         c.errPrint("will not overwrite just-created {f} with {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) });
-                        return false;
-                    }
-                    // Cloning is not implemented, so --reflink=always cannot
-                    // copy file data. Say so while the destination is whole:
-                    // before it is backed up, removed or truncated.
-                    const copies_data = src_sb.isReg() or (x.copy_as_regular and !src_sb.isLink() and !src_sb.isDir());
-                    if (x.reflink == .always and x.data_copy_required and copies_data and !x.move_mode and !x.hard_link and !x.symbolic_link) {
-                        c.errno("failed to clone {f} from {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) }, .OPNOTSUPP);
                         return false;
                     }
                     const srcbase = lastComponent(src_name);
@@ -701,6 +696,14 @@ pub const Copier = struct {
                     } else if (!dst_sb.isDir() and !x.move_mode and (x.unlink_dest_before_opening or
                         (x.data_copy_required and ((x.preserve_links and dst_sb.nlink > 1) or (x.dereference == .never and !src_sb.isReg())))))
                     {
+                        // With --reflink=always, find out that cloning fails
+                        // while the destination still exists.
+                        if (x.reflink == .always and x.data_copy_required and src_sb.isReg()) {
+                            if (c.cloneRefusal(src, dst)) |ce| {
+                                c.errno("failed to clone {f} from {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) }, ce);
+                                return false;
+                            }
+                        }
                         if (sys.unlinkAt(dst.fd(), dst.name, false)) |ue| {
                             if (ue != .NOENT) {
                                 c.errno("cannot remove {f}", .{quote.quoteA(dst_name)}, ue);
@@ -728,6 +731,22 @@ pub const Copier = struct {
 
         if (x.verbose and !x.move_mode and (src_mode & 0o170000) != 0o040000) {
             c.emitVerbose("{f} -> {f}", src_name, dst_name, if (dst_backup) |b| b.path else null);
+        }
+
+        if (x.move_mode and x.exchange) {
+            const failed: ?E = if (rename_errno == eexist) sys.renameAt(src.fd(), src.name, dst.fd(), dst.name, sys.RENAME_EXCHANGE) else .NOENT;
+            if (failed) |re| {
+                if (re == .INVAL and (isBelow(src_name, dst_name) or isBelow(dst_name, src_name))) {
+                    c.errPrint("cannot exchange {f} and {f}: one is inside the other", .{ quote.quoteA(src_name), quote.quoteA(dst_name) });
+                } else {
+                    // Otherwise the file system does not do exchanges.
+                    c.errno("cannot exchange {f} and {f}", .{ quote.quoteA(src_name), quote.quoteA(dst_name) }, if (re == .INVAL) .OPNOTSUPP else re);
+                }
+                return false;
+            }
+            if (x.verbose) c.say("exchanged {f} <-> {f}\n", .{ quote.quoteA(src_name), quote.quoteA(dst_name) });
+            rename_succeeded.* = true;
+            return true;
         }
 
         // Hard link preservation.
@@ -1178,6 +1197,25 @@ pub const Copier = struct {
 
     // ------------------------------------------------------------- regular files
 
+    fn parentOf(name: []const u8) []const u8 {
+        return if (winpath.lastSep(name)) |i| name[0 .. i + 1] else ".";
+    }
+
+    /// Whether the path `inner` is written as something under `outer`.
+    fn isBelow(inner: []const u8, outer: []const u8) bool {
+        return inner.len > outer.len and std.mem.startsWith(u8, inner, outer) and
+            (inner[outer.len] == '/' or std.mem.endsWith(u8, outer, "/"));
+    }
+
+    /// Why `src` cannot be cloned beside `dst`, if that can be told now.
+    fn cloneRefusal(c: *Copier, src: Entry, dst: Entry) ?E {
+        _ = c;
+        var e: E = .SUCCESS;
+        const fd = sys.openFdAt(src.fd(), src.name, sys.O.RDONLY | sys.O.NONBLOCK, 0, &e) orelse return null;
+        defer _ = sys.closeFd(fd);
+        return sys.cloneProbe(dst.fd(), parentOf(dst.name), fd);
+    }
+
     fn copyReg(c: *Copier, src: Entry, src_name: []const u8, dst: Entry, dst_name: []const u8, dst_is_link: bool, dst_mode: u32, omitted_in: u32, new_dst: *bool, src_sb: *sys.FileStat) bool {
         const x = &c.x;
         var omitted = omitted_in;
@@ -1267,14 +1305,6 @@ pub const Copier = struct {
             }
         }
 
-        if (x.reflink == .always) {
-            if (data_copy_required) {
-                c.errno("failed to clone {f} from {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) }, .OPNOTSUPP);
-                if (new_dst.*) _ = sys.unlinkAt(dst.fd(), dst.name, false);
-                return false;
-            }
-        }
-
         var sb: sys.FileStat = undefined;
         if (!(data_copy_required or x.preserve_ownership or extra != 0)) {
             sb = std.mem.zeroes(sys.FileStat);
@@ -1287,8 +1317,36 @@ pub const Copier = struct {
         const temporary_mode = sb.mode | extra;
         if (temporary_mode != sb.mode and sys.fchmodFd(dest_fd, temporary_mode) != null) extra = 0;
 
+        // Clone when asked or allowed to: no data is copied then.
+        var cloned = false;
+        if (data_copy_required and x.reflink != .never and (x.reflink == .always or (open_sb.isReg() and sb.isReg()))) {
+            var failed = sys.cloneFile(dest_fd, src_fd);
+            // A file longer than the source may have to be emptied first (it
+            // was not truncated on opening). Do that only once a clone beside
+            // it is known to work.
+            if (failed != null and failed.? == .INVAL and !new_dst.* and x.reflink == .always and
+                sys.cloneProbe(dst.fd(), parentOf(dst.name), src_fd) == null)
+            {
+                failed = sys.ftruncateFd(dest_fd, 0) orelse sys.cloneFile(dest_fd, src_fd);
+            }
+            if (failed) |ce| {
+                if (x.reflink == .always) {
+                    c.errno("failed to clone {f} from {f}", .{ quote.quoteA(dst_name), quote.quoteA(src_name) }, ce);
+                    if (new_dst.*) _ = sys.unlinkAt(dst.fd(), dst.name, false);
+                    return false;
+                }
+            } else {
+                cloned = true;
+                // Cut off what is left of a longer file that was cloned over.
+                if (!new_dst.* and x.reflink == .always) if (sys.ftruncateFd(dest_fd, open_sb.size)) |te| {
+                    c.errno("failed to extend {f}", .{quote.quoteA(dst_name)}, te);
+                    return false;
+                };
+            }
+        }
+
         var used_holes: []const u8 = "no";
-        if (data_copy_required) {
+        if (data_copy_required and !cloned) {
             const make_holes_cfg = sb.isReg() and (x.sparse == .always or x.sparse == .auto);
             const src_looks_sparse = open_sb.isReg() and open_sb.blocks * 512 < open_sb.size;
             used_holes = if (x.sparse == .always) "zeros" else if (src_looks_sparse and x.sparse == .auto) "SEEK_HOLE" else "no";
@@ -1296,7 +1354,9 @@ pub const Copier = struct {
                 return false;
             }
         }
-        if (x.debug) {
+        if (x.debug and cloned) {
+            c.debugLine("unknown", "yes", "unknown");
+        } else if (x.debug) {
             c.debugLine(if (x.sparse == .always or x.reflink == .never) "avoided" else "yes", if (x.reflink == .never) "no" else "unsupported", used_holes);
         }
         data_copy_required = false;

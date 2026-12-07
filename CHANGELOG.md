@@ -9,6 +9,8 @@ Added:
 - `nl`: the `pBRE` numbering style.
 - `find -files0-from`.
 - `chroot --userspec` and `--groups`.
+- `cp --reflink` (and cloning by default where the file system can, as GNU
+  does), and `mv --exchange`.
 - `tail --max-unchanged-stats` and `--debug`, `wc --debug`; `tail --help` lists
   `-F` and `--retry`.
 - regex-zig 0.6.0.

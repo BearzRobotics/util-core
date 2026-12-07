@@ -2,7 +2,7 @@
 //! mv: thin wrapper over `util_core.mv` (decision 0004). Parses arguments the
 //! way GNU mv does, decides what the destination is and words the usage
 //! diagnostics; moving is done by src/lib/mv.zig over the shared engine in
-//! src/copy.zig. `--exchange` is not implemented.
+//! src/copy.zig. `--exchange` swaps two names (renameat2, Linux only).
 
 const std = @import("std");
 const cli = @import("../cli.zig");
@@ -120,10 +120,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             else => unreachable,
         },
     };
-    if (exchange) {
-        cli.warn(ctx, "--exchange is not supported", .{});
-        return 1;
-    }
+    x.exchange = exchange;
     var operands = p.operands.items;
     var n_files = operands.len;
     if (n_files <= @intFromBool(target_directory == null)) {
@@ -150,7 +147,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
         }
     } else {
         const last = operands[n_files - 1];
-        if (n_files == 2) {
+        if (n_files == 2 and !exchange) {
             x.rename_errno = mv.probeRename(operands[0], last);
         }
         if (x.rename_errno != 0) {
@@ -172,7 +169,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
         // Applied to a copy of the operand list below.
     }
     if (x.interactive == .always_skip) x.update = .none;
-    if (make_backups and (x.update == .none or x.update == .none_fail)) {
+    if (make_backups and (exchange or x.update == .none or x.update == .none_fail)) {
         cli.warn(ctx, "cannot combine --backup with --exchange, -n, or --update=none-fail", .{});
         return usageFail(ctx);
     }

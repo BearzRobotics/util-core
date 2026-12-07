@@ -19,8 +19,8 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `find -files0-from`
 - [ ] `seq -f %a`
 - [x] `chroot --userspec`, `--groups`
-- [ ] `cp --reflink`
-- [ ] `mv --exchange`
+- [x] `cp --reflink`
+- [x] `mv --exchange`
 - [ ] `sort`: external merge (`-S`, `-T`, `--batch-size`, `--compress-program`), `--parallel`
 - [ ] `less`: regex search, `:n`/`:p`, marks, numeric prefixes, `+CMD`, `LESS`
 - [ ] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
