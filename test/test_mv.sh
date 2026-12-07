@@ -299,4 +299,18 @@ else
     skip_test "mv across file systems (needs /dev/shm on another file system than \$TMPDIR)"
 fi
 [ -z "$other" ] || rm -rf "$other"
-cd /; print_summary
+cd /; printf "\n[ --exchange ]\n"
+# Deliberate difference: GNU 9.7 says "Unknown error -1" when a name to be
+# exchanged does not exist; ours gives the reason.
+gnu() { /usr/bin/mv "$@" 2> "$TEST_TMP/gnu.err"; rc=$?; sed 's/Unknown error -1$/No such file or directory/; s/\(.d. and .d\/sub.\): Operation not supported$/\1: one is inside the other/' "$TEST_TMP/gnu.err" >&2; return $rc; }
+for args in "a b" "a empty" "d e" "a d" "d a" "a l" "l dang" "a a" "a hard" "nosuch a" "a nosuch" "a b e" "d d/sub" "ff a"; do
+    for o in "" -v -f -n "--update=older" -T; do
+        run_tree "mv --exchange $o $args" "$SETUP" --exchange $o $args
+    done
+done
+run_tree "mv --exchange into a directory"  "$SETUP; echo 1 > e/a; echo 2 > e/b" --exchange -v a b e
+run_tree "mv --exchange -t"                "$SETUP; echo 1 > e/a" --exchange -v -t e a
+run_tree "mv --exchange with --backup"     "$SETUP" --exchange -b a b
+run_tree "mv --exchange one operand"       "$SETUP" --exchange a
+
+print_summary

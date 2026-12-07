@@ -15,6 +15,8 @@ const sys = @import("../sys.zig");
 const human = @import("../human.zig");
 const argmatch = @import("../argmatch.zig");
 const du = @import("../lib/du.zig");
+const du_chart = @import("../lib/du_chart.zig");
+const fu = @import("../lib/fu_common.zig");
 const Io = std.Io;
 
 const help_text = @embedFile("../help/du.txt");
@@ -153,6 +155,24 @@ pub fn main(ctx: cli.Context) u8 {
     return realMain(&s);
 }
 
+const default_chart_rows = 24;
+
+const Units = struct { options: u32, block: u64 };
+
+fn formatSize(context: ?*anyopaque, size: u64, buf: *[32]u8) []const u8 {
+    const u: *const Units = @ptrCast(@alignCast(context.?));
+    var hb: [human.longest]u8 = undefined;
+    const text = human.readable(size, &hb, u.options, 1, u.block);
+    const n = @min(text.len, buf.len);
+    @memcpy(buf[0..n], text[0..n]);
+    return buf[0..n];
+}
+
+fn chartEntry(context: ?*anyopaque, e: du.Measured) void {
+    const chart: *du_chart.Chart = @ptrCast(@alignCast(context.?));
+    chart.add(e);
+}
+
 fn usageFail(ctx: cli.Context) u8 {
     cli.writeStderr(ctx, "Try '{s} --help' for more information.", .{ctx.name});
     return 1;
@@ -164,6 +184,8 @@ fn realMain(s: *S) u8 {
     var max_depth_specified = false;
     var unit_opt = false;
     var as_json = false;
+    var bytes_asked = false;
+    var chart_rows: ?usize = null;
     var depth_negative = false;
     var depth_text: u64 = 0;
     var summarize_only = false;
@@ -182,9 +204,9 @@ fn realMain(s: *S) u8 {
         s.block_size = bs.size;
     }
 
-    var p = getopt.Parser.init(ctx, "0abd:chHklmst:xB:DLPSX:", &.{
+    var p = getopt.Parser.init(ctx, "0aAbd:chHklmst:xB:DLPSX:", &.{
         .{ .name = "all", .id = 'a' },
-        .{ .name = "apparent-size", .id = 1100 },
+        .{ .name = "apparent-size", .id = 'A' },
         .{ .name = "block-size", .arg = .required, .id = 'B' },
         .{ .name = "bytes", .id = 'b' },
         .{ .name = "count-links", .id = 'l' },
@@ -207,6 +229,7 @@ fn realMain(s: *S) u8 {
         .{ .name = "time", .arg = .optional, .id = 1104 },
         .{ .name = "time-style", .arg = .required, .id = 1106 },
         .{ .name = "json", .id = 1107 },
+        .{ .name = "chart", .arg = .optional, .id = 1108 },
     });
     defer p.deinit();
 
@@ -219,8 +242,9 @@ fn realMain(s: *S) u8 {
                 unit_opt = true;
             },
             'a' => s.opt_all = true,
-            1100 => s.apparent_size = true,
+            'A' => s.apparent_size = true,
             'b' => {
+                bytes_asked = true;
                 s.apparent_size = true;
                 s.human_opts = 0;
                 s.block_size = 1;
@@ -354,6 +378,16 @@ fn realMain(s: *S) u8 {
                 unit_opt = true;
             },
             1107 => as_json = true,
+            1108 => {
+                chart_rows = default_chart_rows;
+                if (o.arg) |a| {
+                    chart_rows = std.fmt.parseInt(usize, a, 10) catch 0;
+                    if (chart_rows.? == 0) {
+                        cli.warn(ctx, "invalid number of chart rows {f}", .{cli.quoteA(a)});
+                        return usageFail(ctx);
+                    }
+                }
+            },
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
@@ -365,6 +399,18 @@ fn realMain(s: *S) u8 {
         return usageFail(ctx);
     }
     s.json = as_json;
+    if (chart_rows != null) {
+        if (as_json or s.nul_terminate or s.print_grand_total or s.show_time) {
+            cli.warn(ctx, "--chart cannot be combined with --json, -0, -c or --time", .{});
+            return usageFail(ctx);
+        }
+        if (!unit_opt and !bytes_asked) {
+            s.human_opts = human.autoscale | human.si | human.base_1024;
+            s.block_size = 1;
+        }
+        // Files are drawn as well as directories; -s and -d still limit depth.
+        if (!summarize_only) s.opt_all = true;
+    }
 
     if (s.opt_all and summarize_only) {
         cli.warn(ctx, "cannot both summarize and show all entries", .{});
@@ -475,8 +521,13 @@ fn realMain(s: *S) u8 {
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     var rep: Report = .{ .ctx = ctx };
     const env: du.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    var d = du.Du.init(env, s.options(), &stdout.interface, .{ .context = &rep, .func = Report.report });
+    var chart = du_chart.Chart.init(ctx.gpa, chart_rows orelse 1);
+    defer chart.deinit();
+    var options = s.options();
+    if (chart_rows != null) options.entries = .{ .context = &chart, .func = chartEntry };
+    var d = du.Du.init(env, options, &stdout.interface, .{ .context = &rep, .func = Report.report });
     defer d.deinit();
+    var charts: usize = 0;
 
     for (queue.items) |name| {
         n_args += 1;
@@ -496,6 +547,24 @@ fn realMain(s: *S) u8 {
             continue;
         }
         if (!d.walk(name)) ok = false;
+        if (chart_rows != null) {
+            if (charts > 0 and chart.pending.items.len > 0) stdout.interface.writeByte('\n') catch {};
+            charts += 1;
+            const units: Units = .{ .options = s.human_opts, .block = s.block_size };
+            const columns = if (cli.getenv(ctx, "COLUMNS")) |c| std.fmt.parseInt(usize, c, 10) catch null else null;
+            chart.render(&stdout.interface, .{
+                .width = std.math.clamp(columns orelse sys.terminalColumns() orelse 80, 20, 1000),
+                .unicode = fu.localeIsUtf8(env),
+            }, formatSize, @constCast(&units)) catch {
+                cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
+                return 1;
+            };
+            if (chart.failed) {
+                cli.warn(ctx, "memory exhausted", .{});
+                return 1;
+            }
+            chart.reset();
+        }
     }
 
     d.finish() catch {

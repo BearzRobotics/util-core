@@ -47,3 +47,7 @@ Per decision 0005 every departure from GNU is listed here.
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- `%N` keeps the printable characters of a name in a UTF-8 locale; `locale` quoting keeps ASCII quotes.

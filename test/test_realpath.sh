@@ -61,4 +61,8 @@ for o in -L -s -P "-s -L" "-L -s" "-s -P" "-s -e" "-L -e" "-L -m" "--relative-to
 done
 cd ..
 chmod 755 locked noexec; cd /
+run_expect "-E overrides -e"   '' '/nosuch-realpath\n' 0 -e -E /nosuch-realpath
+run_expect "--canonicalize"    '' '/nosuch-realpath\n' 0 --canonicalize /nosuch-realpath
+run_expect "-E needs parents"  '' ''                   1 -E /nosuch-realpath/x
+
 print_summary

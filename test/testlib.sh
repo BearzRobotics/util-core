@@ -119,6 +119,24 @@ run_test_file() {
 # For the plain trees of run-suites-wine.sh: remove what Windows cannot have
 # under its name. Wine lists such a file but cannot open it, which fails every
 # check that walks the tree.
+# run_expect DESC INPUT OUTPUT STATUS ARGS...
+# For behaviour newer than the system's GNU tools, so that there is nothing to
+# compare with: ours alone, against what the newer source and its tests say.
+# INPUT and OUTPUT are printf %b strings; diagnostics are not compared.
+run_expect() {
+    description="$1"; input="$2"; want="$3"; status="$4"; shift 4
+    mkdir -p "$TMPDIR_CMP"
+    printf '%b' "$input" > "$TMPDIR_CMP/expect.in"
+    printf '%b' "$want" > "$TMPDIR_CMP/expect.want"
+    ours "$@" < "$TMPDIR_CMP/expect.in" > "$TMPDIR_CMP/expect.out" 2> "$TMPDIR_CMP/expect.err"
+    got=$?
+    if [ "$got" -eq "$status" ] && cmp -s "$TMPDIR_CMP/expect.want" "$TMPDIR_CMP/expect.out"; then
+        PASS=$((PASS + 1)); printf "PASS %s\n" "$description"
+    else
+        FAIL=$((FAIL + 1)); printf "FAIL %s\n     want rc=%s out=%s\n     got  rc=%s out=%s err=%s\n" "$description" "$status" "$(cat -A "$TMPDIR_CMP/expect.want")" "$got" "$(cat -A "$TMPDIR_CMP/expect.out")" "$(cat "$TMPDIR_CMP/expect.err")"
+    fi
+}
+
 windows_names_only() {
     [ "${PLAIN:-0}" = 1 ] || return 0
     find "$1" -depth \( -name '*[<>:"|?*\\]*' -o -name '*[[:cntrl:]]*' -o -name '*.' -o -name '* ' \) \
@@ -278,7 +296,29 @@ can_inject() {
 help_cmp() {
     exp=$(PATH="${GNU_BIN:-/usr/bin}:/usr/bin" LC_ALL=C "$UTIL" --help | awk '/^GNU coreutils online help/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }')
     # The --json lines are our documented extension (decision 0003, 0005); GNU has none.
-    act=$(ours --help | grep -v -e '^ *--json ' -e '^Actions (not in GNU):' -e '(not in GNU)$')
+    # HELP_SED undoes, for this comparison, the lines for options newer than the
+    # system's GNU tools.
+    act=$(ours --help | sed -e "${HELP_SED:-}" | grep -v -e '^ *--json ' -e '^Actions (not in GNU):' -e '(not in GNU)$')
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi
 }
+
+# Build the locales named (as in /usr/share/i18n/locales) and point LOCPATH at
+# them; false where that cannot be done. `drop_locales` undoes it.
+make_locales() {
+    command -v localedef > /dev/null || return 1
+    LOCALES_DIR=$(mktemp -d) || return 1
+    for _l in "$@"; do
+        [ -e "/usr/share/i18n/locales/$_l" ] || { rm -rf "$LOCALES_DIR"; return 1; }
+        localedef -i "$_l" -f UTF-8 --no-archive "$LOCALES_DIR/$_l.utf8" > /dev/null 2>&1
+        [ -f "$LOCALES_DIR/$_l.utf8/LC_TIME" ] || { rm -rf "$LOCALES_DIR"; return 1; }
+    done
+    LOCPATH=$LOCALES_DIR
+    export LOCPATH
+}
+
+drop_locales() {
+    unset LOCPATH
+    rm -rf "$LOCALES_DIR"
+}
+

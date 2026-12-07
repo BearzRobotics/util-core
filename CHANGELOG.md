@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.4.0
+
+Missing features filled in, and locale support. For users of the library:
+`sort.Event` has new variants (`temporary_failed`, `temporary_write_failed`,
+`compress_failed`), so an exhaustive `switch` over it needs them; other
+changes only add.
+
+Locales:
+
+- UTF-8 locales: `ls` and `stat` show non-ASCII names instead of `??` or octal
+  escapes, `wc` counts words, characters and widths as GNU does (and `-m`
+  counts bytes in the C locale), `expr` counts characters, and
+  `printf "'é"` gives the character's code.
+- Locales (Linux, read from the system's locale data): day and month names and
+  date formats in `date`, `ls -l`, `find` and `sort -M`; digit grouping for
+  the `'` flag in `printf`, `seq`, `numfmt` and block sizes; `sort -n`, `-h`
+  and `-g` follow the locale's number separators. Sorting text stays byte
+  order.
+
+Added:
+
+- `wc --files0-from` and `--total`.
+- `tac -r` (regular-expression separator).
+- `nl`: the `pBRE` numbering style.
+- `find -files0-from`.
+- `chroot --userspec` and `--groups`.
+- `cut -w`/`--whitespace-delimited[=trimmed]`, `-F`, `-O` and
+  `--no-partial` (coreutils 9.12). A second list (`-f1 -f2`) is now refused,
+  as in GNU.
+- From coreutils 9.12: `realpath -E`, `du -A`, `fold -c`,
+  `numfmt --unit-separator`, `env --env0-from`, `basenc --base58`.
+- `--help` of the checksum commands, `cksum` and `realpath` lists the options
+  they accept.
+- `sort` handles input larger than memory through temporary files (`-S`,
+  `-T`, `--batch-size`, `--compress-program` now do something) and sorts on
+  several threads (`--parallel`).
+- `du --chart` draws the biggest files and directories, as dust does (not in
+  GNU).
+- `tree` writes HTML (`-H`, `-T`, `--nolinks`, `--hintro`, `--houtro`),
+  draws listings (`--fromfile`, `--fromtabfile`, `--fflinks`), and honours
+  `--gitignore`/`--gitfile` and `--info`/`--infofile`. These options were
+  accepted and ignored.
+- `less` does far more of what less does: regular-expression search with
+  highlighting, counts, marks, separate files (`:n`, `:p`), `+commands`, the
+  `LESS` variable, overstruck manual pages, sideways scrolling, and most
+  options (`-e -j -J -m -M -o -p -s -x -X -z -~`, `--header`, `--incsearch`,
+  `--mouse`, `--follow-name`, `--wordwrap` and more). Chopped lines end in
+  `>`.
+- `seq -f %a`. `seq` now works in long double throughout, as GNU does, and
+  `-w` pads as GNU does: leading zeros of an operand count (`seq -w 08 11`),
+  hexadecimal operands do not.
+- `printf %a` of the smallest (subnormal) numbers matches GNU.
+- `cp --reflink` (and cloning by default where the file system can, as GNU
+  does), and `mv --exchange`.
+- `tail --max-unchanged-stats` and `--debug`, `wc --debug`; `tail --help` lists
+  `-F` and `--retry`.
+- regex-zig 0.6.0.
+
+Fixed:
+
+- `wc` reports a file's error where it happens instead of before all the
+  counts, and quotes a name with a newline as GNU does.
+
 ## 0.3.1
 
 Windows fixes, and Windows downloads again: portable zips for x86_64 and ARM64

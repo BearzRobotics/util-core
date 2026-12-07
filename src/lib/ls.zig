@@ -35,9 +35,11 @@ const Sink = @import("sink.zig").Sink;
 const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
+const localedata = @import("../localedata.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
 const quotearg = @import("../quotearg.zig");
+const unicode = @import("../unicode.zig");
 const human = @import("../human.zig");
 const filevercmp = @import("../filevercmp.zig");
 const fnmatch = @import("../fnmatch.zig");
@@ -204,6 +206,7 @@ const Ls = struct {
     ignore_patterns: std.ArrayList([]const u8) = .empty,
     hide_patterns: std.ArrayList([]const u8) = .empty,
     qmark_funny_chars: bool = false,
+    utf8: bool = false,
     filename_style: quotearg.Style = .literal,
     filename_extra: quotearg.ExtraSet = .{},
     dirname_extra: quotearg.ExtraSet = .{},
@@ -214,6 +217,11 @@ const Ls = struct {
     print_scontext: bool = false,
     eolbyte: u8 = '\n',
     long_time_format: [2][]const u8 = .{ "%b %e  %Y", "%b %e %H:%M" },
+    time_locale: ?*const localedata.Time = null,
+    /// For sizes written with the ' flag.
+    numeric_locale: ?localedata.Numeric = null,
+    /// What %b writes in a long listing: the locale's months at one width.
+    padded_months: ?[12][]const u8 = null,
     align_variable_outer_quotes: bool = false,
     format_needs_stat: bool = false,
     format_needs_type: bool = false,
@@ -645,7 +653,7 @@ const Ls = struct {
     fn needsQuoting(s: *Ls, name: []const u8) bool {
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(s.gpa);
-        quotearg.quote(&buf, s.gpa, name, s.filename_style, &s.filename_extra) catch return false;
+        quotearg.quoteIn(&buf, s.gpa, name, s.filename_style, &s.filename_extra, s.utf8) catch return false;
         return !std.mem.eql(u8, buf.items, name);
     }
 
@@ -656,23 +664,45 @@ const Ls = struct {
         const needs_further = s.qmark_funny_chars and (style == .shell or style == .shell_always or style == .literal);
         var quoted = false;
         if (needs_general != 0) {
-            quotearg.quote(&q.text, s.gpa, name, style, extra) catch {};
+            quotearg.quoteIn(&q.text, s.gpa, name, style, extra, s.utf8) catch {};
             quoted = !std.mem.eql(u8, q.text.items, name);
         } else {
             q.text.appendSlice(s.gpa, name) catch {};
         }
-        if (needs_further) {
-            for (q.text.items) |*c| {
-                if (!(c.* >= 0x20 and c.* <= 0x7e)) c.* = '?';
+        // Measure the characters, and with -q replace those not printable.
+        const text = q.text.items;
+        var from: usize = 0;
+        var to: usize = 0;
+        var w: usize = 0;
+        var odd = false;
+        while (from < text.len) {
+            var len: usize = 1;
+            var printable = text[from] >= 0x20 and text[from] <= 0x7e;
+            var columns: usize = @intFromBool(printable);
+            if (s.utf8 and text[from] >= 0x80) {
+                const d = unicode.decode(text, from);
+                odd = odd or !d.valid or !unicode.isPrint(d.cp);
+                if (d.valid) {
+                    len = d.len;
+                    printable = unicode.isPrint(d.cp);
+                    columns = unicode.width(d.cp);
+                }
             }
-            q.width = q.text.items.len;
-        } else {
-            var w: usize = 0;
-            for (q.text.items) |c| {
-                if (c >= 0x20 and c <= 0x7e) w += 1;
+            if (s.utf8 and text[from] < 0x80) odd = odd or !printable;
+            if (needs_further and !printable) {
+                text[to] = '?';
+                to += 1;
+                w += 1;
+            } else {
+                std.mem.copyForwards(u8, text[to..][0..len], text[from..][0..len]);
+                to += len;
+                w += columns;
             }
-            q.width = w;
+            from += len;
         }
+        q.text.items.len = to;
+        // GNU gives a name it cannot measure whole no width at all.
+        q.width = if (odd and !needs_further) 0 else w;
         q.quoted = quoted;
         q.pad = s.align_variable_outer_quotes and s.cwd_some_quoted and !quoted;
     }
@@ -994,7 +1024,7 @@ const Ls = struct {
         const blocks: u64 = if (f.stat_ok) f.st.blocks else 0;
         if (s.format == .long or s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
-            const t = human.readable(blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = human.readableIn(blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             if (s.block_size_width < t.len) s.block_size_width = t.len;
         }
         if (s.format == .long) {
@@ -1026,7 +1056,7 @@ const Ls = struct {
                 if (s.file_size_width < len) s.file_size_width = len;
             } else {
                 var hb: [human.longest]u8 = undefined;
-                const t = human.readable(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size);
+                const t = human.readableIn(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size, s.numeric_locale);
                 if (s.file_size_width < t.len) s.file_size_width = t.len;
             }
         }
@@ -1302,7 +1332,7 @@ const Ls = struct {
 
         if (!s.textless() and (s.format == .long or s.print_block_size)) {
             var hb: [human.longest]u8 = undefined;
-            const t = human.readable(total_blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = human.readableIn(total_blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             s.diredIndent();
             s.put("total ");
             s.put(t);
@@ -1455,7 +1485,7 @@ const Ls = struct {
         }
         if (s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readable(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             s.putRight(t, if (s.format == .with_commas) 0 else s.block_size_width);
             s.putByte(' ');
         }
@@ -1479,7 +1509,7 @@ const Ls = struct {
             var hb: [human.longest]u8 = undefined;
             len += 1 + (if (s.format == .with_commas)
                 blk: {
-                const t: []const u8 = if (!f.stat_ok) "?" else human.readable(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+                const t: []const u8 = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
                 break :blk t.len;
             }
             else
@@ -1647,9 +1677,24 @@ const Ls = struct {
     /// strftime into `out`; false when the year does not fit a struct tm.
     fn formatTime(s: *Ls, out: *std.ArrayList(u8), format: []const u8, sec: i64, nsec: u32) bool {
         s.ensureZone();
-        const tm = tzmod.localtime(&s.zone, sec);
+        var tm = tzmod.localtime(&s.zone, sec);
+        tm.locale = s.time_locale;
         if (tm.year - 1900 > std.math.maxInt(i32) or tm.year - 1900 < std.math.minInt(i32)) return false;
-        strftime.format(out, s.gpa, format, &tm, sec, nsec) catch return false;
+        var text = format;
+        var replaced: std.ArrayList(u8) = .empty;
+        defer replaced.deinit(s.gpa);
+        if (s.padded_months) |months| {
+            var i: usize = 0;
+            while (i < format.len) : (i += 1) {
+                if (format[i] == '%' and i + 1 < format.len) {
+                    i += 1;
+                    const part = if (format[i] == 'b') months[tm.mon - 1] else format[i - 1 .. i + 1];
+                    replaced.appendSlice(s.gpa, part) catch return false;
+                } else replaced.append(s.gpa, format[i]) catch return false;
+            }
+            text = replaced.items;
+        }
+        strftime.format(out, s.gpa, text, &tm, sec, nsec) catch return false;
         return true;
     }
 
@@ -1699,7 +1744,7 @@ const Ls = struct {
 
         if (s.print_block_size) {
             var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readable(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size);
+            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
             s.putRight(t, s.block_size_width);
             s.putByte(' ');
         }
@@ -1732,7 +1777,7 @@ const Ls = struct {
             s.putByte(' ');
         } else {
             var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readable(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size);
+            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size, s.numeric_locale);
             s.putRight(t, s.file_size_width);
             s.putByte(' ');
         }
@@ -2066,6 +2111,8 @@ pub const Options = struct {
     hide_patterns: []const []const u8 = &.{},
     /// Replace unprintable bytes in names by '?' (-q).
     qmark_funny_chars: bool = false,
+    /// Names are UTF-8: printable characters are shown and measured as such.
+    utf8: bool = false,
     filename_style: quotearg.Style = .literal,
     tabsize: usize = 8,
     /// Width of the output for the column formats; 0 means no limit.
@@ -2328,6 +2375,30 @@ pub fn list(env: Env, options: Options, operands: []const []const u8, observer: 
     return l;
 }
 
+/// The abbreviated months padded to one width, so that the columns of a long
+/// listing line up.
+fn alignedMonths(arena: std.mem.Allocator, found: *const localedata.Time) ?[12][]const u8 {
+    var widest: usize = 0;
+    var widths: [12]usize = @splat(0);
+    for (found.abmon, 0..) |name, m| {
+        var i: usize = 0;
+        while (i < name.len) {
+            const d = unicode.decode(name, i);
+            widths[m] += if (d.valid) unicode.width(d.cp) else 1;
+            i += d.len;
+        }
+        widest = @max(widest, widths[m]);
+    }
+    var aligned: [12][]const u8 = undefined;
+    for (&aligned, found.abmon, widths) |*padded, name, width| {
+        const text = arena.alloc(u8, name.len + widest - width) catch return null;
+        @memset(text, ' ');
+        @memcpy(text[0..name.len], name);
+        padded.* = text;
+    }
+    return aligned;
+}
+
 fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event), collect: ?Collector) Result {
     var s: Ls = .{
         .collect = collect,
@@ -2366,6 +2437,7 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         .directories_first = o.directories_first,
         .ignore_mode = o.ignore_mode,
         .qmark_funny_chars = o.qmark_funny_chars,
+        .utf8 = o.utf8,
         .filename_style = o.filename_style,
         .tabsize = o.tabsize,
         .line_length = o.line_length,
@@ -2374,6 +2446,13 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         .long_time_format = o.long_time_format,
         .align_variable_outer_quotes = o.align_variable_outer_quotes,
     };
+    if ((o.human_output_opts | o.file_human_output_opts) & human.group_digits != 0) {
+        s.numeric_locale = localedata.numeric(env.io, s.cfg.allocator(), env.environ);
+    }
+    if (o.format == .long) {
+        s.time_locale = localedata.time(env.io, s.cfg.allocator(), env.environ);
+        if (s.time_locale) |l| s.padded_months = alignedMonths(s.cfg.allocator(), l);
+    }
     defer {
         s.arena.deinit();
         s.cfg.deinit();

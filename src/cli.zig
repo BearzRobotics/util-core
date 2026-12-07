@@ -10,7 +10,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 
-pub const version = "0.3.1";
+pub const version = "0.4.0";
 
 /// Everything a command frontend needs for one invocation.
 pub const Context = struct {
@@ -24,6 +24,18 @@ pub const Context = struct {
     /// Environment variables; null when the host provides none (tests).
     environ: ?*const std.process.Environ.Map = null,
 };
+
+/// Whether the locale's characters are UTF-8: what LC_ALL, LC_CTYPE or LANG
+/// says. Without any of them it is `unset`.
+pub fn utf8Locale(environ: ?*const std.process.Environ.Map, unset: bool) bool {
+    const map = environ orelse return unset;
+    for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |key| {
+        const value = map.get(key) orelse continue;
+        if (value.len == 0) continue;
+        return std.ascii.findIgnoreCase(value, "utf-8") != null or std.ascii.findIgnoreCase(value, "utf8") != null;
+    }
+    return unset;
+}
 
 /// Value of an environment variable, or null when unset or unavailable.
 /// The folder for temporary files the environment names: TMPDIR, and on

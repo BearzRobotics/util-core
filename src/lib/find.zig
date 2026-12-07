@@ -34,6 +34,7 @@ const programpath = @import("../programpath.zig");
 const regex = @import("regex");
 const fnmatch = @import("../fnmatch.zig");
 const strftime = @import("../strftime.zig");
+const localedata = @import("../localedata.zig");
 const tzmod = @import("../tz.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
@@ -259,6 +260,8 @@ const State = struct {
     has_action: bool = false,
     saw_prune: bool = false,
     saw_delete: bool = false,
+    saw_ok: bool = false,
+    files0_from: ?[]const u8 = null,
     explicit_depth: bool = false,
     exit_status: u8 = 0,
     quit: bool = false,
@@ -266,6 +269,8 @@ const State = struct {
     start_nsec: u32 = 0,
     day_start: i64 = 0,
     zone: tzmod.Zone = undefined,
+    /// Month and day names for -ls and %T, loaded with the zone.
+    time_locale: ?*const localedata.Time = null,
     zone_loaded: bool = false,
     db: userdb.Db = undefined,
     db_loaded: bool = false,
@@ -336,6 +341,7 @@ const Parser = struct {
     seen_test: bool = false,
     seen_expr: bool = false,
     at_start: bool = true,
+    files0_from: bool = false,
     no_starts: bool = false,
 
     fn more(p: *Parser) bool {
@@ -545,8 +551,10 @@ const Parser = struct {
             return try p.mk(.true_);
         }
         if (eq(u8, a, "-files0-from")) {
-            _ = try p.needArg(a);
-            return fail(st, "-files0-from is not supported here", .{});
+            const v = try p.needArg(a);
+            if (!p.files0_from) return fail(st, "-files0-from is not supported here", .{});
+            st.files0_from = v;
+            return try p.mk(.true_);
         }
         if (eq(u8, a, "-true")) {
             p.setTest(a);
@@ -844,6 +852,7 @@ const Parser = struct {
             const n = try p.mk(.exec);
             n.dir = eq(u8, a, "-execdir") or eq(u8, a, "-okdir");
             n.prompt = eq(u8, a, "-ok") or eq(u8, a, "-okdir");
+            if (n.prompt) st.saw_ok = true;
             st.has_action = true;
             var argv: std.ArrayList([]const u8) = .empty;
             var terminated = false;
@@ -1070,6 +1079,7 @@ fn ensureZone(st: *State) void {
     if (!st.zone_loaded) {
         st.zone = tzmod.load(st.gpa, st.env.io, st.env.getenv("TZ"));
         st.zone_loaded = true;
+        st.time_locale = localedata.time(st.env.io, st.gpa, st.env.environ);
     }
 }
 
@@ -1769,7 +1779,8 @@ fn printLs(st: *State, o: ?*OutFile) void {
     const user = userName(st, s.uid);
     const group = groupName(st, s.gid);
     ensureZone(st);
-    const tm = tzmod.localtime(&st.zone, s.mtime_s);
+    var tm = tzmod.localtime(&st.zone, s.mtime_s);
+    tm.locale = st.time_locale;
     const six_months: i64 = 183 * 86400 / 1; // GNU: 6 months
     const recent = st.start_sec -| s.mtime_s < six_months and s.mtime_s -| st.start_sec < 3600;
     var tbuf: std.ArrayList(u8) = .empty;
@@ -1821,7 +1832,9 @@ fn padTo(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8, widt
 
 fn fmtTime(st: *State, out: *std.ArrayList(u8), tchar: u8, sec: i64, nsec: i64) void {
     ensureZone(st);
-    const tm = tzmod.localtime(&st.zone, sec);
+    var tm = tzmod.localtime(&st.zone, sec);
+    // %t and the like are ctime's form, which is never translated.
+    if (tchar != 1) tm.locale = st.time_locale;
     const known = tchar == 1 or std.mem.indexOfScalar(u8, "aAbBcCdDeFgGhHIjklmMnprRsStTuUVwWxXyYzZEO", tchar) != null;
     if ((known or tchar == '+') and !tzmod.fitsStructTm(&tm)) {
         // As GNU: the number of seconds, with the fraction where one belongs.
@@ -1845,6 +1858,16 @@ fn fmtTime(st: *State, out: *std.ArrayList(u8), tchar: u8, sec: i64, nsec: i64) 
             } else if (tchar == 'S') {
                 strftime.format(out, st.gpa, "%S", &tm, sec, @intCast(nsec)) catch st.nomem();
                 out.print(st.gpa, ".{d:0>10}", .{@as(u64, @intCast(nsec)) * 10}) catch st.nomem();
+            } else if (tchar == 'X' and tm.locale != null) {
+                // The locale's time, with the fraction after its seconds.
+                const l = tm.locale.?;
+                var pattern = l.t_fmt;
+                if (std.mem.eql(u8, pattern, "%r")) pattern = l.t_fmt_ampm;
+                if (std.mem.eql(u8, pattern, "%T")) pattern = "%H:%M:%S";
+                const cut = if (std.mem.indexOf(u8, pattern, "%S")) |i| i + 2 else pattern.len;
+                strftime.format(out, st.gpa, pattern[0..cut], &tm, sec, @intCast(nsec)) catch st.nomem();
+                out.print(st.gpa, ".{d:0>10}", .{@as(u64, @intCast(nsec)) * 10}) catch st.nomem();
+                strftime.format(out, st.gpa, pattern[cut..], &tm, sec, @intCast(nsec)) catch st.nomem();
             } else if (tchar == 'T' or tchar == 'X') {
                 strftime.format(out, st.gpa, "%H:%M:%S", &tm, sec, @intCast(nsec)) catch st.nomem();
                 out.print(st.gpa, ".{d:0>10}", .{@as(u64, @intCast(nsec)) * 10}) catch st.nomem();
@@ -2216,6 +2239,10 @@ pub const CompileOptions = struct {
     utf8: bool = false,
     /// "Now" for -mtime, -newerXt, -daystart; null: the current time.
     now: ?datetime.Timespec = null,
+    /// Accept -files0-from. The caller then reads the file `files0From`
+    /// names, passes its names to `run`, and does not call `run` at all when
+    /// there are none (an empty `starts` means the current directory).
+    files0_from: bool = false,
 };
 
 pub const Result = struct {
@@ -2259,6 +2286,16 @@ pub const Expr = struct {
     /// The settings the expression carries.
     pub fn settings(e: *const Expr) Settings {
         return .{ .follow = e.st.follow, .maxdepth = e.st.maxdepth, .mindepth = e.st.mindepth, .depth_first = e.st.depth_first, .xdev = e.st.xdev, .ignore_race = e.st.ignore_race };
+    }
+
+    /// The argument of -files0-from, if the expression has one.
+    pub fn files0From(e: *const Expr) ?[]const u8 {
+        return e.st.files0_from;
+    }
+
+    /// Whether the expression has an action that asks before it acts.
+    pub fn prompts(e: *const Expr) bool {
+        return e.st.saw_ok;
     }
 
     /// Whether the expression has a -delete action.
@@ -2343,7 +2380,7 @@ pub fn compile(env: Env, args: []const []const u8, options: CompileOptions, obse
 }
 
 fn compileInto(st: *State, args: []const []const u8, options: CompileOptions) Error!void {
-    var p = Parser{ .st = st, .args = args, .i = 0, .no_starts = options.no_starts };
+    var p = Parser{ .st = st, .args = args, .i = 0, .no_starts = options.no_starts, .files0_from = options.files0_from };
     if (args.len == 0) {
         st.root = try p.mk(.print);
     } else {

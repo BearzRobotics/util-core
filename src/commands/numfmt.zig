@@ -9,6 +9,7 @@ const Io = std.Io;
 const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
 const numfmt = @import("../lib/numfmt.zig");
+const localedata = @import("../localedata.zig");
 
 const help_text = @embedFile("../help/numfmt.txt");
 
@@ -87,6 +88,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "padding", .arg = .required, .id = 1105 },
         .{ .name = "suffix", .arg = .required, .id = 1106 },
         .{ .name = "grouping", .id = 1107 },
+        .{ .name = "unit-separator", .arg = .required, .id = 1130 },
         .{ .name = "delimiter", .arg = .required, .id = 'd' },
         .{ .name = "field", .arg = .required, .id = 1108 },
         .{ .name = "debug", .id = 1109 },
@@ -135,6 +137,7 @@ pub fn main(ctx: cli.Context) u8 {
                 o.padding_width = v;
             },
             1106 => o.suffix = opt.arg,
+            1130 => o.unit_separator = opt.arg,
             1107 => o.grouping = true,
             'd' => {
                 const a = opt.arg.?;
@@ -196,7 +199,12 @@ pub fn main(ctx: cli.Context) u8 {
             cli.warn(ctx, "grouping cannot be combined with --to", .{});
             return 1;
         }
-        if (o.debug) cli.warn(ctx, "grouping has no effect in this locale", .{});
+        if (o.debug) {
+            var locale_arena = std.heap.ArenaAllocator.init(gpa);
+            defer locale_arena.deinit();
+            const locale = localedata.numeric(ctx.io, locale_arena.allocator(), ctx.environ);
+            if (locale == null or locale.?.thousands_sep.len == 0) cli.warn(ctx, "grouping has no effect in this locale", .{});
+        }
     }
 
     var buf: [8192]u8 = undefined;

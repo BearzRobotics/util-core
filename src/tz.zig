@@ -8,6 +8,7 @@
 //! /usr/share/zoneinfo (or is a path), anything else is a POSIX rule string.
 
 const std = @import("std");
+const localedata = @import("localedata.zig");
 const Io = std.Io;
 
 pub const Type = struct {
@@ -131,6 +132,8 @@ pub const Tm = struct {
     gmtoff: i32 = 0,
     zone: [12]u8 = @splat(0),
     zone_len: u8 = 0,
+    /// Names and formats for strftime; null for the C locale.
+    locale: ?*const localedata.Time = null,
 
     pub fn zoneName(t: *const Tm) []const u8 {
         return t.zone[0..t.zone_len];

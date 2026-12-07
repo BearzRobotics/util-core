@@ -24,6 +24,8 @@ Mandatory arguments to long options are mandatory for short options too.
                          is found
       --round=METHOD   use METHOD for rounding when scaling; METHOD can be:
                          up, down, from-zero (default), towards-zero, nearest
+      --unit-separator=SEP  insert SEP between number and unit on output,
+                         and accept an optional SEP in input numbers
       --suffix=SUFFIX  add SUFFIX to output numbers, and accept optional
                          SUFFIX in input numbers
       --to=UNIT        auto-scale output numbers to UNITs; see UNIT below

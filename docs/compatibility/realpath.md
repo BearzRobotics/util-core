@@ -8,6 +8,7 @@ GNU coreutils 9.7 (`/usr/bin/realpath --version` on the development machine, ins
 
 ## Supported options
 
+- `-E, --canonicalize` (9.12): all but the last component must exist, the default. Written from the 9.12 source; no 9.12 binary was run.
 - `-e, -m`: All components must exist / none need to.
 - `-s, --strip, --no-symlinks`: Do not expand symbolic links (existence and loops are still diagnosed as GNU does). Of -s, -L and -P the last one given counts.
 - `-L, -P`: Resolve `..` before symbolic links / as encountered (default).

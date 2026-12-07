@@ -1,6 +1,6 @@
 # tac: compatibility record
 
-Status: implemented with the gaps listed below; differential tests pass against GNU tac 9.7. Date: 2026-11-04
+Status: implemented with the gaps listed below; differential tests pass against GNU tac 9.7. Date: 2026-11-04, `-r` 2026-12-07
 
 ## Reference
 
@@ -10,7 +10,7 @@ GNU coreutils 9.7 (`/usr/bin/tac --version` on the development machine, installe
 
 - `-b, --before`: The separator is attached to the beginning of the record that follows it.
 - `-s, --separator=STRING`: Use STRING as the record separator (default newline). An empty string means NUL.
-- `-r, --regex`: Interpret the separator as a regular expression. NOT IMPLEMENTED: rejected with an error.
+- `-r, --regex`: Interpret the separator as a regular expression, in the Emacs-style syntax GNU tac uses: `+` and `?` are operators, `\(` `\)` group, `\|` alternates, and `^` and `$` match at line boundaries. As in GNU the text is searched from the end, so `[0-9]+` finds each digit of `12` separately. The separator may not be empty.
 - `--help, --version`: Print help or version and exit.
 
 ## Supported behaviour
@@ -28,7 +28,8 @@ None.
 
 ## Known deviations and gaps
 
-- `-r` / `--regex` is not implemented (a regex engine is available in the project; planned).
+- With `-r` every input is read whole into memory. GNU reads in pieces.
+- With `-r`, an alternation takes its longest branch only up to 512 bytes past the first one that matches.
 - A named regular file is read backwards in 64 KiB windows (memory stays proportional to the window and the longest record). Standard input, pipes and size-0 pseudo files are read fully into memory; GNU spools those to a temporary file.
 - Error text for unreadable files follows GNU (`failed to open 'X' for reading`) but read errors mid-file are reported more generically.
 

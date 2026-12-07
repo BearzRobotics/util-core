@@ -10,7 +10,7 @@ nl - number lines of files
 # OPTIONS
 
 -b, --body-numbering=STYLE
-: Style for body lines: `a` all, `t` non-empty (default), `n` none. `pBRE` is NOT IMPLEMENTED.
+: Style for body lines: `a` all, `t` non-empty (default), `n` none. `pBRE` numbers the lines that match the basic regular expression BRE.
 
 -h, --header-numbering=STYLE / -f, --footer-numbering=STYLE
 : Same for headers and footers (default `n`).
@@ -66,7 +66,6 @@ See docs/compatibility/nl.md for details.
 
 # LIMITATIONS
 
-- The `pBRE` style (number lines matching a basic regular expression) is rejected with an error: it needs a POSIX BRE engine, which the project's regex library does not provide yet.
 - Characters are bytes; no multibyte handling.
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 
@@ -76,5 +75,5 @@ docs/compatibility/nl.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

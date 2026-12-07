@@ -10,6 +10,7 @@ GNU coreutils 9.7 (`/usr/bin/basenc --version` on the development machine, insta
 
 ## Supported options
 
+- `--base58` (9.12): visually unambiguous base58. The input is held in memory and the time grows with the square of its length. Written from the 9.12 source; no 9.12 binary was run.
 - `--base64, --base64url, --base32, --base32hex, --base16, --base2msbf, --base2lsbf, --z85`: Select the encoding (one is required).
 - `-d, --decode`: Decode data.
 - `-i, --ignore-garbage`: When decoding, drop characters outside the alphabet (an `=` is never dropped).

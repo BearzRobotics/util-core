@@ -10,17 +10,18 @@ GNU coreutils 9.7 (`/usr/bin/wc --version` on the development machine, installed
 
 - `-l, --lines`: Newline count.
 - `-w, --words`: Word count.
-- `-m, --chars`: UTF-8 code-point count (bytes that are not continuation bytes), independent of locale.
+- `-m, --chars`: characters of the locale: UTF-8 characters in a UTF-8 locale (a byte that is not UTF-8 is none), bytes otherwise. On Windows with no locale set, UTF-8 characters.
 - `-c, --bytes`: Byte count. Used alone on a regular file with a nonzero size it is taken from the file size without reading (GNU does the same). `-l` alone counts newlines with a vector loop. A directory operand prints a line of zeros plus the "Is a directory" error, as GNU does.
-- `-L, --max-line-length`: Longest line: tabs advance to multiples of 8; printable ASCII has width 1, all other bytes width 0 (C-locale behaviour).
+- `-L, --max-line-length`: Longest line: tabs advance to multiples of 8. In a UTF-8 locale a character counts its terminal columns; otherwise printable ASCII counts 1 and other bytes 0.
+- Words in a UTF-8 locale are also separated by the Unicode spaces, and by no-break spaces unless `POSIXLY_CORRECT` is set.
+- `--files0-from=F`: NUL-terminated names from F or standard input, with GNU's diagnostics for empty names and for `-` in a list read from standard input. GNU reads a list into memory first when it is a regular file no larger than a limit that depends on the machine's memory; ours uses 10 MiB.
+- `--total=auto|always|only|never`.
 - `--json` (extension, not in GNU): one JSON object per input and a last one with `total: true` when there is more than one, one per line. `file` is null for standard input read without an operand. Only the selected counts are present (`lines`, `words`, `chars`, `bytes`, `max_line_length`); with no selection, lines, words and bytes. The counts are this wc's (see its deviations): `-m` counts UTF-8 code points and words split on ASCII whitespace, whatever the locale. Listed in `--help` as a non-GNU line. Rules: `docs/decisions/0003-json-output.md`.
 
 ## Known deviations and gaps
 
-- --files0-from and --total are rejected with an error (not implemented).
-- Column width follows GNU's rule (sum of st_size of regular-file inputs; width at least 7 if any input is not a regular file; unopenable inputs ignored), checked against GNU wc 9.7 for files, stdin redirected from a file, pipes and /dev/null. POSIX leaves the width unspecified.
-- Output is buffered until all inputs are read, so with `2>&1` an error message appears before the lines of earlier files; GNU interleaves them in input order. The content of each stream is identical.
-- Locale-specific multibyte widths (e.g. East Asian wide characters) are not handled.
+- Column width follows GNU's rule (sum of st_size of regular-file inputs; width at least 7 if any input is not a regular file; inputs that cannot be examined ignored), checked against GNU wc 9.7 for files, stdin redirected from a file, pipes and /dev/null. POSIX leaves the width unspecified.
+- Only UTF-8 multibyte locales are known; widths follow Unicode 16.0.
 
 ## Tests
 

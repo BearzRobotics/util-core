@@ -13,6 +13,9 @@ Convert numbers from/to human-readable strings.
 
 # OPTIONS
 
+--unit-separator=SEP
+: Written between number and unit, and accepted there on input.
+
 --from=UNIT, --to=UNIT
 : none, auto, si, iec, iec-i scaling.
 
@@ -47,7 +50,7 @@ Convert numbers from/to human-readable strings.
 : Print warnings about invalid input.
 
 --grouping
-: Accepted; has no effect in the C locale.
+: Group digits as the locale does; no effect in the C locale.
 
 --help, --version
 : Print help or version and exit.
@@ -86,5 +89,5 @@ docs/compatibility/numfmt.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

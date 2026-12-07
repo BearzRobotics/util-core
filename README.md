@@ -84,7 +84,7 @@ sources with their dependencies in `-vendored.tar.gz`. Each binary archive holds
 
 ```
 sha256sum -c --ignore-missing SHA256SUMS
-tar xzf util-core-0.3.1-linux-x86_64.tar.gz
+tar xzf util-core-0.4.0-linux-x86_64.tar.gz
 ```
 
 On Windows the zip is portable: unpack it anywhere, such as a USB drive, then run

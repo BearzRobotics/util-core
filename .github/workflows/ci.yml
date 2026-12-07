@@ -1,7 +1,10 @@
 name: ci
 
 on:
+  # Branches only: a tag's checks are the ones release.yml calls, and a run of
+  # their own would only do them twice.
   push:
+    branches: ['**']
   pull_request:
   # release.yml publishes only after all of this passes.
   workflow_call:
@@ -10,9 +13,8 @@ permissions:
   contents: read
 
 # A newer push to the same branch replaces the run still waiting or in progress.
-# main keeps every run.
-# The workflow name keeps the run that release.yml calls apart from the one the
-# same tag starts here.
+# main keeps every run. In a run that release.yml calls, the workflow name is
+# the caller's, so its group is its own.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

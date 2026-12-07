@@ -40,6 +40,8 @@ Move (rename) files.
   directories it made, so replacing one with a symbolic link meanwhile does not
   redirect the copy (see cp(1)).
 
+`--exchange` says why it failed where GNU 9.7 does not: `No such file or directory` for a missing name (GNU: `Unknown error -1`), and `one is inside the other` for a directory and its subdirectory (GNU: `Operation not supported`).
+
 # EXIT STATUS
 
 | Status | Meaning |
@@ -64,7 +66,7 @@ See docs/compatibility/mv.md for details.
 
 # LIMITATIONS
 
-- `--exchange` is not implemented.
+- `--exchange` needs Linux and a file system that supports it (renameat2).
 - Only the C locale: names, quotes and messages are the English/ASCII ones.
 - POSIX ACLs travel with the mode (`-p`, `-a`, `--preserve=mode`, and mv between file systems): the source's access ACL and a directory's default ACL are copied, as in GNU. If the destination cannot store them the copy is reported (`preserving permissions for ...`) and, unlike GNU 9.7, which leaves the ACL mask as the owning group's permission, the group and other bits are narrowed so that nobody gains access. SELinux contexts and other extended attributes are not copied (`--preserve=context` fails as on a kernel without SELinux; `-Z` and `--context` are accepted and ignored). ACLs are handled on Linux only.
 
@@ -74,5 +76,5 @@ docs/compatibility/mv.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

@@ -132,7 +132,7 @@ while IFS= read -r line; do
 done < rnd
 
 # Input is worked through as it arrives, in little memory.
-n=$(yes '@0' | (ulimit -v 200000; timeout 60 "$BIN_DIR/date" -u -f - 2>&1) | head -n 200000 | cksum)
+n=$(yes '@0' | (ulimit -v 200000; LC_ALL=C timeout 60 "$BIN_DIR/date" -u -f - 2>&1) | head -n 200000 | cksum)
 g=$(yes '@0' | LC_ALL=C timeout 60 "${GNU_BIN:-/usr/bin}/date" -u -f - 2>&1 | head -n 200000 | cksum)
 if [ "$n" = "$g" ]; then PASS=$((PASS + 1)); echo "PASS endless input"; else FAIL=$((FAIL + 1)); echo "FAIL endless input: GNU $g, ours $n"; fi
 first=$( (echo '@0'; sleep 3) | timeout 2 "$BIN_DIR/date" -u -f - 2>/dev/null | head -n 1)
@@ -185,6 +185,18 @@ done
 for f in '%Y' '%C' '%y' '%G' '%g' '%F' '%c' '%x' '%D' '%+6Y' '%_6Y' '%10F'; do
     for when in '@-62198755200' '@-100000000000'; do TZ=UTC0 run_cmp "before year 0, $f $when" -d "$when" "+$f"; done
 done
+
+# names and formats of the locale, from locales built for the purpose
+if make_locales de_DE fr_FR en_US; then
+    for l in de_DE fr_FR en_US; do
+        for t in 0 1234567890; do
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l default @$t" -u -d @$t
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l names @$t" -u -d @$t '+%a|%A|%b|%B|%c|%x|%X|%r|%p|%P|%^a|%#p'
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l -R @$t" -u -d @$t -R
+        done
+    done
+    drop_locales
+fi
 
 print_summary
 [ "$FAIL" -eq 0 ]

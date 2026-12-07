@@ -9,6 +9,9 @@ fold - wrap each input line to fit in specified width
 
 # OPTIONS
 
+-c, --characters
+: Count characters; they are bytes here, so this is the same as columns.
+
 -b, --bytes
 : Count bytes instead of columns.
 
@@ -54,5 +57,5 @@ docs/compatibility/fold.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

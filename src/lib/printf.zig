@@ -20,6 +20,9 @@ const fmt_float = @import("../fmt_float.zig");
 const numparse = @import("../numparse.zig");
 
 pub const Env = common.Env;
+const localedata = @import("../localedata.zig");
+const fu = @import("fu_common.zig");
+const unicode = @import("../unicode.zig");
 
 /// A diagnostic raised while formatting. The fatal ones (`missing_hex_digits`,
 /// `invalid_universal_name`, `invalid_spec`) end the run (`Result.fatal`);
@@ -59,6 +62,9 @@ pub const Error = error{ OutOfMemory, WriteFailed };
 
 const State = struct {
     env: Env,
+    locale_arena: std.heap.ArenaAllocator,
+    numeric_read: bool = false,
+    numeric_locale: ?localedata.Numeric = null,
     observer: Observer,
     out: *Sink,
     args: []const []const u8,
@@ -68,6 +74,15 @@ const State = struct {
     used_any: bool = false,
     oom: bool = false,
     too_wide: bool = false,
+
+    /// The locale's number conventions, read when first asked for.
+    fn numeric(s: *State) ?localedata.Numeric {
+        if (!s.numeric_read) {
+            s.numeric_read = true;
+            s.numeric_locale = localedata.numeric(s.env.io, s.locale_arena.allocator(), s.env.environ);
+        }
+        return s.numeric_locale;
+    }
 
     fn peekArg(s: *const State) []const u8 {
         return if (s.next < s.args.len) s.args[s.next] else "";
@@ -87,7 +102,8 @@ const State = struct {
 /// produced is flushed to `w` before returning, also after a fatal event.
 pub fn run(env: Env, format: []const u8, args: []const []const u8, w: *Io.Writer, observer: Observer) Error!Result {
     var out = Sink.init(w);
-    var st: State = .{ .env = env, .observer = observer, .out = &out, .args = args };
+    var st: State = .{ .env = env, .observer = observer, .out = &out, .args = args, .locale_arena = std.heap.ArenaAllocator.init(env.gpa) };
+    defer st.locale_arena.deinit();
     var result: Result = .{};
     while (true) {
         const before = st.next;
@@ -355,18 +371,14 @@ fn conversion(st: *State, f: []const u8, i: usize) ?usize {
             const v = uintArg(st);
             fmtUnsigned(st, v, conv, sp);
         },
-        'e', 'E', 'f', 'F', 'g', 'G' => {
+        'e', 'E', 'f', 'F', 'g', 'G', 'a', 'A' => {
             const v = floatArg(st);
-            const s = fmt_float.formatAllocLong(st.env.gpa, .{ .left = sp.left, .plus = sp.plus, .space = sp.space, .alt = sp.alt, .zero = sp.zero, .width = sp.width, .precision = sp.precision, .conv = conv }, v) catch {
+            const s = fmt_float.formatAllocLong(st.env.gpa, .{ .left = sp.left, .plus = sp.plus, .space = sp.space, .alt = sp.alt, .zero = sp.zero, .width = sp.width, .precision = sp.precision, .conv = conv, .group = if (sp.quote) st.numeric() else null }, v) catch {
                 st.oom = true;
                 return null;
             };
             defer st.env.gpa.free(s);
             st.out.write(s);
-        },
-        'a', 'A' => {
-            const v = floatArg(st);
-            hexFloat(st, v, conv == 'A', sp);
         },
         else => {
             st.observer.emit(.{ .invalid_spec = f[i..j] });
@@ -444,8 +456,7 @@ fn intArg(st: *State, silent: bool) i64 {
     _ = silent;
     const a = st.nextArg() orelse return 0;
     if (a.len >= 2 and (a[0] == '\'' or a[0] == '"')) {
-        charConstWarning(st, a);
-        return a[1];
+        return @intCast(charConstant(st, a));
     }
     return parseInteger(st, a, true);
 }
@@ -453,15 +464,25 @@ fn intArg(st: *State, silent: bool) i64 {
 fn uintArg(st: *State) u64 {
     const a = st.nextArg() orelse return 0;
     if (a.len >= 2 and (a[0] == '\'' or a[0] == '"')) {
-        charConstWarning(st, a);
-        return a[1];
+        return charConstant(st, a);
     }
     return @bitCast(parseInteger(st, a, false));
 }
 
-/// "'AB": the value is that of 'A'; the rest is ignored with a warning.
-fn charConstWarning(st: *State, a: []const u8) void {
-    if (a.len > 2) st.observer.emit(.{ .char_constant_extra = a[2..] });
+/// "'AB": the value is that of 'A'; the rest is ignored with a warning. In a
+/// UTF-8 locale 'A' is a character, otherwise a byte.
+fn charConstant(st: *State, a: []const u8) u32 {
+    var value: u32 = a[1];
+    var len: usize = 1;
+    if (fu.localeIsUtf8(st.env)) {
+        const d = unicode.decode(a, 1);
+        if (d.valid) {
+            value = d.cp;
+            len = d.len;
+        }
+    }
+    if (a.len > 1 + len) st.observer.emit(.{ .char_constant_extra = a[1 + len ..] });
+    return value;
 }
 
 /// strtoimax / strtoumax with base detection, as GNU printf does.
@@ -527,8 +548,7 @@ fn parseInteger(st: *State, a: []const u8, signed: bool) i64 {
 fn floatArg(st: *State) f80 {
     const a = st.nextArg() orelse return 0;
     if (a.len >= 2 and (a[0] == '\'' or a[0] == '"')) {
-        charConstWarning(st, a);
-        return @as(f80, @floatFromInt(a[1]));
+        return @as(f80, @floatFromInt(charConstant(st, a)));
     }
     const p = numparse.parseFloatPrefix(a) orelse {
         reportNumber(st, a, .not_numeric);
@@ -546,7 +566,7 @@ fn fmtSigned(st: *State, v: i64, sp: Spec) void {
     const mag: u64 = if (neg) @intCast(-@as(i128, v)) else @intCast(v);
     const text = std.fmt.bufPrint(&digits, "{d}", .{mag}) catch unreachable;
     const sign: []const u8 = if (neg) "-" else if (sp.plus) "+" else if (sp.space) " " else "";
-    emitNumber(st, sign, "", text, sp, mag == 0);
+    emitGrouped(st, sign, text, sp, mag == 0);
 }
 
 fn fmtUnsigned(st: *State, v: u64, conv: u8, sp: Spec) void {
@@ -572,10 +592,23 @@ fn fmtUnsigned(st: *State, v: u64, conv: u8, sp: Spec) void {
             precision != null and precision.? > text.len;
         if (!starts_with_zero) prefix = "0";
     }
+    if (conv == 'u') return emitGrouped(st, "", text, sp, v == 0);
     emitNumber(st, "", prefix, text, sp, v == 0);
 }
 
 /// Sign, prefix and digits with precision (minimum digits) and width.
+/// A decimal integer, with the locale's separators for the ' flag.
+fn emitGrouped(st: *State, sign: []const u8, digits: []const u8, sp: Spec, is_zero: bool) void {
+    if (sp.quote) if (st.numeric()) |locale| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(st.env.gpa);
+        // A precision counts digits, not separators.
+        if (sp.precision) |p| if (p > digits.len) out.appendNTimes(st.env.gpa, '0', p - digits.len) catch {};
+        if (locale.writeGrouped(&out, st.env.gpa, digits)) |_| return emitNumber(st, sign, "", out.items, sp, is_zero) else |_| {}
+    };
+    emitNumber(st, sign, "", digits, sp, is_zero);
+}
+
 fn emitNumber(st: *State, sign: []const u8, prefix: []const u8, digits: []const u8, sp: Spec, is_zero: bool) void {
     var body_digits = digits;
     var zero_digits: usize = 0;
@@ -598,106 +631,3 @@ fn emitNumber(st: *State, sign: []const u8, prefix: []const u8, digits: []const 
     if (sp.left) for (0..fill) |_| st.out.writeByte(' ');
 }
 
-/// %a for an x87 long double as glibc prints it: the first hex digit is 8 to f
-/// (0x8p-3 for 1.0) and up to 15 fraction digits follow.
-fn hexFloat(st: *State, v: f80, upper: bool, sp: Spec) void {
-    var buf: [160]u8 = undefined;
-    const neg = std.math.signbit(v);
-    const sign: []const u8 = if (neg) "-" else if (sp.plus) "+" else if (sp.space) " " else "";
-    const x = if (upper) "0X" else "0x";
-    const pch: u8 = if (upper) 'P' else 'p';
-    var body: []const u8 = undefined;
-    // Zeros of the precision beyond the digits there are, and what follows.
-    var zeros: usize = 0;
-    var tail: []const u8 = "";
-    var tail_buf: [16]u8 = undefined;
-    if (std.math.isNan(v)) {
-        body = if (upper) "NAN" else "nan";
-    } else if (std.math.isInf(v)) {
-        body = if (upper) "INF" else "inf";
-    } else if (v == 0) {
-        var w: std.Io.Writer = .fixed(&buf);
-        w.writeAll(x) catch {};
-        w.writeByte('0') catch {};
-        const p = sp.precision orelse 0;
-        if (p > 0 or sp.alt) w.writeByte('.') catch {};
-        zeros = p;
-        tail = std.fmt.bufPrint(&tail_buf, "{c}+0", .{pch}) catch unreachable;
-        body = w.buffered();
-    } else {
-        const bits: u80 = @bitCast(@abs(v));
-        var sig: u64 = @truncate(bits);
-        var e2: i32 = @as(i32, @intCast((bits >> 64) & 0x7fff)) - 16383;
-        if (e2 == -16383) {
-            // Pseudo-denormal range: normalise so the top bit is set.
-            const sh: u6 = @intCast(@clz(sig));
-            sig <<= sh;
-            e2 = -16382 - @as(i32, sh);
-        }
-        var first: u64 = sig >> 60;
-        var frac: u64 = sig & ((@as(u64, 1) << 60) - 1);
-        var exp: i32 = e2 - 3;
-        var ndig: usize = 15;
-        if (sp.precision) |p| {
-            if (p < 15) {
-                const drop: u6 = @intCast((15 - p) * 4);
-                const half: u64 = @as(u64, 1) << (drop - 1);
-                const rem = frac & ((@as(u64, 1) << drop) - 1);
-                frac >>= drop;
-                const odd = if (p == 0) (first & 1) == 1 else (frac & 1) == 1;
-                if (rem > half or (rem == half and odd)) frac += 1;
-                if (p == 0) {
-                    if (frac != 0) {
-                        first += 1;
-                        frac = 0;
-                    }
-                } else if (frac >> @as(u6, @intCast(p * 4)) != 0) {
-                    frac = 0;
-                    first += 1;
-                }
-                if (first == 16) { // carried out of the top digit: 0x10 renormalises to 0x1
-                    first = 1;
-                    exp += 4;
-                }
-                ndig = p;
-            }
-        }
-        var digs: [32]u8 = undefined;
-        const alpha = if (upper) "0123456789ABCDEF" else "0123456789abcdef";
-        for (0..ndig) |k| {
-            const sh: u6 = @intCast((ndig - 1 - k) * 4);
-            digs[k] = alpha[@intCast((frac >> sh) & 0xf)];
-        }
-        var dl: usize = ndig;
-        if (sp.precision == null) {
-            while (dl > 0 and digs[dl - 1] == '0') dl -= 1;
-        }
-        var w: std.Io.Writer = .fixed(&buf);
-        w.writeAll(x) catch {};
-        w.print("{c}", .{alpha[@intCast(first)]}) catch {};
-        const extra = if (sp.precision) |p| (if (p > 15) p - 15 else 0) else 0;
-        if (dl > 0 or extra > 0 or sp.alt) w.writeByte('.') catch {};
-        w.writeAll(digs[0..dl]) catch {};
-        zeros = extra;
-        tail = std.fmt.bufPrint(&tail_buf, "{c}{s}{d}", .{ pch, if (exp < 0) "-" else "+", @abs(exp) }) catch unreachable;
-        body = w.buffered();
-    }
-    padHex(st, sign, body, zeros, tail, sp);
-}
-
-fn padHex(st: *State, sign: []const u8, body: []const u8, zeros: usize, tail: []const u8, sp: Spec) void {
-    const len = sign.len + body.len +| zeros +| tail.len;
-    const fill = if (sp.width > len) sp.width - len else 0;
-    const finite = body.len > 1 and body[0] == '0';
-    if (!sp.left and !(sp.zero and finite)) for (0..fill) |_| st.out.writeByte(' ');
-    st.out.write(sign);
-    if (sp.zero and finite and !sp.left) {
-        // zeros go after the 0x prefix
-        st.out.write(body[0..2]);
-        for (0..fill) |_| st.out.writeByte('0');
-        st.out.write(body[2..]);
-    } else st.out.write(body);
-    for (0..zeros) |_| st.out.writeByte('0');
-    st.out.write(tail);
-    if (sp.left) for (0..fill) |_| st.out.writeByte(' ');
-}

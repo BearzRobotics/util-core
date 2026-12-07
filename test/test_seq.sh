@@ -143,4 +143,22 @@ run_cmp "-0 with -s"             -s, -0 2
 run_cmp "-0 with -f"             -f '%.2f' -0.0 1
 run_cmp "-0 as LAST"             1 -1 -0
 
+printf "\n[ -f %%a, and long double precision ]\n"
+for f in %a %A %.0a %.3a %.20a %#a %#.0a '%20a|' '%-20a|' %020a %+a '% a' 'x%Lay' %%%a; do
+    run_cmp "seq -f $f" -f "$f" 1 1 3
+done
+for v in 0 -0 0.1 -1.5 255 1e300 1e-4900 1e4900 0xf.8p0 0xf.f8p0 0x8.8p0 0x9.8p0 0x1p-16445 0x1p-16390; do
+    for f in %a %.0a %.1a %010a; do
+        run_cmp "seq -f $f $v" -f $f -- $v 1 $v
+    done
+done
+run_cmp "seq -f %a steps of 0.1" -f %a 0 0.1 0.5
+run_cmp "seq -f %.20f 0.1"       -f %.20f 0 0.1 1
+run_cmp "seq -f %.0f past 2^53"  -f %.0f 9007199254740992 1 9007199254740996
+run_cmp "seq hex operands %g"    0x1p62 1 0x1p62
+for a in "0x8 1 0xb" "8 0x1 11" "8 1 0xb" "0x8 11" "0x8.0 1 11" "8 0x1p0 11" "0x08 1 100" "1.5 0x1 10" "08 1 0x64" "0x1 0.25 2" "0x8.8 1 11" "1.50 1 0xa" "08 1 9" "1 009" "-05 1" "+05 1 7" ".5 1 2" "00.5 1 2" "010 1e0 11" "1. 2" "-0 2" "1.5e1 1 17" "1e-1 .1 .3" "100e-2 2" "1.250e2 1 127" "5 -1 -005"; do
+    run_cmp "seq -w $a" -w $a
+    run_cmp "seq $a" $a
+done
+
 print_summary

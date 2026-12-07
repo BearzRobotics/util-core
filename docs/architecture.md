@@ -16,9 +16,9 @@ with every structural change.
   multicall `util-core` holds all commands in 513 KB (ReleaseSmall).
 - Build: release modes strip command executables by default (`-Dstrip=false`
   keeps debug info); Debug builds are never stripped by default.
-- Commands implemented: 99, the full coreutils list minus the unix-only
+- Commands implemented: 106, the full coreutils list minus the unix-only
   utilities (which live in util-unix) plus the absorbed sed, grep, find, xargs,
-  tree, locate and updatedb. See `docs/status.md`.
+  tree, locate, updatedb, less, time and the diffutils. See `docs/status.md`.
 
 ## Layout
 
@@ -45,7 +45,9 @@ src/
   multicall.zig      entry point of the multicall executable
   test_all.zig       unit-test root
 test/                shell tests (test_<cmd>.sh, testlib.sh, run_all_tests.sh)
-docs/                this file, decisions/, manpages/
+  lib.zig            root of the `util_core` module
+  lib/<name>.zig     the logic of each command, as a library (decision 0004)
+docs/                this file, decisions/, manpages/, compatibility/
 ```
 
 ## Data flow
@@ -69,7 +71,8 @@ identically in both modes, and the same unit and shell tests cover both
 
 ## Build
 
-- `zig build` installs one executable per command plus `main`.
+- `zig build` installs one executable per command plus the multicall
+  `util-core`.
 - `-Dcommands=a,b` restricts the set; unknown names fail the build.
 - `exe.zig` receives its command through a generated `build_options` module;
   the multicall binary receives the enabled list the same way. Only commands
@@ -79,7 +82,7 @@ identically in both modes, and the same unit and shell tests cover both
   `src/commands.zig`.
 - Nothing in `build.zig` depends on the host OS; every command and the library
   build for Linux, macOS and Windows targets (see `docs/portability.md`).
-  OS facilities live only in `src/sys.zig` and `src/sys/other.zig`.
+  OS facilities live only in `src/sys.zig` and `src/sys/`.
 
 ## Conventions for command frontends
 
@@ -124,12 +127,12 @@ FFI:
   `CMP_LOCALE` (LC_ALL for both sides) and `ORACLE_OK=1` (skip the is-GNU probe).
 - Tests are not yet run for both dispatch modes (SPEC §11).
 
-## Known gaps
+## Continuous integration and releases
 
-- No CI; macOS is compile-checked only and Windows is only checked under wine by
-  `test/test_windows_wine.sh`.
-- Only the minimal `--help`/`--version` text exists; the version string is
-  `0.0.0-dev`.
+`.github/workflows/ci.yml` runs on pushes, `release.yml` on tags; see
+`docs/release.md`. macOS is compile-checked only. Windows is checked under wine
+(`test/test_windows_wine.sh`) and on a virtual machine
+(`test/test_windows_vm.sh`).
 
 ## Shared helpers added with the process commands
 
@@ -160,8 +163,10 @@ FFI:
 
 `build.zig` exports a `util_core` module (root `src/lib.zig`) for dependants:
 `dep.module("util_core")`. It re-exports `cli` (the `Context` every command
-takes), the command registry (`commands.get("echo")(ctx)`), `getopt`, `tz`,
-`strftime`, `datetime`, `fmt_float`, `posixre`, `hash`, `mode`, `fileinfo` (file metadata as
-data and the `--json` form of a stat result), `fsusage` and `diskusage` (file system and per-path disk usage as data, with their `--json` forms), `wordcount`, `dateinfo` and `digestinfo` (the same for wc, date and the checksum tools) and `json`. Everything
-else under `src/` is internal and may change. The module imports the `regex`
+takes), the command registry (`commands.get("echo")(ctx)`), shared modules
+(`getopt`, `tz`, `strftime`, `datetime`, `fmt_float`, `posixre`, `hash`,
+`mode`, `json`, `fileinfo`, `fsusage`, `diskusage`, `wordcount`, `dateinfo`,
+`digestinfo`) and one library per command from `src/lib/`. A command's library
+takes explicit options, allocator and writers; dependants such as dkman rely on
+these signatures, so change them by adding. The module imports the `regex`
 package, which the build wires in.

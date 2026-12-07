@@ -108,5 +108,17 @@ rm -f "$TEST_TMP/nohup.out"
 if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); echo "PASS script without a #! line"
 else FAIL=$((FAIL + 1)); echo "FAIL script without a #! line: GNU $exp, ours $act"; fi
 
+f=$(mktemp); printf 'A=1\0B=two words\0A=3\0' > "$f"
+run_expect "--env0-from with -i"        '' 'A=3\nB=two words\n' 0 -i --env0-from="$f"
+run_expect "--env0-from, -u and a pair" '' 'B=two words\nC=4\n' 0 -i -u A --env0-from="$f" C=4
+run_expect "--env0-from adds to the rest" 'Z=9\0' '9\n'      0 --env0-from=- printenv Z
+run_expect "--env0-from without a last NUL" 'Z=9' ''            125 --env0-from=-
+run_expect "--env0-from missing file"   '' ''                   125 --env0-from=/nosuch/env
+printf 'novalue\0' > "$f"
+run_expect "--env0-from entry without =" '' ''                  125 --env0-from="$f"
+rm -f "$f"
+run_cmp "env -u then -i"        -u HOME -i A=1
+run_cmp "env -v -u keeps going" -i -u HOME A=1
+
 print_summary
 [ "$FAIL" -eq 0 ]

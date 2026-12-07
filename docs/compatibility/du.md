@@ -12,6 +12,7 @@ Module `util_core.du` (`src/lib/du.zig`); the executable `src/commands/du.zig` i
 
 ## Supported options
 
+- `-A`: short for `--apparent-size` (9.12). Written from the 9.12 source; no 9.12 binary was run.
 - `-a, --all`: Write counts for all files, not just directories.
 - `--apparent-size, -b, --bytes`: Apparent sizes (`st_size` of regular files and symbolic links; 0 otherwise).
 - `-B, --block-size=SIZE, -k, -m, -h, --si`: Size units, including the `human-readable` and `si` specifications; DU_BLOCK_SIZE, BLOCK_SIZE and BLOCKSIZE are honoured.
@@ -29,6 +30,8 @@ Module `util_core.du` (`src/lib/du.zig`); the executable `src/commands/du.zig` i
 - `--help, --version`: Print help or version and exit.
 
 - `--json` (extension, not in GNU): one JSON array, one object per line, for every line `du` would print: `path`, `size` (bytes, null on overflow), `inodes`, `time` and `time_nsec` (the latest time under the path, per `--time`), `time_kind` and `total` (true for the `--total` line). Cannot be combined with `-h`, `--si`, `-k`, `-m`, `-B`, `-0` or `--time-style` (fixed units and format). `--threshold`, `-d`, `-s`, `-a`, `-S`, `-c`, `-x`, `-L`, `--exclude` and `--apparent-size`/`-b` apply as usual. Listed in `--help` as a non-GNU line. Rules: `docs/decisions/0003-json-output.md`.
+
+- `--chart[=N]` (extension, not in GNU): a dust-style picture of the N biggest entries, drawn by `src/lib/du_chart.zig` from the same scan (`Options.entries`). Off unless given.
 
 ## Supported behaviour
 
@@ -59,3 +62,7 @@ Per decision 0005 every departure from GNU is listed here.
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- A `'` before the block size groups digits as the locale does (Linux), as in `ls` and `df`.

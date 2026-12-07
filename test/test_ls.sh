@@ -476,4 +476,12 @@ for opts in -mi -li -S -t '-C -i' '-1 -s -i'; do
 done
 chmod 755 "$TEST_TMP/nox"
 
+# names in a UTF-8 locale
+mkdir -p "$TEST_TMP/utf8" && cd "$TEST_TMP/utf8" || exit 1
+touch A b 'é' '日本語' 'a b é' "it's é" "$(printf 'c1\302\205')" "$(printf 'nl\né')" "$(printf 'bad\377')" 'é́é́'
+for opts in "-1 -q" "-1 -b" "-m" "--quoting-style=shell-escape -C -w 40" "--quoting-style=shell-always -1" \
+    "--quoting-style=c -1" "--quoting-style=escape -1" "--quoting-style=shell -1 -q" "--quoting-style=literal -x -q -w 30" "-C -q -w 25"; do
+    CMP_LOCALE=C.UTF-8 run_cmp "UTF-8 $opts" $opts
+done
+
 cd /; print_summary

@@ -3,7 +3,7 @@
 # manual "du invocation", POSIX du. Both programs measure the same fixture.
 UTIL="du"
 . "$(dirname "$0")/testlib.sh"
-help_cmp
+HELP_SED='s/^  -A, --apparent-size /      --apparent-size /' help_cmp
 W="$(mktemp -d)"; cd "$W"
 export TZ=America/New_York
 mkdir -p t/a/b/c t/d t/empty "t/with space" t/.hid
@@ -282,4 +282,19 @@ for pat in 'a*' '*a' 'd*f1' 'a*/*' 'a/*' '*/f?' '?*1' '[ab]*' 'a?*b'; do
     run_cmp "exclude wildcard $pat" -a --exclude="$pat" $N
 done
 
-cd /; print_summary
+cd /; d=$(mktemp -d); printf 12345 > "$d/f"
+run_expect "-A is --apparent-size" '' "5\t$d/f\n" 0 -A -B1 "$d/f"
+rm -rf "$d"
+
+# --chart (not in GNU): the biggest entries, upwards to the start.
+mkdir -p "$TEST_TMP/chart/r/d"; head -c 6000 /dev/zero > "$TEST_TMP/chart/r/d/big"; head -c 10 /dev/zero > "$TEST_TMP/chart/r/d/tiny"; head -c 3000 /dev/zero > "$TEST_TMP/chart/r/f"
+chart=$(cd "$TEST_TMP/chart" && COLUMNS=40 LC_ALL=C "$BIN_DIR/du" -b --chart=4 r | sed 's/ *|[ #-]*|//')
+
+case $chart in
+*"3000 +-- f "*"6000 | +-- big "*"+-+ d"*"+-+ r"*"100%") PASS=$((PASS + 1)); echo "PASS --chart" ;;
+*) FAIL=$((FAIL + 1)); echo "FAIL --chart:"; echo "$chart" ;;
+esac
+if "$BIN_DIR/du" --chart --json >/dev/null 2>&1; then FAIL=$((FAIL + 1)); echo "FAIL --chart --json refused"
+else PASS=$((PASS + 1)); echo "PASS --chart --json refused"; fi
+
+print_summary

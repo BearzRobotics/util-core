@@ -20,6 +20,10 @@ pub const max_pos = std.math.maxInt(usize);
 
 pub const Mode = enum { bytes, fields };
 
+/// Fields separated by runs of blanks (cut -w) instead of by `delimiter`;
+/// `trimmed` ignores the blanks at both ends of a line.
+pub const Whitespace = enum { none, blanks, trimmed };
+
 pub const Options = struct {
     mode: Mode = .fields,
     /// Sorted, merged ranges, as returned by `parseList`.
@@ -28,6 +32,7 @@ pub const Options = struct {
     /// Input field delimiter (fields mode).
     delimiter: u8 = '\t',
     only_delimited: bool = false,
+    whitespace: Whitespace = .none,
     /// Output delimiter; null: the input delimiter (fields) or none (bytes).
     /// An empty string is a single NUL byte, as in GNU.
     output_delimiter: ?[]const u8 = null,
@@ -234,8 +239,14 @@ const Cutter = struct {
     /// Fields mode: the number of the current field.
     field: usize = 1,
     held: std.ArrayList(u8) = .empty,
+    /// With `whitespace`: blanks were seen that are not yet a delimiter, and
+    /// the line has had something else.
+    blanks: bool = false,
+    had_data: bool = false,
 
     fn startLine(c: *Cutter) void {
+        c.blanks = false;
+        c.had_data = false;
         c.started = false;
         c.pos = 0;
         c.ri = 0;
@@ -265,6 +276,8 @@ const Cutter = struct {
 
     fn endLine(c: *Cutter) void {
         defer c.startLine();
+        // Blanks at the end of a line leave an empty last field.
+        if (c.blanks and c.options.whitespace == .blanks) c.delimit();
         if (c.options.mode == .fields and c.field == 1) {
             // No delimiter in the line: all of it is printed, or none.
             if (c.options.only_delimited) return;
@@ -298,28 +311,55 @@ const Cutter = struct {
 
     fn fields(c: *Cutter, gpa: std.mem.Allocator, piece: []const u8) error{OutOfMemory}!void {
         var rest = piece;
+        if (c.options.whitespace != .none) {
+            while (rest.len > 0) {
+                const skip = std.mem.indexOfNone(u8, rest, " \t") orelse rest.len;
+                if (skip > 0) {
+                    c.blanks = true;
+                    rest = rest[skip..];
+                    continue;
+                }
+                const end = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
+                if (c.blanks and (c.had_data or c.options.whitespace == .blanks)) c.delimit();
+                c.blanks = false;
+                c.had_data = true;
+                try c.data(gpa, rest[0..end]);
+                rest = rest[end..];
+            }
+            return;
+        }
         while (true) {
             const end = std.mem.indexOfScalar(u8, rest, c.options.delimiter);
             const part = rest[0 .. end orelse rest.len];
-            if (c.field == 1) {
-                // Printed whatever follows, when it is selected and
-                // undelimited lines are not suppressed.
-                if (c.selected() and !c.options.only_delimited) c.out.write(part) else try c.held.appendSlice(gpa, part);
-            } else if (c.selected()) c.out.write(part);
+            try c.data(gpa, part);
             if (end == null) return;
-            if (c.field == 1) {
-                if (c.selected()) {
-                    c.out.write(c.held.items); // empty unless it had to wait
-                    c.printed_any = true;
-                }
-                c.held.clearRetainingCapacity();
-            }
-            c.field += 1;
+            c.delimit();
+            rest = rest[part.len + 1 ..];
+        }
+    }
+
+    /// Bytes of the current field.
+    fn data(c: *Cutter, gpa: std.mem.Allocator, part: []const u8) error{OutOfMemory}!void {
+        if (c.field == 1) {
+            // Printed whatever follows, when it is selected and undelimited
+            // lines are not suppressed.
+            if (c.selected() and !c.options.only_delimited) c.out.write(part) else try c.held.appendSlice(gpa, part);
+        } else if (c.selected()) c.out.write(part);
+    }
+
+    /// The current field has ended.
+    fn delimit(c: *Cutter) void {
+        if (c.field == 1) {
             if (c.selected()) {
-                if (c.printed_any) c.out.write(c.odelim);
+                c.out.write(c.held.items); // empty unless it had to wait
                 c.printed_any = true;
             }
-            rest = rest[part.len + 1 ..];
+            c.held.clearRetainingCapacity();
+        }
+        c.field += 1;
+        if (c.selected()) {
+            if (c.printed_any) c.out.write(c.odelim);
+            c.printed_any = true;
         }
     }
 };

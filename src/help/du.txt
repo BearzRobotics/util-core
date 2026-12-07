@@ -5,7 +5,7 @@ Summarize device usage of the set of FILEs, recursively for directories.
 Mandatory arguments to long options are mandatory for short options too.
   -0, --null            end each output line with NUL, not newline
   -a, --all             write counts for all files, not just directories
-      --apparent-size   print apparent sizes rather than device usage; although
+  -A, --apparent-size   print apparent sizes rather than device usage; although
                           the apparent size is usually smaller, it may be
                           larger due to holes in ('sparse') files, internal
                           fragmentation, indirect blocks, and the like
@@ -47,6 +47,7 @@ Mandatory arguments to long options are mandatory for short options too.
       --exclude=PATTERN    exclude files that match PATTERN
   -x, --one-file-system    skip directories on different file systems
       --json        print the result as JSON (not in GNU)
+      --chart[=N]   draw the N biggest files and directories (not in GNU)
       --help        display this help and exit
       --version     output version information and exit
 

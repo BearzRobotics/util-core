@@ -13,6 +13,7 @@
 const std = @import("std");
 const winpath = @import("../winpath.zig");
 const quotearg = @import("../quotearg.zig");
+const fu = @import("fu_common.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
@@ -299,7 +300,7 @@ fn outStrPad(out: *Sink, f: Flags, text: []const u8) void {
 }
 
 /// Write `name` in the QUOTING_STYLE in use, as gnulib quotearg (the port ls
-/// uses, which knows the C locale only). Escaping can make a name several
+/// uses). Escaping can make a name several
 /// times as long, so the writer must not have a fixed size.
 fn quoteName(s: *Ctx, name: []const u8, w: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!void {
     var style: quotearg.Style = .shell_escape_always;
@@ -308,7 +309,7 @@ fn quoteName(s: *Ctx, name: []const u8, w: *Io.Writer) (Io.Writer.Error || std.m
     }
     var quoted: std.ArrayList(u8) = .empty;
     defer quoted.deinit(s.env.gpa);
-    try quotearg.quote(&quoted, s.env.gpa, name, style, null);
+    try quotearg.quoteIn(&quoted, s.env.gpa, name, style, null, fu.localeIsUtf8(s.env));
     try w.writeAll(quoted.items);
 }
 

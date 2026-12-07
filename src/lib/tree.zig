@@ -2,7 +2,7 @@
 //! tree library: list directory contents in a tree-like format. Reference:
 //! tree 2.3.1 (Steve Baker et al.). Supported: the listing, sorting,
 //! filtering and information options, -C colours, -A/-S line drawing, -X/-J
-//! output. Not supported: -H HTML, --fromfile, --gitignore, --info,
+//! and -H output, --fromfile, --gitignore and --info. Not supported:
 //! hyperlinks.
 //!
 //! `run` walks the given roots and writes the listing (or the XML/JSON form)
@@ -23,6 +23,7 @@ const unicode = @import("../unicode.zig");
 const userdb = @import("../userdb.zig");
 const strftime = @import("../strftime.zig");
 const tzmod = @import("../tz.zig");
+const notes = @import("tree_notes.zig");
 const LX = std.os.linux;
 const Io = std.Io;
 
@@ -90,6 +91,34 @@ pub const Options = struct {
     utf8_locale: bool = false,
     use_utf8_lines: bool = false,
     entity_lines: bool = false,
+    /// -H: write the listing as an HTML page (with `mode` .text).
+    html: ?Html = null,
+    /// --fromfile, --fromtabfile: the operands are files that list the tree
+    /// ("." is standard input), one path a line or indented with tabs.
+    from: From = .filesystem,
+    /// --fflinks: "name -> target" in such a file is a link.
+    from_links: bool = false,
+    /// --gitignore: leave out what the .gitignore files ignore.
+    gitignore: bool = false,
+    /// --gitfile: more files of ignore rules, for the whole tree.
+    ignore_files: []const []const u8 = &.{},
+    /// --info: show the comments of .info files.
+    info: bool = false,
+    /// --infofile: more files of comments, for the whole tree.
+    info_files: []const []const u8 = &.{},
+};
+
+pub const From = enum { filesystem, paths, tabs };
+
+pub const Html = struct {
+    /// Put before each path to make its link; a leading '-' also drops the
+    /// start directory from the links.
+    base: []const u8,
+    title: []const u8 = "Directory Tree",
+    links: bool = true,
+    /// What replaces the page's own beginning and end.
+    intro: ?[]const u8 = null,
+    outro: ?[]const u8 = null,
 };
 
 pub const Entry = struct {
@@ -103,6 +132,8 @@ pub const Entry = struct {
     /// The directory it was listed in, held open; null for an operand.
     /// `name` is relative to it.
     at: ?*dirat.Level = null,
+    /// From a .info file.
+    comment: ?[]const u8 = null,
 };
 
 /// Open the directory `e` as `level`, from the directory it was listed in and
@@ -110,7 +141,8 @@ pub const Entry = struct {
 /// made to lead elsewhere is refused, so that the listing stays in the tree
 /// that was named. `path` is only a name for messages, but one too long to
 /// name a file is not entered, as in tree.
-noinline fn openDirectory(level: *dirat.Level, e: *const Entry) ?LX.E {
+noinline fn openDirectory(t: *T, level: *dirat.Level, e: *const Entry) ?LX.E {
+    if (t.o.from != .filesystem) return null;
     if (e.path.len >= std.fs.max_path_bytes) return .NAMETOOLONG;
     // An operand may be a link; below it, only what was listed as one.
     const follow = e.at == null or e.lst.isLink();
@@ -120,6 +152,7 @@ noinline fn openDirectory(level: *dirat.Level, e: *const Entry) ?LX.E {
 /// Give back a directory opened by `openDirectory`. When its parent cannot be
 /// had back (moved meanwhile), what is left of the parent shows as unreadable.
 fn closeDirectory(t: *T, level: *dirat.Level) void {
+    if (t.o.from != .filesystem) return;
     if (dirat.leave(level) != null) t.exit_code = 2;
 }
 
@@ -144,11 +177,304 @@ const T = struct {
     total_du: u64 = 0,
     json_err: bool = false,
     visited: std.ArrayList(struct { dev: u64, ino: u64 }) = .empty,
+    /// What is kept for one start point: ignore rules, comments, the tree
+    /// read from a file.
+    arena: std.heap.ArenaAllocator = undefined,
+    /// The start point as its entries' paths begin.
+    base: []const u8 = "",
+    /// Rules from above the start point, each with the way from their
+    /// directory down to it.
+    outer: std.ArrayList(Outer) = .empty,
+    /// The rules and comments of each directory, by its path from the start.
+    directories: std.StringHashMapUnmanaged(Notes) = .empty,
+    /// --infofile.
+    shared: []const notes.Comment = &.{},
+    /// --fromfile.
+    virtual: ?*Node = null,
 
     fn nomem(t: *T) void {
         t.oom = true;
     }
 };
+
+const Outer = struct { rules: []const notes.Rule, prefix: []const u8 };
+const Notes = struct { rules: []const notes.Rule = &.{}, comments: []const notes.Comment = &.{} };
+
+// ------------------------------------------------- ignore rules and comments
+
+const notes_limit: Io.Limit = .limited(1 << 20);
+
+fn readNote(t: *T, comptime fmt: []const u8, args: anytype) ?[]const u8 {
+    const a = t.arena.allocator();
+    const path = std.fmt.allocPrint(a, fmt, args) catch {
+        t.nomem();
+        return null;
+    };
+    return Io.Dir.cwd().readFileAlloc(t.env.io, path, a, notes_limit) catch null;
+}
+
+fn parseRules(t: *T, text: ?[]const u8) []const notes.Rule {
+    var list: std.ArrayList(notes.Rule) = .empty;
+    if (text) |x| notes.parseIgnore(t.arena.allocator(), x, &list) catch t.nomem();
+    return list.items;
+}
+
+fn parseComments(t: *T, text: ?[]const u8, list: *std.ArrayList(notes.Comment)) void {
+    if (text) |x| notes.parseInfo(t.arena.allocator(), x, list) catch t.nomem();
+}
+
+/// Forget the last start point and learn what holds for all of `root`.
+fn startNotes(t: *T, root: []const u8) void {
+    _ = t.arena.reset(.free_all);
+    t.outer = .empty;
+    t.directories = .empty;
+    t.shared = &.{};
+    t.virtual = null;
+    t.base = if (root.len > 1 and winpath.isSep(root[root.len - 1])) root[0 .. root.len - 1] else root;
+    const a = t.arena.allocator();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real: ?[]const u8 = blk: {
+        if (t.o.from != .filesystem or !(t.o.info or t.o.gitignore)) break :blk null;
+        const len = Io.Dir.cwd().realPathFile(t.env.io, root, &buf) catch break :blk null;
+        break :blk a.dupe(u8, buf[0..len]) catch null;
+    };
+    if (t.o.info) {
+        // A start without a .info of its own takes the nearest one above it,
+        // with its patterns read from the start, as in tree.
+        var list: std.ArrayList(notes.Comment) = .empty;
+        var above = real;
+        while (above) |dir| : (above = std.fs.path.dirname(dir)) {
+            const text = readNote(t, "{s}/.info", .{dir}) orelse continue;
+            if (dir.len < real.?.len) parseComments(t, text, &list);
+            break;
+        }
+        for (t.o.info_files) |f| parseComments(t, readNote(t, "{s}", .{f}), &list);
+        t.shared = list.items;
+    }
+    if (!t.o.gitignore or t.o.from != .filesystem) return;
+    // Lowest first: the given files, the repository's exclude file, then the
+    // .gitignore files from the repository's top down to here.
+    for (t.o.ignore_files) |f| t.outer.append(a, .{ .rules = parseRules(t, readNote(t, "{s}", .{f})), .prefix = "" }) catch t.nomem();
+    const start = real orelse return;
+    var above: std.ArrayList(Outer) = .empty;
+    var dir: []const u8 = start;
+    while (true) {
+        const prefix = if (dir.len == start.len) "" else std.mem.trimStart(u8, start[dir.len..], "/\\");
+        const in_repository = blk: {
+            const git = std.fmt.allocPrint(a, "{s}/.git", .{dir}) catch break :blk false;
+            Io.Dir.cwd().access(t.env.io, git, .{}) catch break :blk false;
+            break :blk true;
+        };
+        // The start's own .gitignore is read when it is listed.
+        if (dir.len < start.len) above.append(a, .{ .rules = parseRules(t, readNote(t, "{s}/.gitignore", .{dir})), .prefix = prefix }) catch t.nomem();
+        if (in_repository) {
+            t.outer.append(a, .{ .rules = parseRules(t, readNote(t, "{s}/.git/info/exclude", .{dir})), .prefix = prefix }) catch t.nomem();
+            break;
+        }
+        dir = std.fs.path.dirname(dir) orelse break;
+    }
+    if (t.env.getenv("GIT_DIR")) |g| t.outer.append(a, .{ .rules = parseRules(t, readNote(t, "{s}/info/exclude", .{g})), .prefix = "" }) catch t.nomem();
+    var i = above.items.len;
+    while (i > 0) {
+        i -= 1;
+        t.outer.append(a, above.items[i]) catch t.nomem();
+    }
+}
+
+/// The path of `path` below the start point, "" for the start itself.
+fn belowStart(t: *const T, path: []const u8) []const u8 {
+    if (path.len <= t.base.len) return "";
+    return std.mem.trimStart(u8, path[t.base.len..], "/\\");
+}
+
+/// Read the rules and comments of the directory at `path` before the first
+/// time it is listed.
+fn learnDirectory(t: *T, path: []const u8) void {
+    if (t.o.from != .filesystem or !(t.o.gitignore or t.o.info)) return;
+    const key = belowStart(t, path);
+    if (t.directories.contains(key)) return;
+    const a = t.arena.allocator();
+    var n: Notes = .{};
+    if (t.o.gitignore) n.rules = parseRules(t, readNote(t, "{s}/.gitignore", .{path}));
+    if (t.o.info) {
+        var list: std.ArrayList(notes.Comment) = .empty;
+        parseComments(t, readNote(t, "{s}/.info", .{path}), &list);
+        n.comments = list.items;
+    }
+    t.directories.put(a, a.dupe(u8, key) catch return t.nomem(), n) catch t.nomem();
+}
+
+/// Whether the last rule that speaks of the entry says to leave it out.
+fn gitIgnored(t: *T, path: []const u8, is_dir: bool) bool {
+    const rel = belowStart(t, path);
+    var ignore = false;
+    const apply = struct {
+        fn go(rules: []const notes.Rule, p: []const u8, dir: bool, out: *bool) void {
+            for (rules) |r| {
+                if (notes.ruleMatches(r, p, dir)) out.* = !r.negated;
+            }
+        }
+    }.go;
+    for (t.outer.items) |o| {
+        if (o.prefix.len == 0) {
+            apply(o.rules, rel, is_dir, &ignore);
+        } else {
+            const full = std.fmt.allocPrint(t.gpa, "{s}/{s}", .{ o.prefix, rel }) catch {
+                t.nomem();
+                continue;
+            };
+            defer t.gpa.free(full);
+            apply(o.rules, full, is_dir, &ignore);
+        }
+    }
+    // The directories from the start down to the entry's own.
+    var end: usize = 0;
+    while (true) {
+        if (t.directories.get(rel[0..end])) |n| apply(n.rules, rel[if (end == 0) 0 else end + 1..], is_dir, &ignore);
+        end = std.mem.indexOfScalarPos(u8, rel, if (end == 0) 0 else end + 1, '/') orelse break;
+    }
+    return ignore;
+}
+
+/// The comment for the entry at `path`: from the nearest .info that has one.
+fn commentFor(t: *T, path: []const u8) ?[]const u8 {
+    const rel = belowStart(t, path);
+    const find = struct {
+        fn go(list: []const notes.Comment, p: []const u8) ?[]const u8 {
+            for (list) |c| for (c.patterns) |pat| {
+                if (notes.matchPath(pat, p)) return c.text;
+            };
+            return null;
+        }
+    }.go;
+    var end = std.mem.lastIndexOfScalar(u8, rel, '/') orelse 0;
+    while (true) {
+        if (t.directories.get(rel[0..end])) |n| {
+            if (find(n.comments, rel[if (end == 0) 0 else end + 1..])) |c| return c;
+        }
+        if (end == 0) break;
+        end = std.mem.lastIndexOfScalar(u8, rel[0..end], '/') orelse 0;
+    }
+    return find(t.shared, rel);
+}
+
+// ------------------------------------------------------ a tree from a file
+
+const Node = struct {
+    children: std.StringArrayHashMapUnmanaged(*Node) = .empty,
+    /// Named with a trailing '/'.
+    directory: bool = false,
+    target: ?[]const u8 = null,
+
+    fn child(n: *Node, a: std.mem.Allocator, name: []const u8) !*Node {
+        const got = try n.children.getOrPut(a, name);
+        if (!got.found_existing) {
+            got.value_ptr.* = try a.create(Node);
+            got.value_ptr.*.* = .{};
+        }
+        return got.value_ptr.*;
+    }
+};
+
+/// Build the tree that `name` lists. False when it cannot be read.
+fn readListing(t: *T, name: []const u8) bool {
+    const a = t.arena.allocator();
+    const text = blk: {
+        const stdin = std.mem.eql(u8, name, ".");
+        const file = if (stdin) Io.File.stdin() else Io.Dir.cwd().openFile(t.env.io, name, .{ .allow_directory = false }) catch return false;
+        defer if (!stdin) file.close(t.env.io);
+        var data: std.ArrayList(u8) = .empty;
+        var chunk: [1 << 14]u8 = undefined;
+        while (true) {
+            const n = common.readChunk(t.env.io, file, &chunk) catch return false;
+            if (n == 0) break :blk data.items;
+            data.appendSlice(a, chunk[0..n]) catch {
+                t.nomem();
+                return false;
+            };
+        }
+    };
+    const root = a.create(Node) catch return false;
+    root.* = .{};
+    buildListing(a, root, text, t.o.from, t.o.from_links) catch t.nomem();
+    t.virtual = root;
+    return true;
+}
+
+fn buildListing(a: std.mem.Allocator, root: *Node, text: []const u8, from: From, links: bool) !void {
+    var stack: std.ArrayList(*Node) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        var line = std.mem.trimEnd(u8, raw, "\r");
+        var depth: usize = 0;
+        if (from == .tabs) {
+            while (depth < line.len and line[depth] == '\t') depth += 1;
+            line = line[depth..];
+        }
+        if (line.len == 0) continue;
+        var target: ?[]const u8 = null;
+        if (links) if (std.mem.indexOf(u8, line, " -> ")) |i| {
+            target = line[i + 4 ..];
+            line = line[0..i];
+        };
+        var node = if (from == .tabs and depth > 0 and stack.items.len > 0) stack.items[@min(depth, stack.items.len) - 1] else root;
+        var parts = std.mem.splitScalar(u8, line, '/');
+        while (parts.next()) |part| {
+            if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+            node = try node.child(a, part);
+        }
+        if (node == root) continue;
+        if (std.mem.endsWith(u8, line, "/")) node.directory = true;
+        if (target) |tg| node.target = tg;
+        if (from == .tabs) {
+            stack.shrinkRetainingCapacity(@min(depth, stack.items.len));
+            try stack.append(a, node);
+        }
+    }
+}
+
+fn nodeAt(t: *T, path: []const u8) ?*Node {
+    var node = t.virtual orelse return null;
+    var parts = std.mem.tokenizeScalar(u8, belowStart(t, path), '/');
+    while (parts.next()) |part| node = node.children.get(part) orelse return null;
+    return node;
+}
+
+fn listVirtual(t: *T, path: []const u8) ?[]Entry {
+    const node = nodeAt(t, path) orelse return null;
+    const base = if (path.len > 1 and winpath.isSep(path[path.len - 1])) path[0 .. path.len - 1] else path;
+    var list: std.ArrayList(Entry) = .empty;
+    for (node.children.keys(), node.children.values()) |name, c| {
+        if (!t.o.all and name[0] == '.') continue;
+        const is_dir = c.directory or c.children.count() > 0;
+        var lst = std.mem.zeroes(sys.FileStat);
+        lst.mode = if (c.target != null) 0o120777 else if (is_dir) 0o040000 else 0o100000;
+        var st = lst;
+        if (c.target != null) st.mode = 0o100000;
+        const entry: Entry = .{
+            .name = t.gpa.dupe(u8, name) catch continue,
+            .path = std.fmt.allocPrint(t.gpa, "{s}/{s}", .{ base, name }) catch continue,
+            .lst = lst,
+            .st = st,
+            .is_dir = is_dir,
+            .target = if (c.target) |tg| t.gpa.dupe(u8, tg) catch null else null,
+        };
+        list.append(t.gpa, entry) catch t.nomem();
+    }
+    return list.toOwnedSlice(t.gpa) catch {
+        t.nomem();
+        return null;
+    };
+}
+
+fn sortEntries(t: *T, items: []Entry) void {
+    if (t.o.sort == .none and !t.o.dirsfirst and !t.o.filesfirst) return;
+    std.mem.sort(Entry, items, t, struct {
+        fn lt(tt: *T, a: Entry, b: Entry) bool {
+            return lessThan(tt, a, b);
+        }
+    }.lt);
+}
 
 const Colors = struct {
     di: []const u8 = "01;34",
@@ -446,6 +772,12 @@ fn lessThan(t: *T, a: Entry, b: Entry) bool {
 }
 
 noinline fn listDir(t: *T, level: *dirat.Level, path: []const u8, err: *LX.E) ?[]Entry {
+    if (t.o.from != .filesystem) {
+        const items = listVirtual(t, path) orelse return null;
+        sortEntries(t, items);
+        return items;
+    }
+    learnDirectory(t, path);
     const raw = sys.readDirNamesFd(t.gpa, level.fd, err) orelse return null;
     defer {
         for (raw) |x| t.gpa.free(x.name);
@@ -493,19 +825,20 @@ noinline fn listDir(t: *T, level: *dirat.Level, path: []const u8, err: *LX.E) ?[
             if (target) |tg| t.gpa.free(tg);
             continue;
         };
-        list.append(t.gpa, .{ .name = name, .path = child, .lst = lst, .st = st, .is_dir = is_dir, .target = target, .at = level }) catch t.nomem();
+        if (t.o.gitignore and gitIgnored(t, child, lst.isDir())) {
+            t.gpa.free(name);
+            t.gpa.free(child);
+            if (target) |tg| t.gpa.free(tg);
+            continue;
+        }
+        const comment = if (t.o.info) commentFor(t, child) else null;
+        list.append(t.gpa, .{ .name = name, .path = child, .lst = lst, .st = st, .is_dir = is_dir, .target = target, .at = level, .comment = comment }) catch t.nomem();
     }
     const items = list.toOwnedSlice(t.gpa) catch {
         t.nomem();
         return null;
     };
-    if (t.o.sort != .none or t.o.dirsfirst or t.o.filesfirst) {
-        std.mem.sort(Entry, items, t, struct {
-            fn lt(tt: *T, a: Entry, b: Entry) bool {
-                return lessThan(tt, a, b);
-            }
-        }.lt);
-    }
+    sortEntries(t, items);
     return items;
 }
 
@@ -532,7 +865,7 @@ fn passes(t: *T, e: *const Entry) bool {
 
 fn hasVisible(t: *T, dir: *const Entry, level: i64, unf: bool) bool {
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, dir) != null) return false;
+    if (openDirectory(t, &below, dir) != null) return false;
     defer closeDirectory(t, &below);
     var err: LX.E = .SUCCESS;
     const items = listDir(t, &below, dir.path, &err) orelse return false;
@@ -549,9 +882,17 @@ fn hasVisible(t: *T, dir: *const Entry, level: i64, unf: bool) bool {
 const Frame = struct { last: bool };
 
 fn putIndent(t: *T, frames: []const Frame) void {
+    if (t.o.no_indent) return;
+    for (frames) |f| putStem(t, f.last);
+}
+
+/// One level of indentation: the line past an entry that has more after it.
+fn putStem(t: *T, last: bool) void {
     const o = &t.o;
-    if (o.no_indent) return;
-    for (frames) |f| {
+    const f: Frame = .{ .last = last };
+    if (o.html != null) {
+        put(t, if (f.last) "&nbsp;&nbsp;&nbsp;&nbsp;" else if (o.use_utf8_lines) "\xe2\x94\x82\xc2\xa0\xc2\xa0&nbsp;" else "|  &nbsp;");
+    } else {
         if (o.ansi) {
             if (f.last) put(t, "    ") else put(t, "\x1b(0x  \x1b(B ");
         } else if (o.cp437) {
@@ -564,10 +905,29 @@ fn putIndent(t: *T, frames: []const Frame) void {
     }
 }
 
+/// The comment of an entry, on lines of its own under it.
+fn putComment(t: *T, text: []const u8, frames: []const Frame, last: bool) void {
+    const count = std.mem.count(u8, text, "\n") + 1;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var i: usize = 0;
+    while (lines.next()) |line| : (i += 1) {
+        for (frames) |f| putStem(t, f.last);
+        putStem(t, last);
+        put(t, " ");
+        put(t, if (!t.o.use_utf8_lines or t.o.ansi or t.o.cp437) "[ " else if (count == 1) "{ " else if (i == 0) "\u{23a7} " else if (i + 1 == count) "\u{23a9} " else if (i == 1) "\u{23a8} " else "\u{23aa} ");
+        put(t, line);
+        put(t, "\n");
+    }
+}
+
 fn putConnector(t: *T, last: bool) void {
     const o = &t.o;
     if (o.no_indent) return;
-    if (o.ansi) {
+    if (o.html != null) {
+        if (o.use_utf8_lines) {
+            put(t, if (last) "\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80&nbsp;" else "\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80&nbsp;");
+        } else put(t, if (last) "`--&nbsp;" else "|--&nbsp;");
+    } else if (o.ansi) {
         put(t, if (last) "\x1b(0mqq\x1b(B " else "\x1b(0tqq\x1b(B ");
     } else if (o.cp437) {
         put(t, if (last) "\xc0\xc4\xc4 " else "\xc3\xc4\xc4 ");
@@ -618,7 +978,7 @@ fn sizeBelow(t: *T, e: *Entry, level: i64, unf: bool) u64 {
     if (e.lst.isLink() and seen(t, e.st.?)) return total;
     visit(t, e.lst, e.st);
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, e) != null) return total;
+    if (openDirectory(t, &below, e) != null) return total;
     defer closeDirectory(t, &below);
     var err: LX.E = .SUCCESS;
     const items = listDir(t, &below, e.path, &err) orelse return total;
@@ -641,7 +1001,125 @@ fn freeEntries(t: *T, items: []Entry) void {
     t.gpa.free(items);
 }
 
+// ------------------------------------------------------------------ HTML
+
+/// A path as part of a link. Unlike tree, '"', '<', '>', '%' and bytes beyond
+/// ASCII are encoded too, so that a name cannot end the attribute and the
+/// link leads to the file.
+fn putUrl(t: *T, path: []const u8) void {
+    for (path) |c| {
+        if (c < 0x20 or c >= 0x7f or std.mem.indexOfScalar(u8, "!#$%&'()*+,:;=?@[]\"<>", c) != null) {
+            putFmt(t, "%{X:0>2}", .{c});
+        } else put(t, &.{c});
+    }
+}
+
+fn htmlClass(e: *const Entry) []const u8 {
+    const s = e.st orelse return "LINK";
+    return switch (s.mode & 0o170000) {
+        0o040000 => "DIR",
+        0o010000 => "FIFO",
+        0o140000 => "SOCK",
+        0o020000 => "CHAR",
+        0o060000 => "BLOCK",
+        0o120000 => "LINK",
+        else => if (s.mode & 0o111 != 0) "EXEC" else "NORM",
+    };
+}
+
+/// The info fields and the linked name of one line.
+fn putHtmlName(t: *T, e: *const Entry, shown: []const u8, root: bool) void {
+    const h = t.o.html.?;
+    const before = t.out.items.len;
+    putInfo(t, e);
+    if (t.out.items.len > before) {
+        // Spaces in the fields are kept, and four follow the bracket.
+        const fields = t.gpa.dupe(u8, t.out.items[before .. t.out.items.len - 2]) catch return t.nomem();
+        defer t.gpa.free(fields);
+        t.out.shrinkRetainingCapacity(before);
+        for (fields) |c| {
+            if (c == ' ') put(t, "&nbsp;") else put(t, &.{c});
+        }
+        put(t, "&nbsp;&nbsp;&nbsp;&nbsp;");
+    }
+    put(t, "<a");
+    if (t.o.color) putFmt(t, " class=\"{s}\"", .{htmlClass(e)});
+    if (e.comment) |c| {
+        put(t, " title=\"");
+        xmlEsc(t, c);
+        put(t, "\"");
+    }
+    if (h.links) {
+        put(t, " href=\"");
+        const drop = std.mem.startsWith(u8, h.base, "-");
+        xmlEsc(t, if (drop) h.base[1..] else h.base);
+        if (drop) {
+            put(t, "/");
+            if (!root) putUrl(t, belowStart(t, e.path));
+        } else putUrl(t, e.path);
+        if (e.is_dir and !(root and (drop or t.o.from != .filesystem))) put(t, "/");
+        put(t, "\"");
+    }
+    put(t, ">");
+    xmlEsc(t, shown);
+    put(t, "</a>");
+}
+
+fn htmlHead(t: *T) void {
+    const h = t.o.html.?;
+    if (h.intro) |intro| return put(t, intro);
+    const utf8 = t.o.use_utf8_lines;
+    put(t, "<!DOCTYPE html>\n<html>\n<head>\n <meta http-equiv=\"Content-Type\" content=\"text/html; charset=");
+    put(t, if (utf8) "UTF-8" else "iso-8859-1");
+    put(t, "\">\n <meta name=\"Author\" content=\"Made by 'tree'\">\n <meta name=\"GENERATOR\" content=\"tree v2.3.1 ");
+    put(t, if (utf8) "\u{a9}" else "(c)");
+    put(t, " 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro\">\n <title>");
+    put(t, h.title);
+    put(t, "</title>\n" ++
+        \\ <style type="text/css">
+        \\  BODY { font-family : monospace, sans-serif;  color: black;}
+        \\  P { font-family : monospace, sans-serif; color: black; margin:0px; padding: 0px;}
+        \\  A:visited { text-decoration : none; margin : 0px; padding : 0px;}
+        \\  A:link    { text-decoration : none; margin : 0px; padding : 0px;}
+        \\  A:hover   { text-decoration: underline; background-color : yellow; margin : 0px; padding : 0px;}
+        \\  A:active  { margin : 0px; padding : 0px;}
+        \\  .VERSION { font-size: small; font-family : arial, sans-serif; }
+        \\  .NORM  { color: black;  }
+        \\  .FIFO  { color: purple; }
+        \\  .CHAR  { color: yellow; }
+        \\  .DIR   { color: blue;   }
+        \\  .BLOCK { color: yellow; }
+        \\  .LINK  { color: aqua;   }
+        \\  .SOCK  { color: fuchsia;}
+        \\  .EXEC  { color: green;  }
+        \\ </style>
+        \\</head>
+        \\<body>
+        \\
+    ++ "\t<h1>");
+    put(t, h.title);
+    put(t, "</h1><p>\n");
+}
+
+fn htmlFoot(t: *T) void {
+    if (t.o.html.?.outro) |outro| return put(t, outro);
+    const c: []const u8 = if (t.o.use_utf8_lines) "\u{a9}" else "(c)";
+    putFmt(t, "\t<hr>\n\t<p class=\"VERSION\">\n\t\t tree v2.3.1 {s} 1996 - 2026 by Steve Baker and Thomas Moore <br>\n\t\t HTML output hacked and copyleft {s} 1998 by Francesc Rocher <br>\n\t\t JSON output hacked and copyleft {s} 2014 by Florian Sesser <br>\n\t\t Charsets / OS/2 support {s} 2001 by Kyosuke Tokoro\n\t</p>\n</body>\n</html>\n", .{ c, c, c, c });
+}
+
 fn emitEntryText(t: *T, e: *const Entry, frames: []const Frame, last: bool, shown_name: []const u8, note: ?[]const u8) void {
+    if (t.o.html != null) {
+        if (!t.o.no_indent) put(t, "\t");
+        putIndent(t, frames);
+        putConnector(t, last);
+        putHtmlName(t, e, shown_name, false);
+        if (note) |n| {
+            put(t, "  ");
+            put(t, n);
+        }
+        put(t, "<br>\n");
+        return;
+    }
     putIndent(t, frames);
     putConnector(t, last);
     putInfo(t, e);
@@ -671,6 +1149,7 @@ fn emitEntryText(t: *T, e: *const Entry, frames: []const Frame, last: bool, show
         put(t, n);
     }
     put(t, "\n");
+    if (e.comment) |c| putComment(t, c, frames, last);
 }
 
 fn jsonEsc(t: *T, s: []const u8) void {
@@ -793,14 +1272,16 @@ fn loadDb(t: *T) void {
 
 fn canOpen(t: *T, e: *const Entry) bool {
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, e) != null) return false;
+    if (openDirectory(t, &below, e) != null) return false;
     closeDirectory(t, &below);
     return true;
 }
 
 fn countVisible(t: *T, e: *const Entry) i64 {
+    // tree applies --filelimit to directories only, not to listings.
+    if (t.o.from != .filesystem) return 0;
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, e) != null) return 0;
+    if (openDirectory(t, &below, e) != null) return 0;
     defer closeDirectory(t, &below);
     var err: LX.E = .SUCCESS;
     const rd = sys.readDirNamesFd(t.gpa, below.fd, &err) orelse return 0;
@@ -831,7 +1312,7 @@ fn visit(t: *T, lst: sys.FileStat, target: ?sys.FileStat) void {
 fn walk(t: *T, dir: *const Entry, level: i64, frames: *std.ArrayList(Frame), dev: u64, unf: bool) void {
     const o = &t.o;
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, dir) != null) return;
+    if (openDirectory(t, &below, dir) != null) return;
     defer closeDirectory(t, &below);
     var err: LX.E = .SUCCESS;
     const items = listDir(t, &below, dir.path, &err) orelse return;
@@ -893,7 +1374,7 @@ fn walk(t: *T, dir: *const Entry, level: i64, frames: *std.ArrayList(Frame), dev
 fn walkStruct(t: *T, dir: *const Entry, level: i64, indent: usize, json: bool, dev: u64) void {
     const o = &t.o;
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, dir) != null) return;
+    if (openDirectory(t, &below, dir) != null) return;
     defer closeDirectory(t, &below);
     var err: LX.E = .SUCCESS;
     const items = listDir(t, &below, dir.path, &err) orelse return;
@@ -925,7 +1406,7 @@ fn walkStruct(t: *T, dir: *const Entry, level: i64, indent: usize, json: bool, d
 /// Whether the directory `dir` holds anything that would be listed.
 noinline fn anyListed(t: *T, dir: *const Entry) bool {
     var below: dirat.Level = undefined;
-    if (openDirectory(&below, dir) != null) return false;
+    if (openDirectory(t, &below, dir) != null) return false;
     defer closeDirectory(t, &below);
     var err: LX.E = .SUCCESS;
     const items = listDir(t, &below, dir.path, &err) orelse return false;
@@ -960,6 +1441,11 @@ fn structEntry(t: *T, e: *Entry, indent: usize, json: bool, last: bool, descend:
         put(t, "\",\"name\":\"");
         jsonEsc(t, if (t.o.full_path) e.path else e.name);
         put(t, "\"");
+        if (e.comment) |c| {
+            put(t, ",\"info\":\"");
+            jsonEsc(t, c);
+            put(t, "\"");
+        }
         if (e.target) |tg| {
             put(t, ",\"target\":\"");
             jsonEsc(t, tg);
@@ -989,6 +1475,11 @@ fn structEntry(t: *T, e: *Entry, indent: usize, json: bool, last: bool, descend:
         put(t, " name=\"");
         xmlEsc(t, if (t.o.full_path) e.path else e.name);
         put(t, "\"");
+        if (e.comment) |c| {
+            put(t, " info=\"");
+            xmlEsc(t, c);
+            put(t, "\"");
+        }
         if (e.target) |tg| {
             put(t, " target=\"");
             xmlEsc(t, tg);
@@ -1077,7 +1568,9 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
         if (t.db_loaded) t.db.deinit();
         if (t.zone_loaded) t.zone.deinit();
         t.colors.ext.deinit(env.gpa);
+        t.arena.deinit();
     }
+    t.arena = .init(env.gpa);
     if (t.o.color) parseColors(&t);
     const now = Io.Timestamp.now(env.io, .real);
     t.now = @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s));
@@ -1087,13 +1580,25 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
 
     if (t.o.mode == .xml) put(&t, if (t.o.utf8_locale) "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tree>\n" else "<?xml version=\"1.0\"?>\n<tree>\n");
     if (t.o.mode == .json) put(&t, "[\n");
+    if (t.o.html != null) htmlHead(&t);
     for (roots, 0..) |root, ri| {
         var err: LX.E = .SUCCESS;
-        const lst = sys.fileStat(root, false, &err) orelse {
+        startNotes(&t, root);
+        const found: ?sys.FileStat = if (t.o.from == .filesystem) sys.fileStat(root, false, &err) else if (readListing(&t, root)) blk: {
+            // The start of a listing from a file is drawn as a file.
+            var fake = std.mem.zeroes(sys.FileStat);
+            fake.mode = 0o100000;
+            break :blk fake;
+        } else null;
+        const lst = found orelse {
             t.exit_code = 2;
             t.observer.emit(.{ .unreadable = root });
             switch (t.o.mode) {
-                .text => {
+                .text => if (t.o.html != null) {
+                    put(&t, "\t<a>");
+                    xmlEsc(&t, root);
+                    put(&t, "</a>  [error opening dir]<br>\n");
+                } else {
                     var nb: std.ArrayList(u8) = .empty;
                     defer nb.deinit(t.gpa);
                     escapeName(&t, root, &nb);
@@ -1114,9 +1619,7 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
         };
         var st: ?sys.FileStat = lst;
         if (lst.isLink()) st = sys.fileStat(root, true, &err);
-        const is_dir = if (st) |s| s.isDir() else false;
-        var target: ?[]const u8 = null;
-        _ = &target;
+        const is_dir = t.o.from != .filesystem or (if (st) |s| s.isDir() else false);
         var e = Entry{ .name = root, .path = root, .lst = if (st) |s| s else lst, .st = st, .is_dir = is_dir };
         const dev: u64 = (@as(u64, e.lst.dev_major) << 32) | e.lst.dev_minor;
         t.visited.clearRetainingCapacity();
@@ -1137,10 +1640,15 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                 var frames: std.ArrayList(Frame) = .empty;
                 defer frames.deinit(t.gpa);
                 // root line
-                putInfo(&t, &e);
-                const code = if (t.o.color) typeCode(&t, &e) else "";
-                putName(&t, &e, root, code);
-                if (t.o.classify) {
+                if (t.o.html != null) {
+                    if (!t.o.no_indent) put(&t, "\t");
+                    putHtmlName(&t, &e, root, true);
+                } else {
+                    putInfo(&t, &e);
+                    const code = if (t.o.color) typeCode(&t, &e) else "";
+                    putName(&t, &e, root, code);
+                }
+                if (t.o.classify and t.o.html == null) {
                     const c = classifyChar(&e);
                     if (c != 0) put(&t, &[_]u8{c});
                 }
@@ -1157,7 +1665,7 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                         t.dirs += 1;
                     }
                 }
-                put(&t, "\n");
+                put(&t, if (t.o.html != null) "<br>\n" else "\n");
                 if (is_dir and !skip_root) walk(&t, &e, 0, &frames, dev, t.o.matchdirs and t.o.patterns.len > 0 and matchList(&t, t.o.patterns, root));
                 if (is_dir and !skip_root and !root_unreadable and t.dirs + t.files > before_count) t.dirs += 1;
             },
@@ -1210,6 +1718,7 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
     // report
     switch (t.o.mode) {
         .text => if (!t.o.noreport) {
+            if (t.o.html != null) put(&t, "<br><br><p>\n");
             put(&t, "\n");
             if (t.o.du) {
                 var hb: std.ArrayList(u8) = .empty;
@@ -1245,6 +1754,10 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
             } else put(&t, "\n");
             put(&t, "]\n");
         },
+    }
+    if (t.o.html != null) {
+        if (!t.o.noreport) put(&t, "\n</p>\n");
+        htmlFoot(&t);
     }
     if (t.oom) return error.OutOfMemory;
     try writer.writeAll(t.out.items);

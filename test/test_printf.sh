@@ -234,4 +234,29 @@ for n in 2147483648 -2147483649 -9223372036854775808 9223372036854775808; do
 done
 pf '%.*d|' 2147483648 1
 pf '%.*d|' -9223372036854775808 1
+printf "\n[ %%a ]\n"
+for f in %a %A %.0a %.1a %.15a %.17a %#.0a %20a %-20a %020a %+a; do
+    for v in 0 -0 1 0.1 inf -inf nan 0xf.8p0 0xf.f8p0 0x8.8p0 0x1p-16445 0x1p-16390 1e4900; do
+        run_cmp "printf $f $v" "$f|\n" $v
+    done
+done
+
+# a character constant is a character in a UTF-8 locale
+for L in C C.UTF-8; do
+    CMP_LOCALE=$L run_cmp "$L constant" '%d %x %.1f\n' "'é" '"日' "'é"
+    CMP_LOCALE=$L run_cmp "$L constant with more" '%d\n' "'日本"
+    CMP_LOCALE=$L run_cmp "$L constant, bad byte" '%d\n' "'$(printf '\377')"
+done
+
+# digit grouping of the locale
+if make_locales en_US de_DE fr_FR; then
+    for l in en_US de_DE fr_FR; do
+        for v in 0 999 -1234567 123456789012; do
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l grouped integer $v" "[%'d|%'15d|%'-15d|%'015d|%'+i|%'.12d]\n" $v $v $v $v $v $v
+            CMP_LOCALE=$l.UTF-8 run_cmp "$l grouped float $v" "[%'f|%'.2f|%'15.1f|%'015.1f|%'-15.1f|%'g]\n" $v $v $v $v $v $v
+        done
+    done
+    drop_locales
+fi
+
 print_summary

@@ -15,6 +15,7 @@ const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const quotearg = @import("../quotearg.zig");
+const localedata = @import("../localedata.zig");
 const human = @import("../human.zig");
 const argmatch = @import("../argmatch.zig");
 const ls = @import("../lib/ls.zig");
@@ -446,6 +447,8 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
         }
     }
 
+    // Windows names are UTF-8 whether or not a locale is set.
+    opts.utf8 = cli.utf8Locale(ctx.environ, @import("builtin").os.tag == .windows);
     opts.qmark_funny_chars = if (hide_control_chars_opt < 0) (mode == .ls and stdout_tty) else hide_control_chars_opt != 0;
 
     var qs: i32 = quoting_style_opt;
@@ -476,10 +479,13 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
     if (opts.format == .long) {
         var style: []const u8 = time_style_option orelse (cli.getenv(ctx, "TIME_STYLE") orelse "locale");
         var posix_skipped = false;
-        while (std.mem.startsWith(u8, style, "posix-")) {
-            // hard_locale is false in the C locale: the style is ignored.
-            posix_skipped = true;
-            break;
+        // "posix-STYLE" is STYLE, except in the C locale, where it is ignored.
+        if (std.mem.startsWith(u8, style, "posix-")) {
+            var locale_arena = std.heap.ArenaAllocator.init(ctx.gpa);
+            defer locale_arena.deinit();
+            if (localedata.time(ctx.io, locale_arena.allocator(), ctx.environ) == null) {
+                posix_skipped = true;
+            } else while (std.mem.startsWith(u8, style, "posix-")) style = style["posix-".len..];
         }
         if (!posix_skipped) {
             if (style.len > 0 and style[0] == '+') {

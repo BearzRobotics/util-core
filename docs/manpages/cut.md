@@ -11,6 +11,15 @@ cut - remove sections from each line of files
 
 # OPTIONS
 
+-w, --whitespace-delimited[=trimmed]
+: A run of blanks separates fields (coreutils 9.12). `trimmed` ignores blanks at both ends of a line.
+
+-F LIST
+: `-f LIST` with `-w` and `-O ' '`.
+
+-O, --output-delimiter=STRING
+: Same as `--output-delimiter`.
+
 -b, --bytes=LIST
 : Select these bytes.
 
@@ -75,5 +84,5 @@ docs/compatibility/cut.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

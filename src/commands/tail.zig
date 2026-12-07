@@ -4,8 +4,10 @@
 //!
 //! Implemented: -n/-c with [+]NUM[suffix], -q, -v, -z, long options, the
 //! obsolete `-NUM[bcl][f]` first-argument form, and -f/--follow=descriptor|name,
-//! -F, --retry, -s, --pid for regular files (by polling). Not implemented (rejected
-//! with an error): --max-unchanged-stats.
+//! -F, --retry, -s, --pid for regular files (by polling). Every poll looks at the
+//! name again when following by name, so --max-unchanged-stats has nothing to
+//! do beyond checking its number. --debug (coreutils 9.12) says that polling
+//! is used.
 //!
 //! Strategy: a regular file named on the command line is read backwards from
 //! its end; other inputs (stdin, pipes) are streamed while holding only the
@@ -19,11 +21,12 @@ const tail = @import("../lib/tail.zig");
 const sys = @import("../sys.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "bytes", "lines", "follow", "quiet", "silent", "verbose", "zero-terminated", "sleep-interval", "pid", "retry", "max-unchanged-stats", "help", "version" };
+const long_names = [_][]const u8{ "bytes", "lines", "follow", "quiet", "silent", "verbose", "zero-terminated", "sleep-interval", "pid", "retry", "max-unchanged-stats", "help", "version", "debug" };
 
 pub fn main(ctx: cli.Context) u8 {
     var cfg: tail.Options = .{};
     var header: tail.Header = .auto;
+    var debug = false;
     const args = ctx.args;
     var i: usize = 0;
 
@@ -72,7 +75,12 @@ pub fn main(ctx: cli.Context) u8 {
                         0, 1 => if (!setCount(ctx, &cfg, k == 0, val)) return 1,
                         7 => if (!setSleep(ctx, &cfg, val)) return 1,
                         8 => if (!setPid(ctx, &cfg, val)) return 1,
-                        else => return unsupported(ctx, "--max-unchanged-stats"),
+                        else => {
+                            _ = numparse.parseInt(u64, val, 10) catch {
+                                cli.warn(ctx, "invalid maximum number of unchanged stats between opens: '{s}'", .{val});
+                                return 1;
+                            };
+                        },
                     }
                 },
                 2 => {
@@ -91,6 +99,7 @@ pub fn main(ctx: cli.Context) u8 {
                 6 => cfg.delimiter = 0,
                 9 => cfg.retry = true,
                 11 => return help(ctx),
+                13 => debug = true,
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -157,6 +166,7 @@ pub fn main(ctx: cli.Context) u8 {
         lib_inputs.append(ctx.gpa, in) catch return oom(ctx);
     }
 
+    if (debug and cfg.follow) cli.warn(ctx, "using polling mode", .{});
     cfg.header = header;
     if (cfg.follow and isPipeOrSocket(ctx, Io.File.stdout())) cfg.output = Io.File.stdout();
     var buf: [8192]u8 = undefined;
@@ -267,11 +277,6 @@ fn setPid(ctx: cli.Context, cfg: *tail.Options, text: []const u8) bool {
     return true;
 }
 
-fn unsupported(ctx: cli.Context, what: []const u8) u8 {
-    cli.warn(ctx, "{s} is not supported yet", .{what});
-    return 1;
-}
-
 fn oom(ctx: cli.Context) u8 {
     cli.warn(ctx, "out of memory", .{});
     return 1;
@@ -283,11 +288,17 @@ fn help(ctx: cli.Context) u8 {
         "With more than one FILE, precede each with a header giving the file name.\n\n" ++
         "  -c, --bytes=[+]NUM       output the last NUM bytes; or use -c +NUM to\n" ++
         "                             output starting with byte NUM of each file\n" ++
-        "  -f, --follow[=descriptor]  output appended data as the file grows\n" ++
+        "      --debug              say which method following uses\n" ++
+        "  -f, --follow[={name|descriptor}]\n" ++
+        "                           output appended data as the file grows\n" ++
+        "  -F                       same as --follow=name --retry\n" ++
         "  -n, --lines=[+]NUM       output the last NUM lines, instead of the last 10;\n" ++
         "                             or use -n +NUM to skip NUM-1 lines at the start\n" ++
+        "      --max-unchanged-stats=N\n" ++
+        "                           accepted: the name is checked at every poll\n" ++
         "      --pid=PID            with -f, terminate after process ID, PID dies\n" ++
         "  -q, --quiet, --silent    never output headers giving file names\n" ++
+        "      --retry              keep trying to open a file that is inaccessible\n" ++
         "  -s, --sleep-interval=N   with -f, sleep for approximately N seconds\n" ++
         "                             (default 1.0) between iterations\n" ++
         "  -v, --verbose            always output headers giving file names\n" ++

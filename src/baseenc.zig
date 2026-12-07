@@ -13,7 +13,7 @@ pub const Kind = lib.Kind;
 
 // -------------------------------------------------------------- front end
 
-const long_names = [_][]const u8{ "decode", "ignore-garbage", "wrap", "help", "version", "base64", "base64url", "base32", "base32hex", "base16", "base2msbf", "base2lsbf", "z85" };
+const long_names = [_][]const u8{ "decode", "ignore-garbage", "wrap", "help", "version", "base64", "base64url", "base32", "base32hex", "base16", "base2msbf", "base2lsbf", "z85", "base58" };
 
 /// `fixed` is the encoding of base64/base32; basenc passes null and takes it
 /// from an option.
@@ -77,7 +77,8 @@ pub fn main(ctx: cli.Context, fixed: ?Kind) u8 {
                 9 => kind = .base16,
                 10 => kind = .base2msbf,
                 11 => kind = .base2lsbf,
-                else => kind = .z85,
+                12 => kind = .z85,
+                else => kind = .base58,
             }
             continue;
         }
@@ -184,7 +185,7 @@ fn help(ctx: cli.Context, basenc: bool) u8 {
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n", .{
         ctx.name,
-        if (basenc) "      --base64 --base64url --base32 --base32hex --base16\n      --base2msbf --base2lsbf --z85   select the encoding\n" else "",
+        if (basenc) "      --base64 --base64url --base32 --base32hex --base16\n      --base2msbf --base2lsbf --z85 --base58   select the encoding\n" else "",
     }) catch return 1;
     return if (cli.writeStdout(ctx.io, text)) 0 else 1;
 }

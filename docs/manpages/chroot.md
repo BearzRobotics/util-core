@@ -17,7 +17,7 @@ Run a command with a different root directory.
 : Do not change directory to / (only allowed when NEWROOT is /).
 
 --userspec=USER[:GROUP], --groups=G,...
-: Accepted, but exit with status 125: not supported.
+: Run the command with this user and group, and these supplementary groups. Without `--groups` a known user gets the groups listed for them.
 
 --help, --version
 : Print help or version and exit.
@@ -48,8 +48,8 @@ See docs/compatibility/chroot.md for details.
 
 # LIMITATIONS
 
-- `--userspec` and `--groups` are not implemented.
-- Needs CAP_SYS_CHROOT. The privileged path (running a command inside the new root) was not exercised on the development machine, which has no root access; the tests compare diagnostics as an unprivileged user.
+- Names are looked up in `/etc/passwd` and `/etc/group` only (no NSS), inside the new root first and then outside it.
+- Needs CAP_SYS_CHROOT. Running commands and changing ids were compared with GNU in a user namespace (`unshare --map-auto --map-root-user`), not as the machine's real root.
 - GNU installs `chroot` in /usr/sbin; the test harness uses that directory as the oracle.
 - `--help` omits the "GNU coreutils online help" footer.
 
@@ -59,5 +59,5 @@ docs/compatibility/chroot.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

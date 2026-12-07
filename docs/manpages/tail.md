@@ -37,8 +37,11 @@ tail - output the last part of files
 -F, --follow=name, --retry
 : Follow by name: report removal, replacement, truncation and re-creation (polling every -s seconds); -F is --follow=name --retry.
 
---max-unchanged-stats
-: NOT IMPLEMENTED: rejected with an error.
+--max-unchanged-stats=N
+: Accepted and checked, with no effect: when following by name the name is looked at again at every poll.
+
+--debug
+: Say which method following uses (polling).
 
 --help, --version
 : Print help or version and exit.
@@ -67,7 +70,7 @@ See docs/compatibility/tail.md for details.
 
 # LIMITATIONS
 
-- Not implemented: --max-unchanged-stats (rejected with an error). Following is done by polling, not inotify, so changes that happen and revert between two polls are not reported; GNU's inotify mode additionally says `has been replaced` instead of `has become inaccessible`/`has appeared` when a file that only just appeared is deleted and re-created.
+- Following is done by polling, not inotify, so changes that happen and revert between two polls are not reported; GNU's inotify mode additionally says `has been replaced` instead of `has become inaccessible`/`has appeared` when a file that only just appeared is deleted and re-created.
 - -f is polling only (no inotify); it follows regular files only, whereas GNU also follows FIFOs. -f is ignored for pipes on standard input, as in the manual.
 - The obsolete `tail +5` form is treated as a file name (GNU's default since POSIX 2001); POSIX `-r` is not supported (GNU has none).
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
@@ -78,5 +81,5 @@ docs/compatibility/tail.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

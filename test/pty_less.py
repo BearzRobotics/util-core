@@ -151,7 +151,7 @@ for name, number in [('HUP', 1), ('INT', 2), ('QUIT', 3), ('TERM', 15)]:
 out, st, _ = session([less, long_line], [(b'q', 0.5)], cols=40)
 check("less: long line wraps (200 A's over several rows)", visible(out).count('A' * 40) >= 4)
 out, st, _ = session([less, '-S', long_line], [(b'q', 0.5)], cols=40)
-check("less -S: long line is chopped", 'A' * 40 in visible(out) and 'A' * 41 not in visible(out))
+check("less -S: long line is chopped", 'A' * 39 + '>' in visible(out) and 'A' * 40 not in visible(out))
 
 # Streaming: lines are shown while the producer is still writing
 feed = [f"live {i}\n".encode() for i in range(30)]
@@ -239,7 +239,7 @@ with open(named, 'w') as f:
 # From its own directory: only a short name is put in that line.
 out, st, _ = session(['/bin/sh', '-c', 'cd "$1" && exec "$2" "$3"', 'sh', tmp, os.path.abspath(less), os.path.basename(named)],
                      [(b'=', 0.5), (b'q', 0.5)])
-check('less: = does not send control characters of a name', st == 0 and 'n^[]0;T^G.tline 1/' in out and '\x1b]0;' not in out)
+check('less: = does not send control characters of a name', st == 0 and 'n^[]0;T^G.t lines 1-' in out and '\x1b]0;' not in out)
 os.remove(evil)
 os.remove(named)
 

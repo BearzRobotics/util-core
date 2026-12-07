@@ -8,7 +8,7 @@ GNU coreutils 9.7 (`/usr/bin/nl --version` on the development machine, installed
 
 ## Supported options
 
-- `-b, --body-numbering=STYLE`: Style for body lines: `a` all, `t` non-empty (default), `n` none. `pBRE` is NOT IMPLEMENTED.
+- `-b, --body-numbering=STYLE`: Style for body lines: `a` all, `t` non-empty (default), `n` none. `pBRE` numbers the lines that match the basic regular expression BRE.
 - `-h, --header-numbering=STYLE / -f, --footer-numbering=STYLE`: Same for headers and footers (default `n`).
 - `-d, --section-delimiter=CC`: Section delimiter characters (default `\:`); one character is followed by `:`; empty disables sections.
 - `-i, --line-increment=N`: Line number increment (default 1, may be negative).
@@ -35,7 +35,6 @@ None.
 
 ## Known deviations and gaps
 
-- The `pBRE` style (number lines matching a basic regular expression) is rejected with an error: it needs a POSIX BRE engine, which the project's regex library does not provide yet.
 - Characters are bytes; no multibyte handling.
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 

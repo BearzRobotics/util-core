@@ -22,9 +22,11 @@
 //! field_sep(), so -z records containing newlines split sensibly).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
 const wsink = @import("wsink.zig");
+const sys = @import("../sys.zig");
 const linereader = @import("../lines.zig");
 
 pub const Env = common.Env;
@@ -60,6 +62,18 @@ pub const Options = struct {
     debug: bool = false,
     /// Seed for -R; see `seedRandom`.
     rand: Rand = .{},
+    /// -S: about this many bytes of lines are sorted in memory; more goes to
+    /// temporary files. 0 picks a size from the memory of the machine.
+    buffer_size: usize = 0,
+    /// -T: where temporary files go, used in turn. Empty for $TMPDIR or /tmp.
+    temporary_directories: []const []const u8 = &.{},
+    /// --batch-size: how many runs are merged at once.
+    batch_size: usize = 16,
+    /// --compress-program: temporary files are written through it and read
+    /// back through it with -d.
+    compress_program: ?[]const u8 = null,
+    /// --parallel: threads for sorting; 0 for one per processor, up to 8.
+    parallel: usize = 0,
 };
 
 pub const Event = union(enum) {
@@ -88,6 +102,11 @@ pub const Event = union(enum) {
     /// Writing the result failed; `streaming` for the -m path that writes as it reads.
     write_failed: struct { output: ?[]const u8, streaming: bool },
     out_of_memory,
+    /// No temporary file could be made in `directory`.
+    temporary_failed: struct { directory: []const u8, err: anyerror },
+    temporary_write_failed: []const u8,
+    /// The compression program did not start or did not succeed.
+    compress_failed: struct { program: []const u8, err: anyerror },
 };
 pub const Observer = common.Observer(Event);
 
@@ -183,19 +202,71 @@ pub fn run(env: Env, opts: Options, inputs: []const []const u8, out_w: *Io.Write
 
     // -c and -m can work one line at a time; only sorting needs the whole input.
     if (opts.check != .none) return .{ .status = checkStream(env, obs, &sorter, &opts, inputs[0]) };
-    if (opts.merge and opts.output == null and mergeStreamable(inputs)) return .{ .status = mergeStream(env, obs, out_w, &sorter, &opts, inputs) };
+    // Every run is an open file, and decompressing one takes more.
+    const spare = spareDescriptors();
+    const batch = std.math.clamp(opts.batch_size, 2, @max(2, @min(max_batch, spare / @as(usize, if (opts.compress_program == null) 2 else 4))));
+    var spill: Spill = .{ .env = env, .obs = obs, .sorter = &sorter, .opts = &opts, .batch = batch, .most_open = @max(batch, spare / 2) };
+    defer spill.deinit();
+
+    // Two readers of standard input would split its lines between them, so
+    // that case is read whole.
+    if (opts.merge and stdinOnce(inputs)) {
+        if (opts.output == null and inputs.len <= batch) return .{ .status = mergeStream(env, obs, out_w, &sorter, &opts, inputs) };
+        // Into temporary files first: the output may be one of the inputs.
+        var first: usize = 0;
+        while (first < inputs.len) : (first += batch) {
+            spill.addInputs(inputs[first..@min(first + batch, inputs.len)]) catch |e| return spill.failure(e);
+        }
+        return spill.finish(out_w);
+    }
 
     // Read everything before touching the output file, so `sort -o f f` works.
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(gpa);
     var ends: std.ArrayList(usize) = .empty; // buf offset where each input ends
     defer ends.deinit(gpa);
-    for (inputs) |n| {
-        readInto(env, obs, &buf, n, opts.term) catch |e| switch (e) {
-            error.Reported => return .{ .status = fail_status },
-            error.OutOfMemory => return oom(obs),
+    const limit = if (opts.buffer_size > 0) opts.buffer_size else defaultBufferSize();
+    var lines_held: usize = 0;
+    for (inputs) |name| {
+        const file = openName(env.io, name) catch |e| {
+            obs.emit(.{ .open_failed = .{ .name = name, .err = e, .checking = false } });
+            return .{ .status = fail_status };
         };
+        defer closeName(env.io, file);
+        var last: u8 = opts.term;
+        while (true) {
+            buf.ensureUnusedCapacity(gpa, 64 * 1024) catch return oom(obs);
+            // Not past the limit by more than a small read.
+            const room = buf.unusedCapacitySlice();
+            const want = @max(limit -| (buf.items.len + lines_held * line_overhead), 4096);
+            const n = common.readChunk(env.io, file, room[0..@min(room.len, want)]) catch |e| {
+                obs.emit(.{ .read_failed = .{ .name = name, .err = e } });
+                return .{ .status = fail_status };
+            };
+            if (n == 0) break;
+            lines_held += std.mem.count(u8, room[0..n], &.{opts.term});
+            last = room[n - 1];
+            buf.items.len += n;
+            if (!opts.merge and lines_held > 0 and buf.items.len + lines_held * line_overhead >= limit) {
+                // Sort the complete lines into a temporary file.
+                const cut = std.mem.lastIndexOfScalar(u8, buf.items, opts.term).? + 1;
+                spill.addLines(buf.items[0..cut]) catch |e| return spill.failure(e);
+                std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - cut], buf.items[cut..]);
+                buf.items.len -= cut;
+                lines_held = 0;
+            }
+        }
+        // GNU supplies a missing final newline.
+        if (last != opts.term) {
+            buf.append(gpa, opts.term) catch return oom(obs);
+            lines_held += 1;
+        }
         ends.append(gpa, buf.items.len) catch return oom(obs);
+    }
+    if (spill.runs.items.len > 0) {
+        if (buf.items.len > 0) spill.addLines(buf.items) catch |e| return spill.failure(e);
+        buf.clearAndFree(gpa);
+        return spill.finish(out_w);
     }
 
     var all_lines: std.ArrayList([]const u8) = .empty;
@@ -218,7 +289,7 @@ pub fn run(env: Env, opts: Options, inputs: []const []const u8, out_w: *Io.Write
     if (opts.merge) {
         mergeRuns(gpa, &sorter, all_lines.items, run_starts.items) catch return oom(obs);
     } else {
-        sortLines(gpa, &sorter, all_lines.items) catch return oom(obs);
+        sortParallel(gpa, &sorter, all_lines.items, opts.parallel) catch return oom(obs);
     }
 
     // Output.
@@ -265,6 +336,13 @@ pub const Ordering = struct {
     reverse: bool = false, // -r
     skip_sblanks: bool = false, // -b on the start position
     skip_eblanks: bool = false, // -b on the end position
+    /// The locale's decimal point, and the separator that -n and -h skip in
+    /// whole numbers.
+    point: u8 = '.',
+    separator: ?u8 = null,
+    /// The month names of -M, blanks removed and letters upper-cased; null
+    /// for JAN to DEC.
+    month_names: ?*const [12][]const u8 = null,
 
     /// GNU default_key_compare() plus "no -r": a key like this inherits the
     /// global options.
@@ -400,10 +478,12 @@ const max_exact_digits = 15;
 /// Order-preserving integer for a parsed number; `exact` is false when it has
 /// too many digits for the double to be trusted (see above).
 fn numericPrefix(n: Num) struct { bits: u64, exact: bool } {
-    const digits = n.int.len + n.frac.len;
+    const digits = n.digits + n.frac.len;
     if (digits > max_exact_digits) return .{ .bits = 0, .exact = false };
     var m: u64 = 0;
-    for (n.int) |c| m = m * 10 + (c - '0');
+    for (n.int) |c| if (std.ascii.isDigit(c)) {
+        m = m * 10 + (c - '0');
+    };
     for (n.frac) |c| m = m * 10 + (c - '0');
     var scale: f64 = 1;
     for (n.frac) |_| scale *= 10; // powers of ten up to 1e15 are exact doubles
@@ -517,8 +597,8 @@ fn sortLines(gpa: std.mem.Allocator, s: *const Sorter, lines: [][]const u8) !voi
         for (s.keys, 0..) |k, j| {
             var f = field(line, k, s.tab);
             switch (k.ord.mode) {
-                .numeric => nums[i * nk + j] = parseNum(f),
-                .general => gens[i * nk + j] = parseGeneral(f),
+                .numeric => nums[i * nk + j] = parseNum(f, k.ord),
+                .general => gens[i * nk + j] = parseGeneral(f, k.ord.point),
                 .lex => if (k.ord.fold or k.ord.ignores()) {
                     const start = xpos;
                     for (f) |ch| {
@@ -684,10 +764,10 @@ fn field(line: []const u8, k: Key, tab: ?u8) []const u8 {
 fn compareField(rand: *const Rand, o: Ordering, a: []const u8, b: []const u8) i32 {
     return switch (o.mode) {
         .lex => compareLex(o, a, b),
-        .numeric => compareNumeric(a, b),
-        .general => compareGeneral(a, b),
-        .human => compareHuman(a, b),
-        .month => monthOf(a) - monthOf(b),
+        .numeric => compareNumeric(a, b, o),
+        .general => compareGeneral(a, b, o.point),
+        .human => compareHuman(a, b, o),
+        .month => monthOf(a, o.month_names) - monthOf(b, o.month_names),
         .random => compareRandom(rand, o, a, b),
         .version => if (o.fold or o.ignores()) filteredVercmp(o, a, b) else filevercmp(a, b),
     };
@@ -848,17 +928,18 @@ fn compareLex(o: Ordering, a: []const u8, b: []const u8) i32 {
 
 const Num = struct {
     neg: bool,
-    int: []const u8, // integer digits without leading zeros
+    int: []const u8, // integer digits without leading zeros, separators among them
+    digits: usize = 0, // how many digits `int` holds
     frac: []const u8, // fraction digits without trailing zeros
 
     fn isZero(n: Num) bool {
-        return n.int.len == 0 and n.frac.len == 0;
+        return n.digits == 0 and n.frac.len == 0;
     }
 };
 
-/// Leading blanks, optional '-', digits, optional '.' and digits. "-0" and
-/// "0" are the same number; no match is zero.
-fn parseNum(s: []const u8) Num {
+/// Leading blanks, optional '-', digits, optional decimal point and digits.
+/// "-0" and "0" are the same number; no match is zero.
+fn parseNum(s: []const u8, o: Ordering) Num {
     var i: usize = 0;
     while (i < s.len and isBlank(s[i])) i += 1;
     var neg = false;
@@ -867,36 +948,56 @@ fn parseNum(s: []const u8) Num {
         i += 1;
     }
     var st = i;
-    while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+    var digits: usize = 0;
+    while (i < s.len and (std.ascii.isDigit(s[i]) or (o.separator != null and s[i] == o.separator.?))) : (i += 1) {
+        digits += @intFromBool(std.ascii.isDigit(s[i]));
+    }
     var int = s[st..i];
-    while (int.len > 0 and int[0] == '0') int = int[1..];
+    while (int.len > 0 and (int[0] == '0' or !std.ascii.isDigit(int[0]))) {
+        digits -= @intFromBool(int[0] == '0');
+        int = int[1..];
+    }
     var frac: []const u8 = &.{};
-    if (i < s.len and s[i] == '.') {
+    if (i < s.len and s[i] == o.point) {
         i += 1;
         st = i;
         while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
         frac = s[st..i];
         while (frac.len > 0 and frac[frac.len - 1] == '0') frac = frac[0 .. frac.len - 1];
     }
-    var n: Num = .{ .neg = neg, .int = int, .frac = frac };
+    var n: Num = .{ .neg = neg, .int = int, .digits = digits, .frac = frac };
     if (n.isZero()) n.neg = false;
     return n;
+}
+
+/// Order two runs of the same number of digits, passing over separators.
+fn orderDigits(a: []const u8, b: []const u8) i32 {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and !std.ascii.isDigit(a[i])) i += 1;
+        while (j < b.len and !std.ascii.isDigit(b[j])) j += 1;
+        if (i >= a.len or j >= b.len) return 0;
+        if (a[i] != b[j]) return if (a[i] < b[j]) -1 else 1;
+        i += 1;
+        j += 1;
+    }
 }
 
 fn compareNum(x: Num, y: Num) i32 {
     if (x.neg != y.neg) return if (x.neg) -1 else 1;
     var d: i32 = 0;
-    if (x.int.len != y.int.len) {
-        d = if (x.int.len < y.int.len) -1 else 1;
+    if (x.digits != y.digits) {
+        d = if (x.digits < y.digits) -1 else 1;
     } else {
-        d = sign(orderBytes(x.int, y.int));
+        d = orderDigits(x.int, y.int);
         if (d == 0) d = sign(orderBytes(x.frac, y.frac)); // a longer fraction has a nonzero tail
     }
     return if (x.neg) -d else d;
 }
 
-fn compareNumeric(a: []const u8, b: []const u8) i32 {
-    return compareNum(parseNum(a), parseNum(b));
+fn compareNumeric(a: []const u8, b: []const u8, o: Ordering) i32 {
+    return compareNum(parseNum(a, o), parseNum(b, o));
 }
 
 // -h: sign, then SI suffix order, then numeric value.
@@ -925,12 +1026,14 @@ fn unitOrder(c: u8) i32 {
 /// blanks): the order of the character after the digits, negated for a
 /// negative number, and 0 when the number is zero or the unit is unknown.
 /// Checked against GNU 9.7 `sort -h`, where "0K" and "x" both count as 0.
-fn findUnitOrder(s: []const u8) i32 {
+fn findUnitOrder(s: []const u8, o: Ordering) i32 {
     const minus = at(s, 0) == '-';
     var p: usize = @intFromBool(minus);
     var nonzero = false;
-    while (std.ascii.isDigit(at(s, p))) : (p += 1) nonzero = nonzero or s[p] != '0';
-    if (at(s, p) == '.') {
+    while (std.ascii.isDigit(at(s, p)) or (o.separator != null and at(s, p) == o.separator.?)) : (p += 1) {
+        nonzero = nonzero or (std.ascii.isDigit(s[p]) and s[p] != '0');
+    }
+    if (at(s, p) == o.point) {
         p += 1;
         while (std.ascii.isDigit(at(s, p))) : (p += 1) nonzero = nonzero or s[p] != '0';
     }
@@ -939,15 +1042,15 @@ fn findUnitOrder(s: []const u8) i32 {
     return if (minus) -order else order;
 }
 
-fn compareHuman(a: []const u8, b: []const u8) i32 {
+fn compareHuman(a: []const u8, b: []const u8, o: Ordering) i32 {
     var i: usize = 0;
     while (i < a.len and isBlank(a[i])) i += 1;
     var j: usize = 0;
     while (j < b.len and isBlank(b[j])) j += 1;
-    const ua = findUnitOrder(a[i..]);
-    const ub = findUnitOrder(b[j..]);
+    const ua = findUnitOrder(a[i..], o);
+    const ub = findUnitOrder(b[j..], o);
     if (ua != ub) return if (ua < ub) -1 else 1;
-    return compareNum(parseNum(a[i..]), parseNum(b[j..]));
+    return compareNum(parseNum(a[i..], o), parseNum(b[j..], o));
 }
 
 // -g: compare as floating point (double here; GNU uses long double).
@@ -959,7 +1062,7 @@ fn isSpaceC(c: u8) bool {
 }
 
 /// strtold-like: the longest valid prefix after optional whitespace.
-fn parseGeneral(s: []const u8) General {
+fn parseGeneral(s: []const u8, point: u8) General {
     var i: usize = 0;
     while (i < s.len and isSpaceC(s[i])) i += 1;
     const start = i;
@@ -1005,7 +1108,9 @@ fn parseGeneral(s: []const u8) General {
     var k: usize = 0;
     var digits: usize = 0;
     while (k < rest.len and std.ascii.isDigit(rest[k])) : (k += 1) digits += 1;
-    if (k < rest.len and rest[k] == '.') {
+    var point_at: ?usize = null;
+    if (k < rest.len and rest[k] == point) {
+        point_at = k;
         k += 1;
         while (k < rest.len and std.ascii.isDigit(rest[k])) : (k += 1) digits += 1;
     }
@@ -1019,7 +1124,14 @@ fn parseGeneral(s: []const u8) General {
         }
     }
     _ = start;
-    const v = std.fmt.parseFloat(f64, rest[0..k]) catch 0;
+    var number = rest[0..k];
+    var copy: [512]u8 = undefined;
+    if (point != '.' and point_at != null and k <= copy.len) {
+        @memcpy(copy[0..k], number);
+        copy[point_at.?] = '.';
+        number = copy[0..k];
+    }
+    const v = std.fmt.parseFloat(f64, number) catch 0;
     return .{ .parsed = true, .value = if (neg) -v else v };
 }
 
@@ -1027,8 +1139,8 @@ fn startsWithNoCase(s: []const u8, prefix: []const u8) bool {
     return s.len >= prefix.len and std.ascii.eqlIgnoreCase(s[0..prefix.len], prefix);
 }
 
-fn compareGeneral(a: []const u8, b: []const u8) i32 {
-    return compareGen(parseGeneral(a), parseGeneral(b));
+fn compareGeneral(a: []const u8, b: []const u8, point: u8) i32 {
+    return compareGen(parseGeneral(a, point), parseGeneral(b, point));
 }
 
 /// Order-preserving integer for -g keys: numbers by value (-0 equals +0),
@@ -1055,9 +1167,15 @@ fn compareGen(x: General, y: General) i32 {
 const months = [_][]const u8{ "APR", "AUG", "DEC", "FEB", "JAN", "JUL", "JUN", "MAR", "MAY", "NOV", "OCT", "SEP" };
 const month_numbers = [_]i32{ 4, 8, 12, 2, 1, 7, 6, 3, 5, 11, 10, 9 };
 
-fn monthOf(s: []const u8) i32 {
+fn monthOf(s: []const u8, names: ?*const [12][]const u8) i32 {
     var i: usize = 0;
     while (i < s.len and isBlank(s[i])) i += 1;
+    if (names) |all| {
+        for (all, 1..) |name, number| {
+            if (name.len > 0 and name.len <= s.len - i and std.ascii.eqlIgnoreCase(s[i..][0..name.len], name)) return @intCast(number);
+        }
+        return 0;
+    }
     if (s.len - i < 3) return 0;
     var up: [3]u8 = undefined;
     for (s[i..][0..3], 0..) |c, n| up[n] = std.ascii.toUpper(c);
@@ -1228,7 +1346,7 @@ fn debugMark(out: *wsink.Sink, cfg: *const Options, line: []const u8, key: ?Key)
             if (lim < beg) {
                 tight = lim;
             } else if (o.mode == .month) {
-                if (monthOf(line[beg..lim]) != 0 and lim - beg >= 3) tight = beg + 3;
+                if (monthOf(line[beg..lim], null) != 0 and lim - beg >= 3) tight = beg + 3;
             } else if (o.mode == .general) {
                 tight = beg + strtoldLen(line[beg..lim]);
             } else if (o.mode == .numeric or o.mode == .human) {
@@ -1323,43 +1441,55 @@ fn checkStream(env: Env, obs: Observer, s: *const Sorter, cfg: *const Options, n
     }
 }
 
-/// Streaming merge opens every input at once, so it is used for a modest
-/// number of inputs and only when standard input is not named twice (two
-/// readers on one descriptor would split its lines between them).
-fn mergeStreamable(names: []const []const u8) bool {
-    if (names.len > 128) return false;
+/// Standard input is not named twice.
+fn stdinOnce(names: []const []const u8) bool {
     var stdin_count: usize = 0;
     for (names) |n| stdin_count += @intFromBool(std.mem.eql(u8, n, "-"));
     return stdin_count <= 1;
 }
 
-/// -m on standard output: keep one pending line per input and repeatedly emit
-/// the smallest, earlier inputs winning ties. Same order as mergeRuns.
+/// -m on standard output, straight from the inputs.
 fn mergeStream(env: Env, obs: Observer, out_w: *Io.Writer, s: *const Sorter, cfg: *const Options, names: []const []const u8) u8 {
-    const k = names.len;
+    const files = env.gpa.alloc(Io.File, names.len) catch return oomStatus(obs);
+    defer env.gpa.free(files);
+    var opened: usize = 0;
+    defer for (files[0..opened]) |f| closeName(env.io, f);
+    for (names) |name| {
+        files[opened] = openInput(env, obs, name, false) orelse return fail_status;
+        opened += 1;
+    }
+    var out = wsink.Sink.initWriter(out_w);
+    const status = mergeFiles(env, obs, &out, s, cfg, files, names, true);
+    if (status != 0) return status;
+    out.flush();
+    if (out.failed) {
+        obs.emit(.{ .write_failed = .{ .output = null, .streaming = true } });
+        return fail_status;
+    }
+    return 0;
+}
+
+/// Merge sorted `files`: keep one pending line per file and repeatedly emit
+/// the smallest, earlier files winning ties. `result` lines are written as
+/// the output wants them (--debug marks), others plainly.
+fn mergeFiles(env: Env, obs: Observer, out: *wsink.Sink, s: *const Sorter, cfg: *const Options, files: []const Io.File, names: []const []const u8, result: bool) u8 {
+    const k = files.len;
     const gpa = env.gpa;
-    const files = gpa.alloc(Io.File, k) catch return oomStatus(obs);
-    defer gpa.free(files);
     const readers = gpa.alloc(linereader.LineReader, k) catch return oomStatus(obs);
     defer gpa.free(readers);
     const heads = gpa.alloc(std.ArrayList(u8), k) catch return oomStatus(obs);
     defer gpa.free(heads);
     const alive = gpa.alloc(bool, k) catch return oomStatus(obs);
     defer gpa.free(alive);
-
-    var opened: usize = 0; // inputs whose file, reader and head are initialised
-    defer for (0..opened) |i| {
-        readers[i].deinit();
-        heads[i].deinit(gpa);
-        closeName(env.io, files[i]);
-    };
-    for (names, 0..) |name, i| {
-        files[i] = openInput(env, obs, name, false) orelse return fail_status;
-        readers[i] = linereader.LineReader.init(gpa, env.io, files[i], cfg.term);
+    for (files, 0..) |file, i| {
+        readers[i] = linereader.LineReader.init(gpa, env.io, file, cfg.term);
         heads[i] = .empty;
         alive[i] = false;
-        opened += 1;
     }
+    defer for (0..k) |i| {
+        readers[i].deinit();
+        heads[i].deinit(gpa);
+    };
     for (0..k) |i| if (!advance(env, obs, readers, heads, alive, names, i)) return fail_status;
     const queue = gpa.alloc(usize, k) catch return oomStatus(obs);
     defer gpa.free(queue);
@@ -1370,7 +1500,6 @@ fn mergeStream(env: Env, obs: Observer, out_w: *Io.Writer, s: *const Sorter, cfg
     };
     pending.init();
 
-    var out = wsink.Sink.initWriter(out_w);
     var prev: std.ArrayList(u8) = .empty;
     defer prev.deinit(gpa);
     var have_prev = false;
@@ -1378,7 +1507,10 @@ fn mergeStream(env: Env, obs: Observer, out_w: *Io.Writer, s: *const Sorter, cfg
         const b = pending.items[0];
         const text = heads[b].items;
         if (!(cfg.unique and have_prev and s.compare(prev.items, text) == 0)) {
-            emitRecord(&out, cfg, text);
+            if (result) emitRecord(out, cfg, text) else {
+                out.write(text);
+                out.writeByte(cfg.term);
+            }
             if (out.failed) break;
             if (cfg.unique) {
                 prev.clearRetainingCapacity();
@@ -1389,12 +1521,366 @@ fn mergeStream(env: Env, obs: Observer, out_w: *Io.Writer, s: *const Sorter, cfg
         if (!advance(env, obs, readers, heads, alive, names, b)) return fail_status;
         if (alive[b]) pending.topChanged() else pending.removeTop();
     }
-    out.flush();
-    if (out.failed) {
-        obs.emit(.{ .write_failed = .{ .output = null, .streaming = true } });
-        return fail_status;
-    }
     return 0;
+}
+
+// ---------------------------------------------------------- temporary files
+
+/// Runs merged at once, whatever --batch-size says: each is an open file.
+const max_batch = 256;
+
+/// What a line costs in memory besides its bytes.
+const line_overhead = 48;
+
+/// How many more files may be opened, leaving a few for the input, the output
+/// and starting programs.
+fn spareDescriptors() usize {
+    if (builtin.os.tag == .windows) return 2 * max_batch;
+    const limit = std.posix.getrlimit(.NOFILE) catch return 2 * max_batch;
+    return @intCast(@min(limit.cur -| 8, 4 * max_batch));
+}
+
+fn defaultBufferSize() usize {
+    const total = std.process.totalSystemMemory() catch return 1 << 30;
+    return std.math.cast(usize, @max(total / 8, 64 << 20)) orelse 1 << 30;
+}
+
+/// A sorted temporary file, already open for reading and, except on Windows,
+/// already without a name: nothing is left behind however sort ends.
+const Run = struct {
+    file: Io.File,
+    /// Still to be deleted (Windows).
+    path: ?[]u8,
+    /// How many merges made it.
+    level: u32,
+};
+
+const SpillError = error{ Reported, OutOfMemory };
+
+const Spill = struct {
+    env: Env,
+    obs: Observer,
+    sorter: *const Sorter,
+    opts: *const Options,
+    batch: usize,
+    /// Merge early rather than keep more runs than this.
+    most_open: usize,
+    /// SIGPIPE is ignored while a compression program is written to.
+    ignoring_pipe: bool = false,
+    /// In the order of the input, so that equal lines keep theirs.
+    runs: std.ArrayList(Run) = .empty,
+    made: usize = 0,
+
+    fn deinit(sp: *Spill) void {
+        for (sp.runs.items) |r| sp.discard(r);
+        sp.runs.deinit(sp.env.gpa);
+    }
+
+    fn discard(sp: *Spill, r: Run) void {
+        r.file.close(sp.env.io);
+        if (r.path) |path| {
+            Io.Dir.cwd().deleteFile(sp.env.io, path) catch {};
+            sp.env.gpa.free(path);
+        }
+    }
+
+    fn failure(sp: *Spill, e: SpillError) Result {
+        if (e == error.OutOfMemory) sp.obs.emit(.out_of_memory);
+        return .{ .status = fail_status };
+    }
+
+    fn directory(sp: *Spill) []const u8 {
+        const dirs = sp.opts.temporary_directories;
+        if (dirs.len > 0) return dirs[sp.made % dirs.len];
+        const names: []const []const u8 = if (builtin.os.tag == .windows) &.{ "TEMP", "TMP" } else &.{"TMPDIR"};
+        for (names) |name| if (sp.env.getenv(name)) |v| if (v.len > 0) return v;
+        return if (builtin.os.tag == .windows) "." else "/tmp";
+    }
+
+    /// A new temporary file being written.
+    const Writing = struct {
+        sink: wsink.Sink,
+        run: Run,
+        directory: []const u8,
+        child: ?std.process.Child = null,
+        out: Io.File,
+    };
+
+    fn create(sp: *Spill, level: u32) SpillError!Writing {
+        const io = sp.env.io;
+        const dir = sp.directory();
+        sp.made += 1;
+        var random: u64 = undefined;
+        io.random(std.mem.asBytes(&random));
+        const path = try std.fmt.allocPrint(sp.env.gpa, "{s}/sort{x:0>16}", .{ dir, random });
+        var path_owned = true;
+        errdefer if (path_owned) sp.env.gpa.free(path);
+        const out = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = temporaryMode() }) catch |e| {
+            sp.obs.emit(.{ .temporary_failed = .{ .directory = dir, .err = e } });
+            return error.Reported;
+        };
+        errdefer out.close(io);
+        const in = Io.Dir.cwd().openFile(io, path, .{}) catch |e| {
+            Io.Dir.cwd().deleteFile(io, path) catch {};
+            sp.obs.emit(.{ .temporary_failed = .{ .directory = dir, .err = e } });
+            return error.Reported;
+        };
+        var kept: ?[]u8 = path;
+        if (builtin.os.tag != .windows) {
+            Io.Dir.cwd().deleteFile(io, path) catch {};
+            sp.env.gpa.free(path);
+            kept = null;
+        }
+        path_owned = false;
+        const run_file: Run = .{ .file = in, .path = kept, .level = level };
+        const program = sp.opts.compress_program orelse
+            return .{ .sink = wsink.Sink.initFile(io, out), .run = run_file, .directory = dir, .out = out };
+        var child = std.process.spawn(io, .{ .argv = &.{program}, .stdin = .pipe, .stdout = .{ .file = out } }) catch |e| {
+            sp.discard(run_file);
+            sp.obs.emit(.{ .compress_failed = .{ .program = program, .err = e } });
+            return error.Reported;
+        };
+        const pipe = child.stdin.?;
+        child.stdin = null;
+        // A program that stops reading is reported, not fatal by signal.
+        sp.ignoring_pipe = sys.signalState(sys.signo.PIPE).disp == .default;
+        if (sp.ignoring_pipe) sys.ignoreSignal(.pipe);
+        return .{ .sink = wsink.Sink.initFile(io, pipe), .run = run_file, .directory = dir, .child = child, .out = out };
+    }
+
+    fn restorePipe(sp: *Spill) void {
+        if (sp.ignoring_pipe) sys.defaultSignal(.pipe);
+        sp.ignoring_pipe = false;
+    }
+
+    /// Give up a temporary file that is being written.
+    fn abandon(sp: *Spill, w: *Writing) void {
+        if (w.child) |*child| {
+            w.sink.file.?.close(sp.env.io);
+            _ = child.wait(sp.env.io) catch {};
+            sp.restorePipe();
+        }
+        w.out.close(sp.env.io);
+        sp.discard(w.run);
+    }
+
+    /// Finish a temporary file and add it to the runs.
+    fn keep(sp: *Spill, w: *Writing) SpillError!void {
+        const io = sp.env.io;
+        w.sink.flush();
+        const ok = !w.sink.failed;
+        if (w.child) |*child| {
+            w.sink.file.?.close(io);
+            const term = child.wait(io) catch null;
+            sp.restorePipe();
+            if (term == null or term.? != .exited or term.?.exited != 0) {
+                sp.obs.emit(.{ .compress_failed = .{ .program = sp.opts.compress_program.?, .err = error.ProgramFailed } });
+                w.out.close(io);
+                sp.discard(w.run);
+                return error.Reported;
+            }
+        }
+        w.out.close(io);
+        if (!ok) {
+            sp.obs.emit(.{ .temporary_write_failed = w.directory });
+            sp.discard(w.run);
+            return error.Reported;
+        }
+        sp.runs.append(sp.env.gpa, w.run) catch {
+            sp.discard(w.run);
+            return error.OutOfMemory;
+        };
+    }
+
+    /// Merge as soon as a batch of the same size has gathered, which keeps
+    /// the number of open files small.
+    fn settle(sp: *Spill) SpillError!void {
+        while (sp.runs.items.len >= sp.batch) {
+            const runs = sp.runs.items;
+            if (runs.len < sp.most_open and runs[runs.len - sp.batch].level != runs[runs.len - 1].level) return;
+            try sp.mergeLast(sp.batch);
+        }
+    }
+
+    /// Sort the lines of `data`, which ends in a terminator, into a run.
+    fn addLines(sp: *Spill, data: []const u8) SpillError!void {
+        const gpa = sp.env.gpa;
+        var lines: std.ArrayList([]const u8) = .empty;
+        defer lines.deinit(gpa);
+        var it = std.mem.splitScalar(u8, data[0 .. data.len - 1], sp.opts.term);
+        while (it.next()) |l| try lines.append(gpa, l);
+        try sortParallel(gpa, sp.sorter, lines.items, sp.opts.parallel);
+        var w = try sp.create(0);
+        var prev: ?[]const u8 = null;
+        for (lines.items) |l| {
+            if (sp.opts.unique) {
+                if (prev) |p| if (sp.sorter.compare(p, l) == 0) continue;
+                prev = l;
+            }
+            w.sink.write(l);
+            w.sink.writeByte(sp.opts.term);
+        }
+        try sp.keep(&w);
+        try sp.settle();
+    }
+
+    /// Merge sorted inputs (-m) into a run.
+    fn addInputs(sp: *Spill, names: []const []const u8) SpillError!void {
+        const files = try sp.env.gpa.alloc(Io.File, names.len);
+        defer sp.env.gpa.free(files);
+        var opened: usize = 0;
+        defer for (files[0..opened]) |f| closeName(sp.env.io, f);
+        for (names) |name| {
+            files[opened] = openInput(sp.env, sp.obs, name, false) orelse return error.Reported;
+            opened += 1;
+        }
+        var w = try sp.create(0);
+        if (mergeFiles(sp.env, sp.obs, &w.sink, sp.sorter, sp.opts, files, names, false) != 0) {
+            sp.abandon(&w);
+            return error.Reported;
+        }
+        try sp.keep(&w);
+        try sp.settle();
+    }
+
+    /// The files to read the last `n` runs from, and the programs that
+    /// decompress them.
+    const Reading = struct {
+        files: []Io.File,
+        names: [][]const u8,
+        children: []?std.process.Child,
+    };
+
+    fn open(sp: *Spill, n: usize) SpillError!Reading {
+        const gpa = sp.env.gpa;
+        const runs = sp.runs.items[sp.runs.items.len - n ..];
+        const r: Reading = .{
+            .files = try gpa.alloc(Io.File, n),
+            .names = try gpa.alloc([]const u8, n),
+            .children = try gpa.alloc(?std.process.Child, n),
+        };
+        @memset(r.children, null);
+        for (runs, 0..) |run_file, i| {
+            r.files[i] = run_file.file;
+            r.names[i] = "temporary file";
+            const program = sp.opts.compress_program orelse continue;
+            if (sp.ignoring_pipe) sys.defaultSignal(.pipe);
+            const spawned = std.process.spawn(sp.env.io, .{ .argv = &.{ program, "-d" }, .stdin = .{ .file = run_file.file }, .stdout = .pipe });
+            if (sp.ignoring_pipe) sys.ignoreSignal(.pipe);
+            r.children[i] = spawned catch |e| {
+                sp.obs.emit(.{ .compress_failed = .{ .program = program, .err = e } });
+                _ = sp.done(r, false);
+                return error.Reported;
+            };
+            r.files[i] = r.children[i].?.stdout.?;
+        }
+        return r;
+    }
+
+    /// Wait for the decompressing programs; false if one failed. `complete`
+    /// says that everything was read from them.
+    fn done(sp: *Spill, r: Reading, complete: bool) bool {
+        var ok = true;
+        for (r.children) |*c| if (c.*) |*child| {
+            // One that is still writing must not be waited for.
+            if (child.stdout) |pipe| pipe.close(sp.env.io);
+            child.stdout = null;
+            const term = child.wait(sp.env.io) catch null;
+            if (term == null or term.? != .exited or term.?.exited != 0) ok = false;
+        };
+        if (!ok and complete) sp.obs.emit(.{ .compress_failed = .{ .program = sp.opts.compress_program.?, .err = error.ProgramFailed } });
+        sp.env.gpa.free(r.files);
+        sp.env.gpa.free(r.names);
+        sp.env.gpa.free(r.children);
+        return ok;
+    }
+
+    fn mergeLast(sp: *Spill, n: usize) SpillError!void {
+        const first = sp.runs.items.len - n;
+        const level = sp.runs.items[first].level + 1;
+        var w = try sp.create(level);
+        const reading = sp.open(n) catch |e| {
+            sp.abandon(&w);
+            return e;
+        };
+        const status = mergeFiles(sp.env, sp.obs, &w.sink, sp.sorter, sp.opts, reading.files, reading.names, false);
+        const complete = status == 0 and !w.sink.failed;
+        const read_ok = sp.done(reading, complete);
+        if (status != 0 or (complete and !read_ok)) {
+            sp.abandon(&w);
+            return error.Reported;
+        }
+        for (sp.runs.items[first..]) |old| sp.discard(old);
+        sp.runs.items.len = first;
+        try sp.keep(&w);
+    }
+
+    /// Merge what is left into the output.
+    fn finish(sp: *Spill, out_w: *Io.Writer) Result {
+        while (sp.runs.items.len > sp.batch) sp.mergeLast(sp.batch) catch |e| return sp.failure(e);
+        var out_file: ?Io.File = null;
+        if (sp.opts.output) |path| {
+            out_file = Io.Dir.cwd().createFile(sp.env.io, path, .{}) catch |e| {
+                sp.obs.emit(.{ .output_open_failed = .{ .path = path, .err = e } });
+                return .{ .status = fail_status };
+            };
+        }
+        defer if (out_file) |f| f.close(sp.env.io);
+        var out = if (out_file) |f| wsink.Sink.initFile(sp.env.io, f) else wsink.Sink.initWriter(out_w);
+        if (sp.runs.items.len > 0) {
+            const reading = sp.open(sp.runs.items.len) catch |e| return sp.failure(e);
+            const status = mergeFiles(sp.env, sp.obs, &out, sp.sorter, sp.opts, reading.files, reading.names, true);
+            const complete = status == 0 and !out.failed;
+            const read_ok = sp.done(reading, complete);
+            if (status != 0) return .{ .status = status };
+            if (complete and !read_ok) return .{ .status = fail_status };
+        }
+        out.flush();
+        if (out.failed) {
+            sp.obs.emit(.{ .write_failed = .{ .output = sp.opts.output, .streaming = false } });
+            return .{ .status = fail_status };
+        }
+        return .{ .status = 0 };
+    }
+};
+
+fn temporaryMode() Io.File.Permissions {
+    return if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
+}
+
+/// `sortLines` on several threads: each sorts a part, and the parts are then
+/// merged in order.
+fn sortParallel(gpa: std.mem.Allocator, s: *const Sorter, lines: [][]const u8, wanted: usize) !void {
+    const per_thread = 1 << 16;
+    const most = if (wanted > 0) wanted else @min(std.Thread.getCpuCount() catch 1, 8);
+    const n = @min(most, lines.len / per_thread, 64);
+    if (builtin.single_threaded or n < 2) return sortLines(gpa, s, lines);
+
+    const Part = struct {
+        thread: ?std.Thread = null,
+        failed: bool = false,
+        fn sortPart(failed: *bool, sorter: *const Sorter, part: [][]const u8) void {
+            // An allocator of its own: the caller's may not allow threads.
+            sortLines(std.heap.page_allocator, sorter, part) catch {
+                failed.* = true;
+            };
+        }
+    };
+    var parts: [64]Part = @splat(.{});
+    var starts: [65]usize = undefined;
+    for (0..n + 1) |i| starts[i] = lines.len / n * i + @min(i, lines.len % n);
+    for (parts[0..n], 0..) |*part, i| {
+        const slice = lines[starts[i]..starts[i + 1]];
+        part.thread = std.Thread.spawn(.{}, Part.sortPart, .{ &part.failed, s, slice }) catch null;
+        if (part.thread == null) Part.sortPart(&part.failed, s, slice);
+    }
+    var failed = false;
+    for (parts[0..n]) |*part| {
+        if (part.thread) |t| t.join();
+        failed = failed or part.failed;
+    }
+    if (failed) return error.OutOfMemory;
+    try mergeRuns(gpa, s, lines, starts[0 .. n + 1]);
 }
 
 fn oomStatus(obs: Observer) u8 {
@@ -1528,19 +2014,19 @@ test "begField and limField follow GNU for blank-separated fields" {
 
 test "numeric comparison is exact" {
     const t = std.testing;
-    try t.expectEqual(@as(i32, -1), compareNumeric("9", "10"));
-    try t.expectEqual(@as(i32, 0), compareNumeric("-0", "0.000"));
-    try t.expectEqual(@as(i32, -1), compareNumeric("-2", "-1"));
-    try t.expectEqual(@as(i32, 1), compareNumeric("1.0000000000000000000001", "1"));
-    try t.expectEqual(@as(i32, 0), compareNumeric("abc", ""));
-    try t.expectEqual(@as(i32, -1), compareNumeric("-5", "abc"));
+    try t.expectEqual(@as(i32, -1), compareNumeric("9", "10", .{}));
+    try t.expectEqual(@as(i32, 0), compareNumeric("-0", "0.000", .{}));
+    try t.expectEqual(@as(i32, -1), compareNumeric("-2", "-1", .{}));
+    try t.expectEqual(@as(i32, 1), compareNumeric("1.0000000000000000000001", "1", .{}));
+    try t.expectEqual(@as(i32, 0), compareNumeric("abc", "", .{}));
+    try t.expectEqual(@as(i32, -1), compareNumeric("-5", "abc", .{}));
 }
 
 test "month names" {
     const t = std.testing;
-    try t.expectEqual(@as(i32, 1), monthOf("  jan"));
-    try t.expectEqual(@as(i32, 12), monthOf("Decx"));
-    try t.expectEqual(@as(i32, 0), monthOf("ja"));
+    try t.expectEqual(@as(i32, 1), monthOf("  jan", null));
+    try t.expectEqual(@as(i32, 12), monthOf("Decx", null));
+    try t.expectEqual(@as(i32, 0), monthOf("ja", null));
 }
 
 test "orderBytes agrees with std.mem.order" {
@@ -1560,12 +2046,12 @@ test "numericPrefix orders like compareNum for exact numbers" {
     const t = std.testing;
     const nums = [_][]const u8{ "-1000", "-1.5", "-0.1", "0", "0.000000000000001", "0.1", "0.10", "1", "1.5", "999999999999999", "123456789012345", "1e5" };
     for (nums) |x| for (nums) |y| {
-        const px = numericPrefix(parseNum(x));
-        const py = numericPrefix(parseNum(y));
+        const px = numericPrefix(parseNum(x, .{}));
+        const py = numericPrefix(parseNum(y, .{}));
         if (!px.exact or !py.exact) continue;
-        const want = compareNumeric(x, y);
+        const want = compareNumeric(x, y, .{});
         const got: i32 = if (px.bits < py.bits) -1 else if (px.bits > py.bits) 1 else 0;
         try t.expectEqual(want, got);
     };
-    try t.expect(!numericPrefix(parseNum("1234567890123456")).exact);
+    try t.expect(!numericPrefix(parseNum("1234567890123456", .{})).exact);
 }

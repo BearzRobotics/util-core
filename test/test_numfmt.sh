@@ -3,7 +3,7 @@
 # manual "numfmt invocation". Output, diagnostics and exit status must match.
 UTIL="numfmt"
 . "$(dirname "$0")/testlib.sh"
-help_cmp
+HELP_SED='/--unit-separator=SEP/,+1d' help_cmp
 W="$(mktemp -d)"; cd "$W"
 
 printf "\n[ --to scaling ]\n"
@@ -190,6 +190,12 @@ done
 run_cmp "--padding=1_0" --padding=1_0 1
 run_cmp "--header=1_0" --header=1_0 1
 run_cmp "--from-unit=1_0" --from-unit=1_0 1
+
+run_expect "--unit-separator output" '' '2.0 k\n'  0 --to=si '--unit-separator= ' 2000
+run_expect "--unit-separator input"  '' '2000\n'   0 --from=si --unit-separator=_ 2_K
+run_expect "--unit-separator, a blank also accepted" '' '2000\n' 0 --from=si -d, --unit-separator=_ '2 K'
+run_expect "--unit-separator without a unit" '' '500\n' 0 --to=si --unit-separator=_ 500
+run_expect "empty --unit-separator refuses blanks" '' '' 2 --from=si -d, --unit-separator= '2 K'
 
 print_summary
 [ "$FAIL" -eq 0 ]

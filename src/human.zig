@@ -2,9 +2,10 @@
 //! Human-readable sizes and block-size specifications: ports of GNU
 //! gnulib's human_readable() and human_options() (coreutils 9.6 lib/human.c,
 //! consulted 2026-11-07) and of the part of xstrtoumax() they rely on.
-//! C locale only (no digit grouping, "." as the decimal point).
+//! `readable` writes the C locale; `readableIn` groups digits for a locale.
 
 const std = @import("std");
+const localedata = @import("localedata.zig");
 const fmt_float = @import("fmt_float.zig");
 
 pub const ceiling: u32 = 0;
@@ -197,6 +198,29 @@ pub fn readable(n: u64, buf: []u8, opts: u32, from_block: u64, to_block: u64) []
     const text = tmp[p..ps];
     @memcpy(buf[0..text.len], text);
     return buf[0..text.len];
+}
+
+/// `readable`, and with `group_digits` asked for and a locale given, the
+/// whole digits grouped as it groups them. `buf` must hold `longest` bytes.
+pub fn readableIn(n: u64, buf: []u8, opts: u32, from_block: u64, to_block: u64, locale: ?localedata.Numeric) []const u8 {
+    const text = readable(n, buf, opts, from_block, to_block);
+    const l = locale orelse return text;
+    if (opts & group_digits == 0) return text;
+    var end: usize = 0;
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    var storage: [1024]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&storage);
+    var out: std.ArrayList(u8) = .empty;
+    l.writeGrouped(&out, fixed.allocator(), text[0..end]) catch return text;
+    var rest = text[end..];
+    if (rest.len > 0 and rest[0] == '.') {
+        out.appendSlice(fixed.allocator(), l.decimal_point) catch return text;
+        rest = rest[1..];
+    }
+    out.appendSlice(fixed.allocator(), rest) catch return text;
+    if (out.items.len > buf.len) return text;
+    @memcpy(buf[0..out.items.len], out.items);
+    return buf[0..out.items.len];
 }
 
 pub const StrtolError = enum { ok, overflow, invalid_suffix_char, invalid_suffix_char_with_overflow, invalid };

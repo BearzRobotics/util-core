@@ -19,6 +19,7 @@ const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const sys = @import("../sys.zig");
 const human = @import("../human.zig");
+const localedata = @import("../localedata.zig");
 const paths = @import("../paths.zig");
 const fsusage = @import("../fsusage.zig");
 
@@ -85,6 +86,7 @@ const S = struct {
     show_local: bool = false,
     show_listed: bool = false,
     human_opts: u32 = 0,
+    numeric_locale: ?localedata.Numeric = null,
     block_size: u64 = 0,
     file_systems_processed: bool = false,
     exit_status: u8 = 0,
@@ -339,7 +341,7 @@ fn knownValue(n: u64) bool {
 fn dfReadable(s: *S, negative: bool, n: u64, buf: []u8, input_units: u64, output_units: u64) []const u8 {
     if (!knownValue(n) and !negative) return "-";
     var tmp: [human.longest]u8 = undefined;
-    const t = human.readable(if (negative) 0 -% n else n, &tmp, s.human_opts, input_units, output_units);
+    const t = human.readableIn(if (negative) 0 -% n else n, &tmp, s.human_opts, input_units, output_units, s.numeric_locale);
     if (negative) {
         buf[0] = '-';
         @memcpy(buf[1..][0..t.len], t);
@@ -929,6 +931,7 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, writer: *Io
         s.entries.deinit(env.gpa);
         s.last_for_dev.deinit();
     }
+    if (options.human_opts & human.group_digits != 0) s.numeric_locale = localedata.numeric(env.io, s.arena.allocator(), env.environ);
     const status = try process(&s, operands);
     s.out.flush();
     try s.out.check();

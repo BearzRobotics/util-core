@@ -8,6 +8,7 @@ GNU coreutils 9.7 (`/usr/bin/env --version` on the development machine, installe
 
 ## Supported options
 
+- `--env0-from=FILE` (9.12): set NUL-terminated `NAME=VALUE` entries from FILE (`-` is standard input). An entry without `=` is refused, which GNU on Unix passes on as it is. Written from the 9.12 source; no 9.12 binary was run.
 - `-i, --ignore-environment, -`: Start with an empty environment.
 - `-0, --null`: End each printed variable with NUL (not allowed with a command).
 - `-u, --unset=NAME`: Remove NAME from the environment.

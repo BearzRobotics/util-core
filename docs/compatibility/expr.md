@@ -29,7 +29,7 @@ GNU coreutils 9.7 (`/usr/bin/expr --version` on the development machine, install
 - `--help` prints `expr` instead of GNU's argv[0] path.
 - Regex errors are classified into glibc's common messages (unmatched parenthesis, bracket, brace; trailing backslash); other bad patterns say `Invalid regular expression`.
 - Alternation and `*` backtracking follow the regex package (leftmost-first), not POSIX leftmost-longest, for BRE extensions such as `\\|`.
-- Locale is C only: lengths and indexes count bytes.
+- In a UTF-8 locale lengths, positions and regular expressions count characters; otherwise bytes. String comparison is by bytes (no locale collation).
 
 ## Extensions
 

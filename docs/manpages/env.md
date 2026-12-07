@@ -13,6 +13,9 @@ Run a program in a modified environment, or print the environment.
 
 # OPTIONS
 
+--env0-from=FILE
+: Set NUL-terminated `NAME=VALUE` entries from FILE (`-` is standard input). An entry without `=` is refused, which GNU on Unix passes on as it is.
+
 -i, --ignore-environment, -
 : Start with an empty environment.
 
@@ -78,5 +81,5 @@ docs/compatibility/env.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

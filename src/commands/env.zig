@@ -21,6 +21,7 @@ const opt_block: u32 = 2000;
 const opt_default: u32 = 2001;
 const opt_ignore: u32 = 2002;
 const opt_list: u32 = 2003;
+const opt_env0: u32 = 2004;
 
 const longs = [_]getopt.Long{
     .{ .name = "ignore-environment", .id = 'i' },
@@ -34,9 +35,37 @@ const longs = [_]getopt.Long{
     .{ .name = "default-signal", .arg = .optional, .id = opt_default },
     .{ .name = "ignore-signal", .arg = .optional, .id = opt_ignore },
     .{ .name = "list-signal-handling", .id = opt_list },
+    .{ .name = "env0-from", .arg = .required, .id = opt_env0 },
 };
 
 const bad_status: u8 = 125;
+
+/// --env0-from: set the NUL-terminated NAME=VALUE entries of `file`.
+fn readEnvironment(ctx: cli.Context, a: std.mem.Allocator, env: *Map, file: []const u8, debug: bool) bool {
+    const bytes = (if (std.mem.eql(u8, file, "-")) blk: {
+        var reader = Io.File.stdin().readerStreaming(ctx.io, &.{});
+        break :blk reader.interface.allocRemaining(a, .unlimited);
+    } else Io.Dir.cwd().readFileAlloc(ctx.io, file, a, .unlimited)) catch |e| {
+        cli.warn(ctx, "cannot read {f}: {s}", .{ cli.quoteA(file), cli.errText(e) });
+        return false;
+    };
+    if (bytes.len == 0) return true;
+    if (bytes[bytes.len - 1] != 0) {
+        cli.warn(ctx, "{s}: file must end with a NUL byte", .{file});
+        return false;
+    }
+    var entries = std.mem.splitScalar(u8, bytes[0 .. bytes.len - 1], 0);
+    while (entries.next()) |entry| {
+        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse 0;
+        if (eq == 0) {
+            cli.warn(ctx, "invalid variable specification {f} in {f}", .{ cli.quoteA(entry), cli.quoteA(file) });
+            return false;
+        }
+        if (debug) say(ctx, "setting:  {f}", .{cli.quoteC(entry)});
+        env.put(entry[0..eq], entry[eq + 1 ..]) catch return false;
+    }
+    return true;
+}
 
 pub fn main(ctx: cli.Context) u8 {
     var arena = std.heap.ArenaAllocator.init(ctx.gpa);
@@ -51,6 +80,9 @@ pub fn main(ctx: cli.Context) u8 {
     var argv0: ?[]const u8 = null;
     var chdir: ?[]const u8 = null;
     var ignore_env = false;
+    var env0_from: ?[]const u8 = null;
+    // Applied after the environment is cleared or read from a file.
+    var unsets: std.ArrayList([]const u8) = .empty;
     var cur = ctx;
     var parser = getopt.Parser.init(cur, "+iv0u:C:a:S:", &longs);
     while (true) {
@@ -70,9 +102,9 @@ pub fn main(ctx: cli.Context) u8 {
                     cli.warn(ctx, "cannot unset {f}: Invalid argument", .{cli.quoteC(name)});
                     return bad_status;
                 }
-                if (debug) say(ctx, "unset:    {s}", .{name});
-                _ = env.orderedRemove(name);
+                unsets.append(a, name) catch return bad_status;
             },
+            opt_env0 => env0_from = o.arg.?,
             'C' => {
                 chdir = o.arg.?; // only the last -C counts, applied after the loop
             },
@@ -120,6 +152,13 @@ pub fn main(ctx: cli.Context) u8 {
         env.deinit();
         env = Map.init(a);
     }
+    if (env0_from) |file| {
+        if (!readEnvironment(ctx, a, &env, file, debug)) return bad_status;
+    }
+    if (!ignore_env or env0_from != null) for (unsets.items) |name| {
+        if (debug) say(ctx, "unset:    {s}", .{name});
+        _ = env.orderedRemove(name);
+    };
     const dbg: Debug = .{ .ctx = ctx, .on = debug };
     const command = envlib.applyAssignments(&env, operands, .{
         .context = @constCast(&dbg),
@@ -247,6 +286,7 @@ const help_text =
     "Mandatory arguments to long options are mandatory for short options too.\n" ++
     "  -a, --argv0=ARG      pass ARG as the zeroth argument of COMMAND\n" ++
     "  -i, --ignore-environment  start with an empty environment\n" ++
+    "      --env0-from=FILE  read NUL-terminated NAME=VALUE entries from FILE\n" ++
     "  -0, --null           end each output line with NUL, not newline\n" ++
     "  -u, --unset=NAME     remove variable from the environment\n" ++
     "  -C, --chdir=DIR      change working directory to DIR\n" ++

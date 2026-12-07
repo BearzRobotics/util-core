@@ -13,54 +13,217 @@ const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
 const pager_ui = @import("../pager_ui.zig");
 const pager = @import("../lib/pager.zig");
+const sys = @import("../sys.zig");
 
 const help_text = @embedFile("../help/less.txt");
 
+/// Options that take a value, and those only recognised.
+const short_spec = "aAb:BcCdD:eEfFgGh:iIj:Jk:KLmMnNo:O:p:P:qQrRsSt:T:uUVwWx:Xy:z:~#:\"?";
+
 const longs = [_]getopt.Long{
-    .{ .name = "quit-if-one-screen", .id = 'F' },
-    .{ .name = "RAW-CONTROL-CHARS", .id = 'R' },
-    .{ .name = "raw-control-chars", .id = 'r' },
-    .{ .name = "chop-long-lines", .id = 'S' },
-    .{ .name = "LINE-NUMBERS", .id = 'N' },
-    .{ .name = "ignore-case", .id = 'i' },
-    .{ .name = "IGNORE-CASE", .id = 'I' },
-    .{ .name = "no-init", .id = 'X' },
+    .{ .name = "search-skip-screen", .id = 'a' },
+    .{ .name = "SEARCH-SKIP-SCREEN", .id = 'A' },
+    .{ .name = "buffers", .arg = .required, .id = 'b' },
+    .{ .name = "auto-buffers", .id = 'B' },
+    .{ .name = "clear-screen", .id = 'c' },
+    .{ .name = "CLEAR-SCREEN", .id = 'C' },
+    .{ .name = "dumb", .id = 'd' },
+    .{ .name = "color", .arg = .required, .id = 'D' },
     .{ .name = "quit-at-eof", .id = 'e' },
     .{ .name = "QUIT-AT-EOF", .id = 'E' },
+    .{ .name = "force", .id = 'f' },
+    .{ .name = "quit-if-one-screen", .id = 'F' },
+    .{ .name = "hilite-search", .id = 'g' },
+    .{ .name = "HILITE-SEARCH", .id = 'G' },
+    .{ .name = "max-back-scroll", .arg = .required, .id = 'h' },
+    .{ .name = "ignore-case", .id = 'i' },
+    .{ .name = "IGNORE-CASE", .id = 'I' },
+    .{ .name = "jump-target", .arg = .required, .id = 'j' },
+    .{ .name = "status-column", .id = 'J' },
+    .{ .name = "lesskey-file", .arg = .required, .id = 'k' },
+    .{ .name = "quit-on-intr", .id = 'K' },
+    .{ .name = "no-lessopen", .id = 'L' },
+    .{ .name = "long-prompt", .id = 'm' },
+    .{ .name = "LONG-PROMPT", .id = 'M' },
+    .{ .name = "line-numbers", .id = 'n' },
+    .{ .name = "LINE-NUMBERS", .id = 'N' },
+    .{ .name = "log-file", .arg = .required, .id = 'o' },
+    .{ .name = "LOG-FILE", .arg = .required, .id = 'O' },
+    .{ .name = "pattern", .arg = .required, .id = 'p' },
+    .{ .name = "prompt", .arg = .required, .id = 'P' },
     .{ .name = "quiet", .id = 'q' },
     .{ .name = "silent", .id = 'q' },
     .{ .name = "QUIET", .id = 'Q' },
     .{ .name = "SILENT", .id = 'Q' },
+    .{ .name = "raw-control-chars", .id = 'r' },
+    .{ .name = "RAW-CONTROL-CHARS", .id = 'R' },
+    .{ .name = "squeeze-blank-lines", .id = 's' },
+    .{ .name = "chop-long-lines", .id = 'S' },
+    .{ .name = "tag", .arg = .required, .id = 't' },
+    .{ .name = "tag-file", .arg = .required, .id = 'T' },
+    .{ .name = "underline-special", .id = 'u' },
+    .{ .name = "UNDERLINE-SPECIAL", .id = 'U' },
+    .{ .name = "hilite-unread", .id = 'w' },
+    .{ .name = "HILITE-UNREAD", .id = 'W' },
+    .{ .name = "tabs", .arg = .required, .id = 'x' },
+    .{ .name = "no-init", .id = 'X' },
+    .{ .name = "max-forw-scroll", .arg = .required, .id = 'y' },
+    .{ .name = "window", .arg = .required, .id = 'z' },
+    .{ .name = "tilde", .id = '~' },
+    .{ .name = "shift", .arg = .required, .id = '#' },
+    .{ .name = "quotes", .arg = .required, .id = '"' },
+    .{ .name = "mouse", .id = 1100 },
+    .{ .name = "MOUSE", .id = 1100 },
+    .{ .name = "wheel-lines", .arg = .required, .id = 1101 },
+    .{ .name = "use-color", .id = 1102 },
+    .{ .name = "incsearch", .id = 1103 },
+    .{ .name = "follow-name", .id = 1104 },
+    .{ .name = "header", .arg = .required, .id = 1105 },
+    .{ .name = "wordwrap", .id = 1106 },
+    .{ .name = "no-histdups", .id = 1102 },
+    .{ .name = "save-marks", .id = 1102 },
+    .{ .name = "no-keypad", .id = 1102 },
+    .{ .name = "redraw-on-quit", .id = 1102 },
+    .{ .name = "exit-follow-on-close", .id = 1102 },
+    .{ .name = "show-preproc-errors", .id = 1102 },
+    .{ .name = "no-search-headers", .id = 1102 },
 };
 
 const Input = struct { name: []const u8, file: Io.File, owned: bool };
 
+const Settings = struct {
+    opts: pager_ui.Options = .{},
+    quit_if_one: bool = false,
+    follow_name: bool = false,
+    log: ?[]const u8 = null,
+    overwrite_log: bool = false,
+    /// Rows to leave when -z is negative.
+    window_short: usize = 0,
+};
+
+/// Apply one option. Null to go on, or the exit status.
+fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8), arena: std.mem.Allocator, id: u32, value: ?[]const u8) ?u8 {
+    const o = &set.opts;
+    switch (id) {
+        'a', 'A' => o.search_skips_screen = true,
+        'e' => o.quit_at_end = .second,
+        'E' => o.quit_at_end = .first,
+        'F' => set.quit_if_one = true,
+        'g' => o.highlight = .last,
+        'G' => o.highlight = .none,
+        'i' => o.case = .smart,
+        'I' => o.case = .ignore,
+        'j' => if (std.mem.startsWith(u8, value.?, ".")) {
+            o.target_fraction = std.fmt.parseFloat(f32, value.?) catch return badNumber(ctx, 'j', value.?);
+        } else {
+            o.target_line = std.fmt.parseInt(isize, value.?, 10) catch return badNumber(ctx, 'j', value.?);
+        },
+        'J' => o.status_column = true,
+        'm' => o.prompt = .medium,
+        'M' => o.prompt = .long,
+        'N' => o.numbers = true,
+        'o', 'O' => {
+            set.log = value.?;
+            set.overwrite_log = id == 'O';
+        },
+        'p' => commands.append(arena, std.fmt.allocPrint(arena, "/{s}", .{value.?}) catch return 1) catch return 1,
+        'r', 'R' => o.raw = true,
+        's' => o.squeeze = true,
+        'S' => o.chop = true,
+        't', 'T' => {
+            cli.warn(ctx, "tags are not supported", .{});
+            return 1;
+        },
+        'U' => o.show_backspaces = true,
+        'V' => return if (cli.printVersion(ctx)) 0 else 1,
+        '?' => return if (cli.writeStdout(ctx.io, help_text)) 0 else 1,
+        'w', 'W' => o.show_unread = true,
+        'x' => {
+            // "8", or the first stop of a list such as "9,17".
+            const first = value.?[0 .. std.mem.indexOfScalar(u8, value.?, ',') orelse value.?.len];
+            const n = std.fmt.parseInt(usize, first, 10) catch return badNumber(ctx, 'x', value.?);
+            o.tab_width = if (n == 0 or n > 4096) 8 else n;
+        },
+        'X' => o.keep_screen = true,
+        'z' => {
+            const n = std.fmt.parseInt(isize, value.?, 10) catch return badNumber(ctx, 'z', value.?);
+            if (n < 0) set.window_short = @abs(n) else o.window = @intCast(n);
+        },
+        '~' => o.no_tilde = true,
+        '#' => o.shift_columns = std.fmt.parseInt(usize, value.?, 10) catch return badNumber(ctx, '#', value.?),
+        1100 => o.mouse = true,
+        1101 => o.wheel_lines = std.fmt.parseInt(usize, value.?, 10) catch return badNumber(ctx, 'w', value.?),
+        1103 => o.incremental = true,
+        1104 => set.follow_name = true,
+        1105 => {
+            // LINES[,COLUMNS]; columns are not kept.
+            const first = value.?[0 .. std.mem.indexOfScalar(u8, value.?, ',') orelse value.?.len];
+            o.header = if (first.len == 0) 0 else std.fmt.parseInt(usize, first, 10) catch return badNumber(ctx, 'H', value.?);
+        },
+        1106 => o.word_wrap = true,
+        getopt.help_id => return if (cli.writeStdout(ctx.io, help_text)) 0 else 1,
+        getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
+        // Accepted for compatibility, no effect here.
+        else => {},
+    }
+    return null;
+}
+
+fn badNumber(ctx: cli.Context, letter: u8, value: []const u8) u8 {
+    cli.warn(ctx, "option -{c}: invalid number {f}", .{ letter, cli.quoteA(value) });
+    return 1;
+}
+
+/// The LESS variable holds options, with or without their dash, and +commands.
+fn environmentOptions(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8), arena: std.mem.Allocator) void {
+    const text = (ctx.environ orelse return).get("LESS") orelse return;
+    var words: std.ArrayList([:0]const u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, text, " \t$");
+    while (it.next()) |word| {
+        if (word[0] == '+') {
+            commands.append(arena, std.mem.trimStart(u8, word, "+")) catch return;
+            continue;
+        }
+        const with_dash = std.fmt.allocPrintSentinel(arena, "{s}{s}", .{ if (word[0] == '-') "" else "-", word }, 0);
+        words.append(arena, with_dash catch return) catch return;
+    }
+    var cur = ctx;
+    cur.args = words.items;
+    var p = getopt.Parser.init(cur, short_spec, &longs);
+    defer p.deinit();
+    while (true) switch (p.next()) {
+        .done, .bad => return,
+        .opt => |o| _ = option(ctx, set, commands, arena, o.id, if (o.arg) |a| arena.dupe(u8, a) catch return else null),
+    };
+}
+
 pub fn main(ctx: cli.Context) u8 {
-    var opts: pager_ui.Options = .{};
-    var quit_if_one = false;
-    var p = getopt.Parser.init(ctx, "FRrSNiIXeEqQscdmMwLKn", &longs);
+    var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var set: Settings = .{};
+    var commands: std.ArrayList([]const u8) = .empty;
+    environmentOptions(ctx, &set, &commands, arena);
+
+    var p = getopt.Parser.init(ctx, short_spec, &longs);
     defer p.deinit();
     while (true) switch (p.next()) {
         .done => break,
         .bad => return 1,
-        .opt => |o| switch (o.id) {
-            'F' => quit_if_one = true,
-            'R', 'r' => opts.raw = true,
-            'S' => opts.chop = true,
-            'N' => opts.numbers = true,
-            'i' => opts.case = .smart,
-            'I' => opts.case = .ignore,
-            // Accepted for compatibility, no effect here.
-            'X', 'e', 'E', 'q', 'Q', 's', 'c', 'd', 'm', 'w', 'L', 'K', 'n' => {},
-            'M' => {},
-            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text)) 0 else 1,
-            getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
-            else => unreachable,
-        },
+        .opt => |o| if (option(ctx, &set, &commands, arena, o.id, o.arg)) |status| return status,
     };
+    // Operands starting with + are commands.
+    var files: std.ArrayList([]const u8) = .empty;
+    for (p.operands.items) |operand| {
+        if (operand.len > 1 and operand[0] == '+') {
+            commands.append(arena, std.mem.trimStart(u8, operand, "+")) catch return oom(ctx);
+        } else files.append(arena, operand) catch return oom(ctx);
+    }
+    var opts = set.opts;
+    const quit_if_one = set.quit_if_one;
 
     const tty_out = Io.File.stdout().isTty(ctx.io) catch false;
-    var names = p.operands.items;
+    var names = files.items;
     const stdin_only = [_][]const u8{"-"};
     if (names.len == 0) {
         if (Io.File.stdin().isTty(ctx.io) catch false) {
@@ -92,14 +255,36 @@ pub fn main(ctx: cli.Context) u8 {
     }
     if (inputs.items.len == 0) return 1;
 
-    const label = if (inputs.items.len == 1) inputs.items[0].name else "";
-    const ui = if (tty_out) pager_ui.Ui.start(ctx.gpa, ctx.io, opts, label, quit_if_one) else null;
-    if (ui == null) return copyAll(ctx, inputs.items, status, tty_out and !opts.raw);
+    // -o keeps a copy of what is read from a pipe.
+    var log: ?Io.File = null;
+    defer if (log) |f| f.close(ctx.io);
+    if (set.log) |path| {
+        if (inputs.items[0].owned) {
+            // Only a pipe is logged.
+        } else if (Io.Dir.cwd().createFile(ctx.io, path, .{ .exclusive = !set.overwrite_log })) |f| {
+            log = f;
+        } else |e| cli.warn(ctx, "{f}: {s}; not logging", .{ cli.Visible{ .name = path }, cli.errText(e) });
+    }
+
+    if (set.window_short > 0) {
+        if (sys.Tty.outputSize()) |size| opts.window = size.rows -| set.window_short;
+    }
+    // +F starts at once, as the input may never end.
+    var later: std.ArrayList([]const u8) = .empty;
+    var follow = false;
+    for (commands.items) |c| {
+        if (std.mem.eql(u8, c, "F")) follow = true else later.append(arena, c) catch return oom(ctx);
+    }
+
+    const ui = if (tty_out) pager_ui.Ui.start(ctx.gpa, ctx.io, opts, inputs.items[0].name, quit_if_one) else null;
+    if (ui == null) return copyAll(ctx, inputs.items, status, tty_out and !opts.raw, log);
     defer ui.?.deinit();
+    if (follow) ui.?.run("F");
 
     var unread: ?struct { name: []const u8, err: anyerror } = null;
     var buf: [65536]u8 = undefined;
     feed: for (inputs.items) |in| {
+        if (inputs.items.len > 1) ui.?.beginFile(in.name);
         while (true) {
             const n = cli.readChunk(ctx.io, in.file, &buf) catch |e| {
                 // (Said after the pager has gone: it has the screen.)
@@ -108,6 +293,7 @@ pub fn main(ctx: cli.Context) u8 {
                 break;
             };
             if (n == 0) break;
+            if (log) |f| if (!in.owned) f.writeStreamingAll(ctx.io, buf[0..n]) catch {};
             ui.?.feed(buf[0..n]) catch break :feed;
         }
     }
@@ -115,7 +301,8 @@ pub fn main(ctx: cli.Context) u8 {
     // added to the last one.
     const last = inputs.items[inputs.items.len - 1].file;
     const regular = if (last.stat(ctx.io)) |st| st.kind == .file else |_| false;
-    _ = ui.?.finishGrowing(quit_if_one, if (regular) last else null);
+    const by_name: ?[]const u8 = if (set.follow_name and regular and inputs.items[inputs.items.len - 1].owned) inputs.items[inputs.items.len - 1].name else null;
+    _ = ui.?.finishWith(quit_if_one, if (regular) last else null, by_name, later.items);
     if (unread) |u| cli.warn(ctx, "{f}: {s}", .{ cli.Visible{ .name = u.name }, cli.errText(u.err) });
     return status;
 }
@@ -123,7 +310,7 @@ pub fn main(ctx: cli.Context) u8 {
 /// No terminal to page on: behave like cat. With `visible` (the output is a
 /// terminal all the same, and -R was not given) control characters are shown
 /// as the pager shows them.
-fn copyAll(ctx: cli.Context, inputs: []const Input, status_in: u8, visible: bool) u8 {
+fn copyAll(ctx: cli.Context, inputs: []const Input, status_in: u8, visible: bool, log: ?Io.File) u8 {
     var status = status_in;
     var obuf: [8192]u8 = undefined;
     var out = Io.File.stdout().writerStreaming(ctx.io, &obuf);
@@ -138,6 +325,7 @@ fn copyAll(ctx: cli.Context, inputs: []const Input, status_in: u8, visible: bool
                 break;
             };
             if (n == 0) break;
+            if (log) |f| if (!in.owned) f.writeStreamingAll(ctx.io, buf[held..][0..n]) catch {};
             const have = held + n;
             held = if (visible) pager.partialTail(buf[0..have]) else 0;
             writeCopy(ctx.gpa, &out.interface, buf[0 .. have - held], visible) catch

@@ -243,4 +243,9 @@ for size in 4095 4096 4097 8192 8193; do
     done
 done
 
+printf "\n[ --max-unchanged-stats ]\n"
+for n in 0 5 x -1; do
+    run_cmp "--max-unchanged-stats=$n"  --max-unchanged-stats="$n" /dev/null
+done
+
 print_summary

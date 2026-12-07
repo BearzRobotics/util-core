@@ -124,5 +124,16 @@ for pattern in 'a**' '.**' '\(a\)**' '\+' '\+a' '^\+' '\{1\}' 'a\{x\}' 'a\{\}' '
     run_cmp "pattern $pattern" 'aaa+a{1}' : "$pattern"
 done
 
+# characters, not bytes, in a UTF-8 locale
+for L in C C.UTF-8; do
+    CMP_LOCALE=$L run_cmp "$L length" length '日本é'
+    CMP_LOCALE=$L run_cmp "$L length of bad bytes" length "$(printf 'a\377b')"
+    CMP_LOCALE=$L run_cmp "$L substr" substr '日本語テ' 2 2
+    CMP_LOCALE=$L run_cmp "$L substr past the end" substr '日本' 2 9
+    CMP_LOCALE=$L run_cmp "$L index" index '日本語' '語本'
+    CMP_LOCALE=$L run_cmp "$L match" '日本語' : '日.*'
+    CMP_LOCALE=$L run_cmp "$L group" '日本語' : '.\(.\)'
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

@@ -81,4 +81,27 @@ for f in /sys/kernel/mm/transparent_hugepage/enabled /sys/devices/system/cpu/onl
     [ -r "$f" ] && run_cmp "tac $f" "$f"
 done
 
+printf "\n[ -r regular-expression separator ]\n"
+R="$(mktemp -d)"
+printf 'a12b345c\n' > "$R/digits"
+printf 'axxb' > "$R/xx"
+printf 'one\ntwo\nthree\n' > "$R/lines"
+printf 'ab ac abcbc a|b;c a+b {2} a[b] xa\nbx\n' > "$R/mix"
+for p in '[0-9]+' '[0-9]*' 'x*' '$' '^' 'o$' '^t' 'a\|;' 'b\|bc' 'bc\|b' '\(a\|ab\)c*' '+' '?' '*' '|' '{2}' \
+         'a\{2' '[[:digit:]]' '[^a]b' 'a\(b\|c\)\1' '\w' '\W+' '\b' '\<a' 'c\>' '\`a' "x\\'" '.' '.*' '[a-c]?' 'e
+t'; do
+    for f in digits xx lines mix; do
+        run_cmp "-r $p on $f"     -r -s "$p" "$R/$f"
+        run_cmp "-b -r $p on $f"  -b -r -s "$p" "$R/$f"
+    done
+done
+run_cmp "-r two files"            -r -s '[0-9]' "$R/digits" "$R/digits"
+run_cmp "-r with the default separator" -r "$R/lines"
+CMP_STDIN="$R/digits" run_cmp "-r stdin"   --regex --separator='[0-9]+'
+CMP_STDIN="/dev/null" run_cmp "-r empty input" -r -s x
+for p in '' '\(' '\)' '[' '[a' '\' '\1'; do
+    run_cmp "-r bad pattern '$p'" -r -s "$p" "$R/lines"
+done
+rm -rf "$R"
+
 print_summary

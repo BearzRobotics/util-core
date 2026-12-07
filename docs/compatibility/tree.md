@@ -35,7 +35,10 @@ None added by util-core: tree is not a GNU program and its own options (`-J`, `-
 
 - User and group names come from `/etc/passwd` and `/etc/group` alone, not through NSS. tree asks the C library, which knows more sources. For accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `-u` and `-g` print numbers.
 - Output that cannot be written (a full disk, with or without `-o`) is reported as `tree: write error: ...` with status 1; tree 2.3.1 is silent and exits 0.
-- Not implemented: `-H` (HTML), `--fromfile`, `--fromtabfile`, `--gitignore`, `--info`, `--hyperlink`, `--compress`, `--condense`, `-R`, `--opt-toggle`, ACL and SELinux display.
+- `-H` links encode `"`, `<`, `>`, `%` and non-ASCII bytes as well, where tree 2.3.1 lets a name end the attribute and writes bytes as `%FFFFFFC3`. With `-f`, links are not doubled.
+- `--gitignore` applies the patterns as git does (anchored patterns, `**`, negation); tree 2.3.1 does not apply some of them.
+- `--fromfile`: a listed name with something below it is always a directory (tree sometimes calls it a file in `-J`, `-X` and `-F`); `-P` and `--prune` on tab files differ in corner cases.
+- Not implemented: `--hyperlink`, `--compress`, `--condense`, `-R`, `--opt-toggle`, ACL and SELinux display.
 - The multi-root JSON/XML output reproduces tree's separators only for the cases covered by the tests; a symbolic link to the start directory in -J output lacks tree's empty `contents` array.
 - With `--du -l` and links that lead into each other, which link is followed and which is `recursive, not followed` depends on the order of the walk. tree 2.3.1 takes the order in which the file system returns the names; ours takes the order of the listing, so the result is the same everywhere. The total is not affected.
 - `-J` and `-X` differences from tree 2.3.1 that are left as they are: with `-i` tree writes the JSON on one line (ours keeps the indentation); tree prints inode and device `0` for the start directory and for symbolic links under `--inodes`/`--device` (ours prints the real numbers, which is more useful); with `-J -l -f` tree 2.3.1 names a link that it does not follow `DIR/.` (ours prints its path). With `-l` a link to an already-listed directory is `recursive, not followed` in every output mode and for `--du`, as in tree.

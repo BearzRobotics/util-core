@@ -99,11 +99,35 @@ pub const Ui = struct {
         };
         ui.entered = true;
         ui.left = false;
-        pager.Pager.enter(&ui.out.interface) catch {};
+        const modes = ui.sequences();
+        ui.out.interface.writeAll(modes.enter) catch {};
         ui.draw();
         // A signal can cut a frame short; CAN ends an unfinished sequence.
-        sys.TtyGuard.arm(&ui.tty.?, Io.File.stdout().handle, pager.Pager.enter_sequence, "\x18\x1b[0m" ++ pager.Pager.leave_sequence);
+        sys.TtyGuard.arm(&ui.tty.?, Io.File.stdout().handle, modes.enter, modes.restore);
         return true;
+    }
+
+    const Modes = struct { enter: []const u8, leave: []const u8, restore: []const u8 };
+
+    /// What switches the screen into the pager's modes and back.
+    fn sequences(ui: *const Ui) Modes {
+        const mouse_on = "\x1b[?1000h\x1b[?1006h";
+        const mouse_off = "\x1b[?1006l\x1b[?1000l";
+        // less -X: no alternate screen, so the text stays after quitting.
+        const keep_on = "\x1b[?7l\x1b[2J";
+        const keep_off = "\x1b[?7h\r\x1b[K";
+        const alt_on = pager.Pager.enter_sequence;
+        const alt_off = pager.Pager.leave_sequence;
+        const cut = "\x18\x1b[0m";
+        const keep = ui.pg.opts.keep_screen;
+        if (ui.pg.opts.mouse) return if (keep)
+            .{ .enter = keep_on ++ mouse_on, .leave = mouse_off ++ keep_off, .restore = cut ++ mouse_off ++ keep_off }
+        else
+            .{ .enter = alt_on ++ mouse_on, .leave = mouse_off ++ alt_off, .restore = cut ++ mouse_off ++ alt_off };
+        return if (keep)
+            .{ .enter = keep_on, .leave = keep_off, .restore = cut ++ keep_off }
+        else
+            .{ .enter = alt_on, .leave = alt_off, .restore = cut ++ alt_off };
     }
 
     /// Give the terminal its former mode back, if it was changed.
@@ -166,7 +190,7 @@ pub const Ui = struct {
     fn restore(ui: *Ui) void {
         if (ui.left) return;
         ui.left = true;
-        pager.Pager.leave(&ui.out.interface) catch {};
+        ui.out.interface.writeAll(ui.sequences().leave) catch {};
         ui.out.interface.flush() catch {};
     }
 
@@ -242,6 +266,24 @@ pub const Ui = struct {
         ui.draw();
     }
 
+    /// What is fed from now on is another file, shown on its own.
+    pub fn beginFile(ui: *Ui, name: []const u8) void {
+        ui.lock();
+        defer ui.unlock();
+        ui.pg.addFile(name) catch {};
+    }
+
+    /// A command for when the input has ended (less +CMD).
+    pub fn run(ui: *Ui, text: []const u8) void {
+        ui.lock();
+        defer ui.unlock();
+        if (ui.stopped) return;
+        if (ui.pg.command(text) == .quit) {
+            ui.stopped = true;
+            ui.quitNow();
+        }
+    }
+
     /// A writer whose bytes go to `feed`; lets `cat` write its output
     /// straight into the pager.
     pub fn sink(ui: *Ui, buffer: []u8) *Io.Writer {
@@ -262,6 +304,12 @@ pub const Ui = struct {
     /// `finish` for input that ends in a regular file, which may still grow:
     /// while the pager is in follow mode, what is added to `source` is read.
     pub fn finishGrowing(ui: *Ui, quit_if_fits: bool, source: ?Io.File) Outcome {
+        return ui.finishWith(quit_if_fits, source, null, &.{});
+    }
+
+    /// `finishGrowing`, following `path` by name when it is given (less
+    /// --follow-name) and then running `commands`.
+    pub fn finishWith(ui: *Ui, quit_if_fits: bool, source: ?Io.File, path: ?[]const u8, commands: []const []const u8) Outcome {
         ui.lock();
         ui.pg.growing = source != null;
         ui.pg.finish();
@@ -286,7 +334,13 @@ pub const Ui = struct {
         }
         ui.draw();
         ui.unlock();
-        if (source) |file| ui.watch(file);
+        if (commands.len > 0) {
+            for (commands) |c| ui.run(c);
+            ui.lock();
+            ui.draw();
+            ui.unlock();
+        }
+        if (source) |file| ui.watch(file, path);
         if (ui.thread) |t| {
             t.join();
             ui.thread = null;
@@ -296,8 +350,13 @@ pub const Ui = struct {
 
     /// Feed the pager what is appended to `file` while it is following, for
     /// as long as keys can still arrive. Leaving the pager ends the process.
-    fn watch(ui: *Ui, file: Io.File) void {
+    fn watch(ui: *Ui, first: Io.File, path: ?[]const u8) void {
         var buf: [65536]u8 = undefined;
+        var file = first;
+        // How much of `file` has been read, to notice that it was truncated.
+        var offset: u64 = if (first.stat(ui.io)) |st| st.size else |_| 0;
+        var reopened = false;
+        defer if (reopened) file.close(ui.io);
         while (!ui.keys_ended.load(.acquire)) {
             ui.lock();
             const following = ui.pg.follow;
@@ -307,12 +366,30 @@ pub const Ui = struct {
                 // end of stream; a later one returns what has been added.
                 const n = file.readStreaming(ui.io, &.{&buf}) catch 0;
                 if (n > 0) {
+                    offset += n;
                     ui.feed(buf[0..n]) catch return;
                     continue;
                 }
+                // Replaced or cut short: read what the name holds now.
+                if (path) |name| if (replaced(ui.io, file, name, offset)) |new| {
+                    if (reopened) file.close(ui.io);
+                    file = new;
+                    reopened = true;
+                    offset = 0;
+                    continue;
+                };
             }
             ui.io.sleep(Io.Duration.fromMilliseconds(100), .awake) catch return;
         }
+    }
+
+    /// The file now named `name`, if it is not what has been read to
+    /// `offset` of `file`.
+    fn replaced(io: Io, file: Io.File, name: []const u8, offset: u64) ?Io.File {
+        const old = file.stat(io) catch return null;
+        const new = Io.Dir.cwd().statFile(io, name, .{}) catch return null;
+        if (new.kind != .file or (new.inode == old.inode and new.size >= offset)) return null;
+        return Io.Dir.cwd().openFile(io, name, .{}) catch null;
     }
 
     /// Restore the terminal and free everything. Call after `finish`, or to

@@ -5,15 +5,17 @@
 //! Characters are bytes (C locale): -c is the same as -b and -n is accepted
 //! and ignored, which matches GNU's behaviour in a single-byte locale; the
 //! multibyte behaviour of UTF-8 locales is not implemented.
-//! GNU extensions: --complement, --output-delimiter, -z, long options.
+//! GNU extensions: --complement, --output-delimiter, -z, long options, and
+//! from coreutils 9.12: -w, -F, -O.
 
 const std = @import("std");
 const cli = @import("../cli.zig");
 const cut = @import("../lib/cut.zig");
+const argmatch = @import("../argmatch.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "bytes", "characters", "fields", "delimiter", "only-delimited", "output-delimiter", "complement", "zero-terminated", "help", "version" };
-
+const long_names = [_][]const u8{ "bytes", "characters", "fields", "delimiter", "only-delimited", "output-delimiter", "complement", "zero-terminated", "help", "version", "no-partial", "whitespace-delimited" };
+const whitespace_table = [_]argmatch.Entry{.{ .name = "trimmed", .value = 0 }};
 
 const Mode = enum { none, bytes, fields };
 
@@ -25,6 +27,9 @@ pub fn main(ctx: cli.Context) u8 {
     var out_delim: ?[]const u8 = null;
     var complement = false;
     var line_delim: u8 = '\n';
+    var whitespace: cut.Whitespace = .none;
+    var whitespace_given = false; // by -w itself, not by -F
+    var space_output = false;
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(ctx.gpa);
 
@@ -75,6 +80,18 @@ pub fn main(ctx: cli.Context) u8 {
                 6 => complement = true,
                 7 => line_delim = 0,
                 8 => return help(ctx),
+                10 => {},
+                11 => {
+                    whitespace_given = true;
+                    whitespace = .blanks;
+                    if (eq) |e| switch (argmatch.match(a[e + 1 ..], &whitespace_table)) {
+                        .ok => whitespace = .trimmed,
+                        else => |r| {
+                            argmatch.die(ctx, a[e + 1 ..], "--whitespace-delimited", &whitespace_table, r);
+                            return 1;
+                        },
+                    };
+                },
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -84,7 +101,11 @@ pub fn main(ctx: cli.Context) u8 {
             'n' => {},
             's' => only_delimited = true,
             'z' => line_delim = 0,
-            'b', 'c', 'f', 'd' => {
+            'w' => {
+                whitespace_given = true;
+                whitespace = .blanks;
+            },
+            'b', 'c', 'f', 'F', 'd', 'O' => {
                 var val: []const u8 = a[j + 1 ..];
                 if (val.len == 0) {
                     i += 1;
@@ -97,6 +118,15 @@ pub fn main(ctx: cli.Context) u8 {
                 const ok = switch (a[j]) {
                     'b', 'c' => setList(ctx, &mode, &list_text, .bytes, val),
                     'f' => setList(ctx, &mode, &list_text, .fields, val),
+                    'F' => blk: {
+                        if (whitespace == .none) whitespace = .blanks;
+                        space_output = true;
+                        break :blk setList(ctx, &mode, &list_text, .fields, val);
+                    },
+                    'O' => blk: {
+                        out_delim = val;
+                        break :blk true;
+                    },
                     else => setDelim(ctx, &delim, val),
                 };
                 if (!ok) return 1;
@@ -113,7 +143,7 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "you must specify a list of bytes, characters, or fields\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
-    if (mode == .bytes and delim != null) {
+    if (mode == .bytes and (delim != null or whitespace != .none)) {
         cli.warn(ctx, "an input delimiter may be specified only when operating on fields\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
@@ -121,6 +151,14 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "suppressing non-delimited lines makes sense\n\tonly when operating on fields\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
+
+    if (delim != null and whitespace_given) {
+        cli.warn(ctx, "-d and -w are mutually exclusive\nTry '{s} --help' for more information.", .{ctx.name});
+        return 1;
+    }
+    // -d overrides the blanks that -F implies.
+    if (delim != null) whitespace = .none;
+    if (space_output and out_delim == null) out_delim = " ";
 
     const ranges = parseList(ctx, list_text.?, mode == .fields) orelse return 1;
     defer ctx.gpa.free(ranges);
@@ -147,6 +185,7 @@ pub fn main(ctx: cli.Context) u8 {
         .complement = complement,
         .delimiter = delim orelse '\t',
         .only_delimited = only_delimited,
+        .whitespace = whitespace,
         .output_delimiter = out_delim,
         .line_delimiter = line_delim,
     }, inputs.items, &stdout.interface, .{
@@ -163,7 +202,7 @@ pub fn main(ctx: cli.Context) u8 {
     return if (result.failed) 1 else 0;
 }
 fn setList(ctx: cli.Context, mode: *Mode, text: *?[]const u8, want: Mode, val: []const u8) bool {
-    if (mode.* != .none and mode.* != want) {
+    if (mode.* != .none) {
         cli.warn(ctx, "only one list may be specified\nTry '{s} --help' for more information.", .{ctx.name});
         return false;
     }
@@ -217,12 +256,16 @@ fn help(ctx: cli.Context) u8 {
         "  -f, --fields=LIST       select only these fields; also print any line\n" ++
         "                            that contains no delimiter character, unless\n" ++
         "                            the -s option is specified\n" ++
-        "  -n                      (ignored)\n" ++
+        "  -F LIST                 like -f, but also implies -w and -O ' '\n" ++
+        "  -n, --no-partial        (ignored: characters are bytes)\n" ++
         "      --complement        complement the set of selected bytes, characters\n" ++
         "                            or fields\n" ++
         "  -s, --only-delimited    do not print lines not containing delimiters\n" ++
-        "      --output-delimiter=STRING  use STRING as the output delimiter\n" ++
+        "  -O, --output-delimiter=STRING  use STRING as the output delimiter\n" ++
         "                            the default is to use the input delimiter\n" ++
+        "  -w, --whitespace-delimited[=trimmed]\n" ++
+        "                          use a run of blanks as the field delimiter;\n" ++
+        "                            with 'trimmed', ignore those at both ends\n" ++
         "  -z, --zero-terminated   line delimiter is NUL, not newline\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n\n" ++

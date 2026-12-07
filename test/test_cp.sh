@@ -308,18 +308,35 @@ else
 fi
 [ -z "$other" ] || rm -f "$other"
 
-# --reflink=always is not implemented: it must fail and change nothing. GNU
-# succeeds where the file system can clone, so only ours is checked.
-for o in "" -f --remove-destination -b --backup=numbered; do
-    d=$(mktemp -d); echo SRC > "$d/s"; echo PRECIOUS > "$d/d"
-    (cd "$d" && ours --reflink=always $o s d > "$TEST_TMP/reflink.out" 2>&1); rc=$?
-    if [ "$rc" -eq 1 ] && [ "$(cat "$d/d")" = PRECIOUS ] && [ "$(ls "$d" | tr '\n' ' ')" = "d s " ] &&
-        [ "$(cat "$TEST_TMP/reflink.out")" = "cp: failed to clone 'd' from 's': Operation not supported" ]; then
-        PASS=$((PASS + 1)); echo "PASS cp --reflink=always $o keeps an existing destination"
-    else
-        FAIL=$((FAIL + 1)); echo "FAIL cp --reflink=always $o keeps an existing destination (rc=$rc, $(cat "$TEST_TMP/reflink.out"))"
-    fi
-done
+# --reflink=always. Where the file system cannot clone it must fail and change
+# nothing (GNU empties an existing destination); where it can, GNU is the oracle.
+probe=$(mktemp -d); echo x > "$probe/s"
+if /usr/bin/cp --reflink=always "$probe/s" "$probe/c" 2>/dev/null; then
+    echo "[ --reflink=always: this file system clones ]"
+    for o in "" -f --remove-destination -b --backup=numbered -v --debug -p "--sparse=auto"; do
+        TREE_CONTENT=1 run_tree "cp --reflink=always $o over a longer file" 'echo SRC > s; echo PRECIOUS-AND-LONGER > d' --reflink=always $o s d
+        TREE_CONTENT=1 run_tree "cp --reflink=always $o new file" 'head -c 100000 /dev/zero > s' --reflink=always $o s d
+    done
+    for o in "" --debug; do
+        TREE_CONTENT=1 run_tree "cp default $o clones" 'echo SRC > s; echo PRECIOUS-AND-LONGER > d' $o s d
+    done
+    TREE_CONTENT=1 run_tree "cp --reflink=always empty file over data" ': > s; echo data > d' --reflink=always s d
+    TREE_CONTENT=1 run_tree "cp -r --reflink=always" 'mkdir t; echo a > t/a; ln -s a t/l' -r --reflink=always t u
+else
+    for o in "" -f --remove-destination -b --backup=numbered; do
+        d=$(mktemp -d); echo SRC > "$d/s"; echo PRECIOUS > "$d/d"
+        (cd "$d" && ours --reflink=always $o s d > "$TEST_TMP/reflink.out" 2>&1); rc=$?
+        if [ "$rc" -eq 1 ] && [ "$(cat "$d/d")" = PRECIOUS ] && [ "$(ls "$d" | tr '\n' ' ')" = "d s " ] &&
+            grep -q "^cp: failed to clone 'd' from 's': " "$TEST_TMP/reflink.out"; then
+            PASS=$((PASS + 1)); echo "PASS cp --reflink=always $o keeps an existing destination"
+        else
+            FAIL=$((FAIL + 1)); echo "FAIL cp --reflink=always $o keeps an existing destination (rc=$rc, $(cat "$TEST_TMP/reflink.out"))"
+        fi
+    done
+    TREE_CONTENT=1 run_tree "cp --reflink=always new file fails" 'echo SRC > s' --reflink=always s d
+    TREE_CONTENT=1 run_tree "cp --reflink=auto falls back" 'echo SRC > s; echo longer-data > d' --reflink=auto s d
+fi
+rm -rf "$probe"
 run_tree "cp --reflink=always -n existing" "$SETUP" -n --reflink=always a b
 run_tree "cp --reflink=always --attributes-only" "$SETUP" --attributes-only --reflink=always a b
 # --preserve=mode takes the POSIX ACLs along. Without them the group bits of a

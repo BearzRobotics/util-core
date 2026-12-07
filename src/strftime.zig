@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! strftime in the C locale with the GNU extensions of gnulib's nstrftime:
+//! strftime, in the C locale or with the names and formats of `Tm.locale`, with the GNU extensions of gnulib's nstrftime:
 //! the flags `_ - 0 ^ # :`, field widths, %N (nanoseconds), %s, the %:z family,
 //! and %F/%G/%V/%U/%W week arithmetic. Used by date, ls, stat, pr, who, du,
 //! touch and find.
@@ -10,6 +10,8 @@
 
 const std = @import("std");
 const tz = @import("tz.zig");
+const unicode = @import("unicode.zig");
+const localedata = @import("localedata.zig");
 
 const weekdays = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 const months = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
@@ -59,13 +61,18 @@ fn writeText(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8, 
 const Case = enum { keep, upper, lower };
 
 fn writeCased(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8, case: Case, spec: Spec) !void {
-    const from = out.items.len;
-    try writeText(out, gpa, text, spec);
-    for (out.items[from..]) |*c| c.* = switch (case) {
-        .keep => c.*,
-        .upper => std.ascii.toUpper(c.*),
-        .lower => std.ascii.toLower(c.*),
-    };
+    var cased: std.ArrayList(u8) = .empty;
+    defer cased.deinit(gpa);
+    var i: usize = 0;
+    while (case != .keep and i < text.len) {
+        const d = unicode.decode(text, i);
+        if (d.valid) {
+            var buf: [4]u8 = undefined;
+            try cased.appendSlice(gpa, unicode.encode(if (case == .upper) unicode.toUpper(d.cp) else unicode.toLower(d.cp), &buf));
+        } else try cased.append(gpa, text[i]);
+        i += d.len;
+    }
+    try writeText(out, gpa, if (case == .keep) text else cased.items, spec);
 }
 
 /// A number of at least `digits` places, sign included, padded with
@@ -182,6 +189,25 @@ fn zoneOffset(out: *std.ArrayList(u8), gpa: std.mem.Allocator, tm: *const tz.Tm,
     try out.appendSlice(gpa, text);
 }
 
+fn ampm(tm: *const tz.Tm) []const u8 {
+    const half = @intFromBool(tm.hour >= 12);
+    if (tm.locale) |l| return l.am_pm[half];
+    return if (half == 1) "PM" else "AM";
+}
+
+/// Expand a format of the locale itself. %c, %x, %X and %r inside one mean
+/// the C forms, so no locale file can make this go round.
+fn expand(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, tm: *const tz.Tm, l: *const localedata.Time, epoch: i64, nsec: u32) std.mem.Allocator.Error!void {
+    var inner = l.*;
+    inner.d_t_fmt = "%a %b %e %H:%M:%S %Y";
+    inner.d_fmt = "%m/%d/%y";
+    inner.t_fmt = "%H:%M:%S";
+    inner.t_fmt_ampm = "%I:%M:%S %p";
+    var copy = tm.*;
+    copy.locale = &inner;
+    try format(out, gpa, fmt, &copy, epoch, nsec);
+}
+
 /// Append the formatted time. `epoch` and `nsec` feed %s and %N.
 pub fn format(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, tm: *const tz.Tm, epoch: i64, nsec: u32) std.mem.Allocator.Error!void {
     var i: usize = 0;
@@ -256,13 +282,13 @@ pub fn format(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, 
             },
             'n' => try writeText(out, gpa, "\n", spec),
             't' => try writeText(out, gpa, "\t", spec),
-            'a' => try writeCased(out, gpa, weekdays[tm.wday][0..3], name_case, spec),
-            'A' => try writeCased(out, gpa, weekdays[tm.wday], name_case, spec),
-            'b', 'h' => try writeCased(out, gpa, months[tm.mon - 1][0..3], name_case, spec),
-            'B' => try writeCased(out, gpa, months[tm.mon - 1], name_case, spec),
+            'a' => try writeCased(out, gpa, if (tm.locale) |l| l.abday[tm.wday] else weekdays[tm.wday][0..3], name_case, spec),
+            'A' => try writeCased(out, gpa, if (tm.locale) |l| l.day[tm.wday] else weekdays[tm.wday], name_case, spec),
+            'b', 'h' => try writeCased(out, gpa, if (tm.locale) |l| l.abmon[tm.mon - 1] else months[tm.mon - 1][0..3], name_case, spec),
+            'B' => try writeCased(out, gpa, if (tm.locale) |l| l.mon[tm.mon - 1] else months[tm.mon - 1], name_case, spec),
             // # gives the other case of what these print by themselves.
-            'p' => try writeCased(out, gpa, if (tm.hour >= 12) "PM" else "AM", if (spec.swap) .lower else .keep, spec),
-            'P' => try writeCased(out, gpa, if (tm.hour >= 12) "pm" else "am", .keep, spec),
+            'p' => try writeCased(out, gpa, ampm(tm), if (spec.swap) .lower else .keep, spec),
+            'P' => try writeCased(out, gpa, ampm(tm), .lower, spec),
             'Z' => try writeCased(out, gpa, tm.zoneName(), if (spec.swap) .lower else if (spec.upper) .upper else .keep, spec),
             'c', 'D', 'F', 'r', 'R', 'T', 'x', 'X' => {
                 var tmp: std.ArrayList(u8) = .empty;
@@ -280,11 +306,11 @@ pub fn format(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, 
                     },
                     // In the C locale %c and %x are the system's, whose years
                     // are a plain number and a remainder that is never negative.
-                    'c' => {
+                    'c' => if (tm.locale) |l| try expand(&tmp, gpa, l.d_t_fmt, tm, l, epoch, nsec) else {
                         try format(&tmp, gpa, "%a %b %e %H:%M:%S ", tm, epoch, nsec);
                         try tmp.print(gpa, "{d}", .{year});
                     },
-                    'x' => {
+                    'x' => if (tm.locale) |l| try expand(&tmp, gpa, l.d_fmt, tm, l, epoch, nsec) else {
                         try format(&tmp, gpa, "%m/%d/", tm, epoch, nsec);
                         try tmp.print(gpa, "{d:0>2}", .{@as(u64, @intCast(@mod(year, 100)))});
                     },
@@ -293,11 +319,15 @@ pub fn format(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, 
                         try format(&tmp, gpa, "%m/%d/", tm, epoch, nsec);
                         try yearish(&tmp, gpa, false, twoDigits(year), 2, .{ .pad = spec.pad });
                     },
-                    else => try format(&tmp, gpa, switch (conv) {
-                        'r' => "%I:%M:%S %p",
-                        'R' => "%H:%M",
-                        else => "%H:%M:%S",
-                    }, tm, epoch, nsec),
+                    'r' => if (tm.locale) |l|
+                        try expand(&tmp, gpa, if (l.t_fmt_ampm.len > 0) l.t_fmt_ampm else "%I:%M:%S %p", tm, l, epoch, nsec)
+                    else
+                        try format(&tmp, gpa, "%I:%M:%S %p", tm, epoch, nsec),
+                    'X' => if (tm.locale) |l|
+                        try expand(&tmp, gpa, l.t_fmt, tm, l, epoch, nsec)
+                    else
+                        try format(&tmp, gpa, "%H:%M:%S", tm, epoch, nsec),
+                    else => try format(&tmp, gpa, if (conv == 'R') "%H:%M" else "%H:%M:%S", tm, epoch, nsec),
                 }
                 try writeCased(out, gpa, tmp.items, if (outer.upper) .upper else .keep, outer);
             },

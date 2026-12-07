@@ -28,6 +28,15 @@ Count lines, words and bytes (default) of each FILE, or of standard input, and p
 -L, --max-line-length
 : Longest line: tabs advance to multiples of 8; printable ASCII has width 1, all other bytes width 0 (C-locale behaviour).
 
+--files0-from=F
+: Count the files named by the NUL-terminated names in F (`-`: standard input). No file operands may be given. A list in a regular file of up to 10 MiB is read first, so the columns are sized to fit; otherwise each name is counted as it arrives and the columns are not padded.
+
+--total=WHEN
+: When to print the line of totals: `auto` (more than one input, the default), `always`, `only` (just the totals, unlabelled) or `never`.
+
+--debug
+: Accepted; prints nothing (GNU names the processor instructions it counts with).
+
 --json
 : Print one JSON object per input and, with more than one input, a last object with `total: true`; only the selected counts are present. Not in GNU wc.
 
@@ -51,9 +60,7 @@ See docs/compatibility/wc.md for details.
 
 # LIMITATIONS
 
-- --files0-from and --total are rejected with an error (not implemented).
 - Column width follows GNU's rule (sum of st_size of regular-file inputs; width at least 7 if any input is not a regular file; unopenable inputs ignored), checked against GNU wc 9.7 for files, stdin redirected from a file, pipes and /dev/null. POSIX leaves the width unspecified.
-- Output is buffered until all inputs are read, so with `2>&1` an error message appears before the lines of earlier files; GNU interleaves them in input order. The content of each stream is identical.
 - Locale-specific multibyte widths (e.g. East Asian wide characters) are not handled.
 
 # SEE ALSO
@@ -62,5 +69,5 @@ docs/compatibility/wc.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.3.1.
+This manual describes util-core 0.4.0.
 

@@ -8,6 +8,7 @@ GNU coreutils 9.7 (`/usr/bin/fold --version` on the development machine, install
 
 ## Supported options
 
+- `-c, --characters` (9.12): count characters; they are bytes here, so this is the same as columns. Written from the 9.12 source; no 9.12 binary was run.
 - `-b, --bytes`: Count bytes instead of columns.
 - `-s, --spaces`: Break after the last blank (space or tab) that fits, if any.
 - `-w, --width=WIDTH`: Maximum line width (default 80); `-WIDTH` is the obsolete spelling.

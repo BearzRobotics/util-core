@@ -13,9 +13,11 @@ GNU coreutils 9.7 (`/usr/bin/cut --version` on the development machine, installe
 - `-f, --fields=LIST`: Select these fields; lines without the delimiter are printed unchanged unless -s.
 - `-d, --delimiter=DELIM`: Field delimiter, a single byte (default TAB).
 - `-s, --only-delimited`: With -f, do not print lines that contain no delimiter.
-- `--output-delimiter=STRING`: Separator printed between selected fields or, with -b/-c, between separate ranges. An empty string means a NUL byte (GNU).
+- `-O, --output-delimiter=STRING`: Separator printed between selected fields or, with -b/-c, between separate ranges. An empty string means a NUL byte (GNU).
 - `--complement`: Select everything except LIST.
-- `-n`: Accepted and ignored.
+- `-n, --no-partial`: Accepted and ignored (characters are bytes).
+- `-w, --whitespace-delimited[=trimmed]` (9.12): a run of blanks separates fields; the output delimiter is TAB. `trimmed` ignores blanks at both ends of a line.
+- `-F LIST` (9.12): `-f LIST` with `-w` and `-O ' '`; with `-d` the given delimiter is used.
 - `-z, --zero-terminated`: Lines end with NUL instead of newline.
 - `--help, --version`: Print help or version and exit.
 
@@ -35,6 +37,7 @@ None.
 
 ## Known deviations and gaps
 
+- The 9.12 options were written from the coreutils 9.12 source and its tests; no 9.12 binary was run.
 - Multibyte (UTF-8) characters are not interpreted: -c and -n behave as in a C locale.
 - `--help` text is shorter than GNU's; diagnostics use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
 - Windows and macOS untested.

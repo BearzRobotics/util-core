@@ -13,7 +13,7 @@ const cli = @import("../cli.zig");
 const fold = @import("../lib/fold.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "bytes", "spaces", "width", "help", "version" };
+const long_names = [_][]const u8{ "bytes", "spaces", "width", "help", "version", "characters" };
 
 pub fn main(ctx: cli.Context) u8 {
     var bytes_mode = false;
@@ -63,6 +63,7 @@ pub fn main(ctx: cli.Context) u8 {
                     width = parseWidth(ctx, val) orelse return 1;
                 },
                 3 => return help(ctx),
+                5 => bytes_mode = false,
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -70,6 +71,8 @@ pub fn main(ctx: cli.Context) u8 {
         var j: usize = 1;
         while (j < a.len) : (j += 1) switch (a[j]) {
             'b' => bytes_mode = true,
+            // Characters are bytes here, so this counts as columns do.
+            'c' => bytes_mode = false,
             's' => spaces = true,
             '0'...'9' => {
                 width_digits = (width_digits orelse 0) *| 10 +| (a[j] - '0');
@@ -167,6 +170,7 @@ fn help(ctx: cli.Context) u8 {
     return if (cli.writeStdout(ctx.io, "Usage: fold [OPTION]... [FILE]...\n" ++
         "Wrap input lines in each FILE, writing to standard output.\n\n" ++
         "  -b, --bytes         count bytes rather than columns\n" ++
+        "  -c, --characters    count characters rather than columns\n" ++
         "  -s, --spaces        break at spaces\n" ++
         "  -w, --width=WIDTH   use WIDTH columns instead of 80\n" ++
         "      --help        display this help and exit\n" ++
