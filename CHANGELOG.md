@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Missing features filled in, and locale support. For users of the library:
+`sort.Event` has new variants (`temporary_failed`, `temporary_write_failed`,
+`compress_failed`), so an exhaustive `switch` over it needs them; other
+changes only add.
+
+Locales:
 
 - UTF-8 locales: `ls` and `stat` show non-ASCII names instead of `??` or octal
   escapes, `wc` counts words, characters and widths as GNU does (and `-m`

@@ -1,7 +1,7 @@
 .{
     .name = .util_core,
     .fingerprint = 0xe5b5c900044091c9,
-    .version = "0.3.1",
+    .version = "0.4.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .regex = .{
