@@ -187,6 +187,7 @@ pub fn main(ctx: cli.Context) u8 {
         .follow = follow,
         .no_starts = starts.items.len == 0,
         .utf8 = ui.utf8,
+        .files0_from = true,
     }, observer, &diag) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
         error.Invalid => {
@@ -199,15 +200,34 @@ pub fn main(ctx: cli.Context) u8 {
     // On Windows an empty argument can be lost before find starts (PowerShell
     // does this for a program named find.exe): "find $dir -delete" would then
     // delete everything below the current directory.
-    if (builtin.os.tag == .windows and starts.items.len == 0 and expr.deletes()) {
+    if (builtin.os.tag == .windows and starts.items.len == 0 and expr.files0From() == null and expr.deletes()) {
         cli.warn(ctx, "refusing -delete without a starting directory; name one ('.' for the current directory). " ++
             "A shell may have dropped an empty one", .{});
         return 1;
     }
 
+    var list: Names = .{};
+    var names_arena: std.heap.ArenaAllocator = .init(ctx.gpa);
+    defer names_arena.deinit();
+    if (expr.files0From()) |from| {
+        if (starts.items.len > 0) {
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteA(starts.items[0])});
+            cli.warn(ctx, "file operands cannot be combined with -files0-from", .{});
+            return 1;
+        }
+        if (std.mem.eql(u8, from, "-") and expr.prompts()) {
+            cli.warn(ctx, "option -files0-from reading from standard input cannot be combined with -ok, -okdir", .{});
+            return 1;
+        }
+        list = readNames(ctx, names_arena.allocator(), from) orelse return 1;
+        // Nothing named is nothing to search, not the current directory.
+        if (list.names.len == 0) return @intFromBool(list.failed);
+    }
+    const roots = if (expr.files0From() != null) list.names else starts.items;
+
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &.{});
     var stderr = Io.File.stderr().writerStreaming(ctx.io, &.{});
-    const result = expr.run(starts.items, &stdout.interface, .{
+    const result = expr.run(roots, &stdout.interface, .{
         .stderr = &stderr.interface,
         .confirm = .{ .func = confirm },
         .terminals = .{
@@ -216,7 +236,47 @@ pub fn main(ctx: cli.Context) u8 {
         },
     }, observer) catch return oom(ctx);
     if (result.write_failed) cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
-    return result.exit_status;
+    return if (list.failed and result.exit_status == 0) 1 else result.exit_status;
+}
+
+const Names = struct {
+    names: []const []const u8 = &.{},
+    /// An entry was refused.
+    failed: bool = false,
+};
+
+/// The NUL-terminated names in `from` ("-": standard input). Null after a
+/// diagnostic when the list cannot be read.
+fn readNames(ctx: cli.Context, arena: std.mem.Allocator, from: []const u8) ?Names {
+    const stdin = std.mem.eql(u8, from, "-");
+    const file = if (stdin) Io.File.stdin() else Io.Dir.cwd().openFile(ctx.io, from, .{ .allow_directory = true }) catch |e| {
+        cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteA(from), cli.errText(e) });
+        return null;
+    };
+    defer if (!stdin) file.close(ctx.io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.readerStreaming(ctx.io, &buf);
+    const data = reader.interface.allocRemaining(arena, .unlimited) catch |e| {
+        if (e == error.OutOfMemory) _ = oom(ctx) else cli.warn(ctx, "{f}: read error: {s}", .{ cli.quoteA(from), cli.errText(reader.err.?) });
+        return null;
+    };
+    var result: Names = .{};
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, data, 0);
+    var number: u64 = 0;
+    while (it.next()) |name| {
+        if (it.index == null and name.len == 0) break;
+        number += 1;
+        if (name.len == 0) {
+            cli.warn(ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quoteA(if (stdin) "(standard input)" else from), number });
+            result.failed = true;
+        } else names.append(arena, name) catch {
+            _ = oom(ctx);
+            return null;
+        };
+    }
+    result.names = names.items;
+    return result;
 }
 
 fn oom(ctx: cli.Context) u8 {

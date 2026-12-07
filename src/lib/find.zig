@@ -259,6 +259,8 @@ const State = struct {
     has_action: bool = false,
     saw_prune: bool = false,
     saw_delete: bool = false,
+    saw_ok: bool = false,
+    files0_from: ?[]const u8 = null,
     explicit_depth: bool = false,
     exit_status: u8 = 0,
     quit: bool = false,
@@ -336,6 +338,7 @@ const Parser = struct {
     seen_test: bool = false,
     seen_expr: bool = false,
     at_start: bool = true,
+    files0_from: bool = false,
     no_starts: bool = false,
 
     fn more(p: *Parser) bool {
@@ -545,8 +548,10 @@ const Parser = struct {
             return try p.mk(.true_);
         }
         if (eq(u8, a, "-files0-from")) {
-            _ = try p.needArg(a);
-            return fail(st, "-files0-from is not supported here", .{});
+            const v = try p.needArg(a);
+            if (!p.files0_from) return fail(st, "-files0-from is not supported here", .{});
+            st.files0_from = v;
+            return try p.mk(.true_);
         }
         if (eq(u8, a, "-true")) {
             p.setTest(a);
@@ -844,6 +849,7 @@ const Parser = struct {
             const n = try p.mk(.exec);
             n.dir = eq(u8, a, "-execdir") or eq(u8, a, "-okdir");
             n.prompt = eq(u8, a, "-ok") or eq(u8, a, "-okdir");
+            if (n.prompt) st.saw_ok = true;
             st.has_action = true;
             var argv: std.ArrayList([]const u8) = .empty;
             var terminated = false;
@@ -2216,6 +2222,10 @@ pub const CompileOptions = struct {
     utf8: bool = false,
     /// "Now" for -mtime, -newerXt, -daystart; null: the current time.
     now: ?datetime.Timespec = null,
+    /// Accept -files0-from. The caller then reads the file `files0From`
+    /// names, passes its names to `run`, and does not call `run` at all when
+    /// there are none (an empty `starts` means the current directory).
+    files0_from: bool = false,
 };
 
 pub const Result = struct {
@@ -2259,6 +2269,16 @@ pub const Expr = struct {
     /// The settings the expression carries.
     pub fn settings(e: *const Expr) Settings {
         return .{ .follow = e.st.follow, .maxdepth = e.st.maxdepth, .mindepth = e.st.mindepth, .depth_first = e.st.depth_first, .xdev = e.st.xdev, .ignore_race = e.st.ignore_race };
+    }
+
+    /// The argument of -files0-from, if the expression has one.
+    pub fn files0From(e: *const Expr) ?[]const u8 {
+        return e.st.files0_from;
+    }
+
+    /// Whether the expression has an action that asks before it acts.
+    pub fn prompts(e: *const Expr) bool {
+        return e.st.saw_ok;
     }
 
     /// Whether the expression has a -delete action.
@@ -2343,7 +2363,7 @@ pub fn compile(env: Env, args: []const []const u8, options: CompileOptions, obse
 }
 
 fn compileInto(st: *State, args: []const []const u8, options: CompileOptions) Error!void {
-    var p = Parser{ .st = st, .args = args, .i = 0, .no_starts = options.no_starts };
+    var p = Parser{ .st = st, .args = args, .i = 0, .no_starts = options.no_starts, .files0_from = options.files0_from };
     if (args.len == 0) {
         st.root = try p.mk(.print);
     } else {

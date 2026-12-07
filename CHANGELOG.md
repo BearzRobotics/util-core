@@ -7,6 +7,7 @@ Added:
 - `wc --files0-from` and `--total`.
 - `tac -r` (regular-expression separator).
 - `nl`: the `pBRE` numbering style.
+- `find -files0-from`.
 - `tail --max-unchanged-stats` and `--debug`, `wc --debug`; `tail --help` lists
   `-F` and `--retry`.
 - regex-zig 0.6.0.

@@ -737,4 +737,29 @@ done
 ln -s "$(printf 't \007"\014')" fnm/link
 run_cmp "-ls escapes" fnm -ls
 
-cd /; print_summary
+cd /; printf "\n[ -files0-from ]\n"
+Z="$(mktemp -d)"
+mkdir -p "$Z/d" "$Z/e"; : > "$Z/d/a"; : > "$Z/e/b"
+printf '%s\0%s\0' "$Z/d" "$Z/e"               > "$Z/l"
+printf '%s\0\0%s\0-name\0' "$Z/d" "$Z/nosuch" > "$Z/l.bad"
+printf '%s' "$Z/d"                            > "$Z/l.noend"
+: > "$Z/l.none"
+for l in l l.bad l.noend l.none; do
+    run_cmp "list $l"               -files0-from "$Z/$l"
+    run_cmp "list $l -maxdepth 0"   -maxdepth 0 -files0-from "$Z/$l" -print
+    CMP_STDIN="$Z/$l" run_cmp "list $l on stdin"  -files0-from -
+done
+CMP_STDIN=/dev/null run_cmp "list and -name"       -name a -files0-from "$Z/l"
+run_cmp "list and a start point"   "$Z/d" -files0-from "$Z/l"
+run_cmp "list that is missing"     -files0-from "$Z/nosuch"
+run_cmp "list that is a directory" -files0-from "$Z/d"
+run_cmp "no argument"              -files0-from
+CMP_STDIN="$Z/l" run_cmp "-ok with a list on stdin" -files0-from - -ok true '{}' ';'
+CMP_STDIN=/dev/null
+# An empty list must not mean the current directory.
+( cd "$Z/e" && ours -files0-from "$Z/l.none" -delete )
+if [ -f "$Z/e/b" ]; then PASS=$((PASS + 1)); echo "PASS empty list deletes nothing"
+else FAIL=$((FAIL + 1)); echo "FAIL empty list deletes nothing"; fi
+rm -rf "$Z"
+
+print_summary
