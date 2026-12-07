@@ -35,6 +35,7 @@ const Sink = @import("sink.zig").Sink;
 const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
+const localedata = @import("../localedata.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
 const quotearg = @import("../quotearg.zig");
@@ -216,6 +217,9 @@ const Ls = struct {
     print_scontext: bool = false,
     eolbyte: u8 = '\n',
     long_time_format: [2][]const u8 = .{ "%b %e  %Y", "%b %e %H:%M" },
+    time_locale: ?*const localedata.Time = null,
+    /// What %b writes in a long listing: the locale's months at one width.
+    padded_months: ?[12][]const u8 = null,
     align_variable_outer_quotes: bool = false,
     format_needs_stat: bool = false,
     format_needs_type: bool = false,
@@ -1671,9 +1675,24 @@ const Ls = struct {
     /// strftime into `out`; false when the year does not fit a struct tm.
     fn formatTime(s: *Ls, out: *std.ArrayList(u8), format: []const u8, sec: i64, nsec: u32) bool {
         s.ensureZone();
-        const tm = tzmod.localtime(&s.zone, sec);
+        var tm = tzmod.localtime(&s.zone, sec);
+        tm.locale = s.time_locale;
         if (tm.year - 1900 > std.math.maxInt(i32) or tm.year - 1900 < std.math.minInt(i32)) return false;
-        strftime.format(out, s.gpa, format, &tm, sec, nsec) catch return false;
+        var text = format;
+        var replaced: std.ArrayList(u8) = .empty;
+        defer replaced.deinit(s.gpa);
+        if (s.padded_months) |months| {
+            var i: usize = 0;
+            while (i < format.len) : (i += 1) {
+                if (format[i] == '%' and i + 1 < format.len) {
+                    i += 1;
+                    const part = if (format[i] == 'b') months[tm.mon - 1] else format[i - 1 .. i + 1];
+                    replaced.appendSlice(s.gpa, part) catch return false;
+                } else replaced.append(s.gpa, format[i]) catch return false;
+            }
+            text = replaced.items;
+        }
+        strftime.format(out, s.gpa, text, &tm, sec, nsec) catch return false;
         return true;
     }
 
@@ -2354,6 +2373,30 @@ pub fn list(env: Env, options: Options, operands: []const []const u8, observer: 
     return l;
 }
 
+/// The abbreviated months padded to one width, so that the columns of a long
+/// listing line up.
+fn alignedMonths(arena: std.mem.Allocator, found: *const localedata.Time) ?[12][]const u8 {
+    var widest: usize = 0;
+    var widths: [12]usize = @splat(0);
+    for (found.abmon, 0..) |name, m| {
+        var i: usize = 0;
+        while (i < name.len) {
+            const d = unicode.decode(name, i);
+            widths[m] += if (d.valid) unicode.width(d.cp) else 1;
+            i += d.len;
+        }
+        widest = @max(widest, widths[m]);
+    }
+    var aligned: [12][]const u8 = undefined;
+    for (&aligned, found.abmon, widths) |*padded, name, width| {
+        const text = arena.alloc(u8, name.len + widest - width) catch return null;
+        @memset(text, ' ');
+        @memcpy(text[0..name.len], name);
+        padded.* = text;
+    }
+    return aligned;
+}
+
 fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event), collect: ?Collector) Result {
     var s: Ls = .{
         .collect = collect,
@@ -2401,6 +2444,10 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         .long_time_format = o.long_time_format,
         .align_variable_outer_quotes = o.align_variable_outer_quotes,
     };
+    if (o.format == .long) {
+        s.time_locale = localedata.time(env.io, s.cfg.allocator(), env.environ);
+        if (s.time_locale) |l| s.padded_months = alignedMonths(s.cfg.allocator(), l);
+    }
     defer {
         s.arena.deinit();
         s.cfg.deinit();

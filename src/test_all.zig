@@ -14,6 +14,7 @@ test {
     _ = @import("fmt_float.zig");
     _ = @import("mode.zig");
     _ = @import("fileinfo.zig");
+    _ = @import("localedata.zig");
     _ = @import("json.zig");
     _ = @import("fsusage.zig");
     _ = @import("diskusage.zig");

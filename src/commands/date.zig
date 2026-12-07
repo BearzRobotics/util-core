@@ -18,6 +18,7 @@ const Io = std.Io;
 const help_text = @embedFile("../help/date.txt");
 
 const rfc_email_format = date.rfc_email_format;
+const localedata = @import("../localedata.zig");
 
 fn argmatch(ctx: cli.Context, opt: []const u8, value: []const u8, names: []const []const u8) ?usize {
     var found: ?usize = null;
@@ -181,7 +182,17 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "--json cannot be combined with a format (+FORMAT, -I, -R, --rfc-3339), -s or --resolution", .{});
         return 1;
     }
-    if (format == null) format = if (get_resolution) date.resolution_format else date.default_format;
+    var locale_arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer locale_arena.deinit();
+    // RFC 5322 dates are in English whatever the locale.
+    const email = if (format) |f| f.ptr == rfc_email_format.ptr else false;
+    const names = if (email) null else localedata.time(ctx.io, locale_arena.allocator(), ctx.environ);
+    if (format == null) format = if (get_resolution)
+        date.resolution_format
+    else if (names != null and names.?.date_fmt.len > 0)
+        names.?.date_fmt
+    else
+        date.default_format;
 
     // %-N becomes %9N at the clock's 1 ns resolution.
     const fmt = date.normalizeFormat(arena, format.?) catch return 1;
@@ -189,7 +200,7 @@ pub fn main(ctx: cli.Context) u8 {
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: date.Env = .{ .io = ctx.io, .gpa = gpa, .environ = ctx.environ };
-    var d = date.Date.init(env, .{ .format = fmt, .json = json_mode, .utc = utc });
+    var d = date.Date.init(env, .{ .format = fmt, .json = json_mode, .utc = utc, .locale = names });
     defer d.deinit();
     const now = d.now;
 

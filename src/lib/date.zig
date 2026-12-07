@@ -15,6 +15,7 @@ const common = @import("common.zig");
 const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
+const localedata = @import("../localedata.zig");
 const datetime = @import("../datetime.zig");
 const dateinfo = @import("../dateinfo.zig");
 
@@ -35,6 +36,8 @@ pub const Options = struct {
     json: bool = false,
     /// Use UTC regardless of TZ (`-u`).
     utc: bool = false,
+    /// Names and formats of a locale (`localedata.time`); null for C.
+    locale: ?*const localedata.Time = null,
 };
 
 /// Problems that do not stop the run.
@@ -125,7 +128,8 @@ pub const Date = struct {
     /// or the JSON object. `format` must already be `normalizeFormat`ted.
     pub fn show(d: *Date, writer: *Io.Writer, when: Timespec) Error!void {
         const gpa = d.env.gpa;
-        const tm = tzmod.localtime(&d.zone, when.sec);
+        var tm = tzmod.localtime(&d.zone, when.sec);
+        tm.locale = d.options.locale;
         if (d.options.json) {
             var aw: Io.Writer.Allocating = .init(gpa);
             defer aw.deinit();

@@ -34,6 +34,7 @@ const programpath = @import("../programpath.zig");
 const regex = @import("regex");
 const fnmatch = @import("../fnmatch.zig");
 const strftime = @import("../strftime.zig");
+const localedata = @import("../localedata.zig");
 const tzmod = @import("../tz.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
@@ -268,6 +269,8 @@ const State = struct {
     start_nsec: u32 = 0,
     day_start: i64 = 0,
     zone: tzmod.Zone = undefined,
+    /// Month and day names for -ls and %T, loaded with the zone.
+    time_locale: ?*const localedata.Time = null,
     zone_loaded: bool = false,
     db: userdb.Db = undefined,
     db_loaded: bool = false,
@@ -1076,6 +1079,7 @@ fn ensureZone(st: *State) void {
     if (!st.zone_loaded) {
         st.zone = tzmod.load(st.gpa, st.env.io, st.env.getenv("TZ"));
         st.zone_loaded = true;
+        st.time_locale = localedata.time(st.env.io, st.gpa, st.env.environ);
     }
 }
 
@@ -1775,7 +1779,8 @@ fn printLs(st: *State, o: ?*OutFile) void {
     const user = userName(st, s.uid);
     const group = groupName(st, s.gid);
     ensureZone(st);
-    const tm = tzmod.localtime(&st.zone, s.mtime_s);
+    var tm = tzmod.localtime(&st.zone, s.mtime_s);
+    tm.locale = st.time_locale;
     const six_months: i64 = 183 * 86400 / 1; // GNU: 6 months
     const recent = st.start_sec -| s.mtime_s < six_months and s.mtime_s -| st.start_sec < 3600;
     var tbuf: std.ArrayList(u8) = .empty;
@@ -1827,7 +1832,9 @@ fn padTo(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8, widt
 
 fn fmtTime(st: *State, out: *std.ArrayList(u8), tchar: u8, sec: i64, nsec: i64) void {
     ensureZone(st);
-    const tm = tzmod.localtime(&st.zone, sec);
+    var tm = tzmod.localtime(&st.zone, sec);
+    // %t and the like are ctime's form, which is never translated.
+    if (tchar != 1) tm.locale = st.time_locale;
     const known = tchar == 1 or std.mem.indexOfScalar(u8, "aAbBcCdDeFgGhHIjklmMnprRsStTuUVwWxXyYzZEO", tchar) != null;
     if ((known or tchar == '+') and !tzmod.fitsStructTm(&tm)) {
         // As GNU: the number of seconds, with the fraction where one belongs.
@@ -1851,6 +1858,16 @@ fn fmtTime(st: *State, out: *std.ArrayList(u8), tchar: u8, sec: i64, nsec: i64) 
             } else if (tchar == 'S') {
                 strftime.format(out, st.gpa, "%S", &tm, sec, @intCast(nsec)) catch st.nomem();
                 out.print(st.gpa, ".{d:0>10}", .{@as(u64, @intCast(nsec)) * 10}) catch st.nomem();
+            } else if (tchar == 'X' and tm.locale != null) {
+                // The locale's time, with the fraction after its seconds.
+                const l = tm.locale.?;
+                var pattern = l.t_fmt;
+                if (std.mem.eql(u8, pattern, "%r")) pattern = l.t_fmt_ampm;
+                if (std.mem.eql(u8, pattern, "%T")) pattern = "%H:%M:%S";
+                const cut = if (std.mem.indexOf(u8, pattern, "%S")) |i| i + 2 else pattern.len;
+                strftime.format(out, st.gpa, pattern[0..cut], &tm, sec, @intCast(nsec)) catch st.nomem();
+                out.print(st.gpa, ".{d:0>10}", .{@as(u64, @intCast(nsec)) * 10}) catch st.nomem();
+                strftime.format(out, st.gpa, pattern[cut..], &tm, sec, @intCast(nsec)) catch st.nomem();
             } else if (tchar == 'T' or tchar == 'X') {
                 strftime.format(out, st.gpa, "%H:%M:%S", &tm, sec, @intCast(nsec)) catch st.nomem();
                 out.print(st.gpa, ".{d:0>10}", .{@as(u64, @intCast(nsec)) * 10}) catch st.nomem();
