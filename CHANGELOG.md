@@ -19,6 +19,8 @@ Added:
 - `sort` handles input larger than memory through temporary files (`-S`,
   `-T`, `--batch-size`, `--compress-program` now do something) and sorts on
   several threads (`--parallel`).
+- `du --chart` draws the biggest files and directories, as dust does (not in
+  GNU).
 - `tree` writes HTML (`-H`, `-T`, `--nolinks`, `--hintro`, `--houtro`),
   draws listings (`--fromfile`, `--fromtabfile`, `--fflinks`), and honours
   `--gitignore`/`--gitfile` and `--info`/`--infofile`. These options were

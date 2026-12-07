@@ -72,6 +72,19 @@ pub const Options = struct {
     excludes: []const []const u8 = &.{},
     /// Extension (decision 0003): the report as a JSON array.
     json: bool = false,
+    /// What would be reported goes here instead of to the writer, for another
+    /// presentation (see du_chart.zig).
+    entries: ?common.Observer(Measured) = null,
+};
+
+/// One entry of a report.
+pub const Measured = struct {
+    path: []const u8,
+    /// 0 for a start point.
+    depth: u64,
+    /// Bytes, or inodes with `Options.inodes`.
+    size: u64,
+    is_dir: bool,
 };
 
 pub const Event = union(enum) {
@@ -133,6 +146,7 @@ pub const Du = struct {
     patterns: std.ArrayList(Pattern) = .empty,
     seen: std.AutoHashMap(DevIno, void),
     total: Dui = .{},
+    entries: ?common.Observer(Measured) = null,
     /// --json: entries are serialized as they are produced (the path passed to
     /// printSize is a temporary), one object per line.
     json: ?std.Io.Writer.Allocating = null,
@@ -169,6 +183,7 @@ pub const Du = struct {
             .seen = std.AutoHashMap(DevIno, void).init(env.gpa),
         };
         if (options.json) s.json = .init(env.gpa);
+        s.entries = options.entries;
         for (options.excludes) |text| s.addPattern(text);
         return s;
     }
@@ -484,7 +499,9 @@ fn visit(s: *Du, dir: ?*dirat.Level, name: []const u8, level: u64, parent: *Leve
         const v: u64 = if (s.inodes) to_print.inodes else to_print.size;
         // (The smallest threshold has no positive i64.)
         const keep = if (s.threshold < 0) v <= @abs(s.threshold) else v >= @as(u64, @intCast(s.threshold));
-        if (keep) s.printSize(to_print, path);
+        if (keep) {
+            if (s.entries) |to| to.emit(.{ .path = path, .depth = level, .size = v, .is_dir = is_dir }) else s.printSize(to_print, path);
+        }
     }
     return ok;
 }

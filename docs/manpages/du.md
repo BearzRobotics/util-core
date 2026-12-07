@@ -62,6 +62,9 @@ Estimate file space usage.
 --help, --version
 : Print help or version and exit.
 
+--chart[=N]
+: Draw the N (default 24) biggest files and directories below each argument as a tree that grows upwards from it, each with its size, a bar and its percentage; the light part of a bar is its directory's share. Sizes are as with `-h` unless a unit option or `--inodes` says otherwise. `-s`, `-d`, `-x`, `-t`, `--exclude` and `-A` apply; `--json`, `-0`, `-c` and `--time` do not combine with it. The width is `COLUMNS`, the terminal's, or 80; lines are ASCII outside a UTF-8 locale. Not in GNU du.
+
 --json
 : Print one JSON array with one object per line du would print (`path`, `size` in bytes, `inodes`, `time`, `total`). Cannot be combined with `-h`, `--si`, `-k`, `-m`, `-B`, `-0` or `--time-style`. Not in GNU du.
 

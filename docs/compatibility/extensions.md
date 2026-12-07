@@ -13,6 +13,7 @@ opt-in or terminal-only departure. Per-command detail is in each
 | cmp, diff, diff3, sdiff | `--json` structured output: the comparison as data (listed in `--help` and the man page as "not in GNU"); refused with the options that define a text layout | the option is given | do not pass it |
 | mv | diagnostic: `--exchange` of a missing name says `No such file or directory` (GNU 9.7: `Unknown error -1`), of a directory and its subdirectory `one is inside the other` | it fails | n/a |
 | cp | deviation: a failed `--reflink=always` leaves an existing destination whole (GNU 9.7 empties it) | cloning fails | n/a |
+| du | `--chart[=N]`: a dust-style picture of the biggest entries | the option is given | do not pass it |
 | find | `-json` action (listed in `--help`) | the action is given | do not pass it |
 | tree | `-J` is tree's own JSON output (not an extension) | n/a | n/a |
 | less | scrolling, searching and quitting keep working while following (`F`); after scrolling back the view stays put while data is still read. GNU less takes no other command until following is interrupted. In both, `^X` or the interrupt key stops following | following | n/a |

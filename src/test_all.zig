@@ -47,6 +47,8 @@ test {
     _ = @import("lib/dircolors.zig");
     _ = @import("lib/dirname.zig");
     _ = @import("lib/du.zig");
+    _ = @import("lib/du_chart.zig");
+    _ = @import("lib/tree_notes.zig");
     _ = @import("lib/echo.zig");
     _ = @import("lib/env.zig");
     _ = @import("lib/expand.zig");

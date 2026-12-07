@@ -74,6 +74,7 @@ pub const df = @import("lib/df.zig");
 pub const dircolors = @import("lib/dircolors.zig");
 pub const dirname = @import("lib/dirname.zig");
 pub const du = @import("lib/du.zig");
+pub const du_chart = @import("lib/du_chart.zig");
 pub const echo = @import("lib/echo.zig");
 pub const env = @import("lib/env.zig");
 pub const expand = @import("lib/expand.zig");

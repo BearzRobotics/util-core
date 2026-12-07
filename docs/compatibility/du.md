@@ -31,6 +31,8 @@ Module `util_core.du` (`src/lib/du.zig`); the executable `src/commands/du.zig` i
 
 - `--json` (extension, not in GNU): one JSON array, one object per line, for every line `du` would print: `path`, `size` (bytes, null on overflow), `inodes`, `time` and `time_nsec` (the latest time under the path, per `--time`), `time_kind` and `total` (true for the `--total` line). Cannot be combined with `-h`, `--si`, `-k`, `-m`, `-B`, `-0` or `--time-style` (fixed units and format). `--threshold`, `-d`, `-s`, `-a`, `-S`, `-c`, `-x`, `-L`, `--exclude` and `--apparent-size`/`-b` apply as usual. Listed in `--help` as a non-GNU line. Rules: `docs/decisions/0003-json-output.md`.
 
+- `--chart[=N]` (extension, not in GNU): a dust-style picture of the N biggest entries, drawn by `src/lib/du_chart.zig` from the same scan (`Options.entries`). Off unless given.
+
 ## Supported behaviour
 
 - The traversal is a recursive walk that reproduces the per-level totals GNU du.c keeps for fts: each directory is reported after its entries, children are added to their directory unless -S is given, and the grand total counts every entry once.
