@@ -88,3 +88,8 @@ maintainer before building an oracle.
 
 util-core `docs/release.md`, util-unix `docs/release.md`; regex-zig and dkman
 as needed.
+
+State 2026-12-07: all safe suites pass in both repositories, the wine suite
+passes, dkman builds and tests against `features`, Linux and Windows archives
+package. Nothing is pushed or version-bumped yet. Waiting for the maintainer:
+the win11 password for the VM recheck, the version numbers, and decision 0008.
