@@ -114,4 +114,19 @@ for o in "-ba -l2" "-ba -l2 -p" "-ba -ht -l2 -p" "-ba -fn -l2" "-bt -fa -ha -l3"
 done
 
 cd /; rm -rf "$W"
+printf "\n[ pBRE numbering style ]\n"
+P="$(mktemp -d)"
+printf 'a\naa\n*a\n\nfoo bar\n1.5\n\\:\\:\\:\nhead a\n\\:\\:\nbody aa\n\\:\nfoot a\n' > "$P/f"
+for p in 'a' '^a' 'a$' '*a' 'a\{2\}' 'a\+' '\(a\)\1' 'foo\|bar' '[[:digit:]]' '[^a]' '.' '' '^$' '\<bar\>' 'a|b' 'a{2}'; do
+    run_cmp "-b p$p"          -b "p$p" "$P/f"
+done
+run_cmp "header, body and footer patterns" -h 'pa' -b 'paa' -f 'pfoot' "$P/f"
+run_cmp "a later style replaces a pattern" -b 'pfoo' -b a "$P/f"
+run_cmp "a later pattern replaces a style" --body-numbering=a --body-numbering='pfoo' "$P/f"
+run_cmp "-l does not apply to a pattern"   -l 2 -b 'p^$' "$P/f"
+for p in '\(' '[' '[a' '\' 'a\{'; do
+    run_cmp "bad pattern $p"  -b "p$p" "$P/f"
+done
+rm -rf "$P"
+
 print_summary

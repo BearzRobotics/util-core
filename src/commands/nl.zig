@@ -8,19 +8,22 @@
 //! such a line is replaced by an empty line and, unless -p, restarts the
 //! numbering. All input files form one document. A line that is not numbered
 //! is written as spaces of the width of the number plus the separator.
-//! Not implemented: the `pBRE` numbering style (needs the project's POSIX BRE
-//! engine, which does not exist yet) — it is rejected with an error.
+//! The `pBRE` numbering style numbers the lines a basic regular expression
+//! matches.
 
 const std = @import("std");
 const numparse = @import("../numparse.zig");
 const cli = @import("../cli.zig");
 const nl = @import("../lib/nl.zig");
+const posixre = @import("../posixre.zig");
 const Io = std.Io;
 
 const long_names = [_][]const u8{ "body-numbering", "section-delimiter", "footer-numbering", "header-numbering", "line-increment", "join-blank-lines", "number-format", "no-renumber", "number-separator", "starting-line-number", "number-width", "help", "version" };
 
 pub fn main(ctx: cli.Context) u8 {
     var cfg: nl.Options = .{};
+    var patterns: Patterns = .{};
+    defer patterns.deinit(ctx.gpa);
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(ctx.gpa);
     const args = ctx.args;
@@ -74,7 +77,7 @@ pub fn main(ctx: cli.Context) u8 {
                         9 => 'v',
                         else => 'w',
                     };
-                    if (!setOption(ctx, &cfg, letter, val)) return 1;
+                    if (!setOption(ctx, &cfg, &patterns, letter, val)) return 1;
                 },
             }
             continue;
@@ -92,7 +95,7 @@ pub fn main(ctx: cli.Context) u8 {
                     }
                     val = args[i];
                 }
-                if (!setOption(ctx, &cfg, a[j], val)) return 1;
+                if (!setOption(ctx, &cfg, &patterns, a[j], val)) return 1;
                 break;
             },
             else => {
@@ -118,6 +121,9 @@ pub fn main(ctx: cli.Context) u8 {
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: nl.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
+    if (patterns.header) |*p| cfg.header_pattern = p;
+    if (patterns.body) |*p| cfg.body_pattern = p;
+    if (patterns.footer) |*p| cfg.footer_pattern = p;
     const result = nl.run(env, cfg, inputs.items, &stdout.interface, .{
         .context = @constCast(&ctx),
         .func = report,
@@ -137,19 +143,48 @@ fn report(context: ?*anyopaque, ev: nl.Event) void {
     cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
 }
 
-fn parseStyle(ctx: cli.Context, val: []const u8, what: []const u8) ?nl.Style {
+const Patterns = struct {
+    header: ?nl.Pattern = null,
+    body: ?nl.Pattern = null,
+    footer: ?nl.Pattern = null,
+
+    fn deinit(p: *Patterns, gpa: std.mem.Allocator) void {
+        if (p.header) |*x| x.deinit(gpa);
+        if (p.body) |*x| x.deinit(gpa);
+        if (p.footer) |*x| x.deinit(gpa);
+    }
+};
+
+/// STYLE for one section; the last one given wins.
+fn parseStyle(ctx: cli.Context, val: []const u8, what: []const u8, style: *nl.Style, pattern: *?nl.Pattern) bool {
     if (val.len > 0) switch (val[0]) {
-        'a' => return .all,
-        't' => return .text,
-        'n' => return .none,
+        'a', 't', 'n' => {
+            if (pattern.*) |*p| p.deinit(ctx.gpa);
+            pattern.* = null;
+            style.* = switch (val[0]) {
+                'a' => .all,
+                't' => .text,
+                else => .none,
+            };
+            return true;
+        },
         'p' => {
-            cli.warn(ctx, "numbering style 'p' (regular expression) is not supported yet", .{});
-            return null;
+            const compiled = nl.Pattern.compile(ctx.gpa, val[1..]) catch |e| {
+                if (e == error.OutOfMemory) {
+                    _ = oom(ctx);
+                } else {
+                    cli.warn(ctx, "{s}", .{if (std.mem.eql(u8, val[1..], "[")) "Invalid regular expression" else posixre.diagnose(val[1..])});
+                }
+                return false;
+            };
+            if (pattern.*) |*p| p.deinit(ctx.gpa);
+            pattern.* = compiled;
+            return true;
         },
         else => {},
     };
     cli.warn(ctx, "invalid {s} numbering style: '{s}'\nTry '{s} --help' for more information.", .{ what, val, ctx.name });
-    return null;
+    return false;
 }
 
 fn parseInt(ctx: cli.Context, val: []const u8, what: []const u8) ?i64 {
@@ -159,11 +194,11 @@ fn parseInt(ctx: cli.Context, val: []const u8, what: []const u8) ?i64 {
     };
 }
 
-fn setOption(ctx: cli.Context, cfg: *nl.Options, letter: u8, val: []const u8) bool {
+fn setOption(ctx: cli.Context, cfg: *nl.Options, patterns: *Patterns, letter: u8, val: []const u8) bool {
     switch (letter) {
-        'b' => cfg.body = parseStyle(ctx, val, "body") orelse return false,
-        'h' => cfg.header = parseStyle(ctx, val, "header") orelse return false,
-        'f' => cfg.footer = parseStyle(ctx, val, "footer") orelse return false,
+        'b' => return parseStyle(ctx, val, "body", &cfg.body, &patterns.body),
+        'h' => return parseStyle(ctx, val, "header", &cfg.header, &patterns.header),
+        'f' => return parseStyle(ctx, val, "footer", &cfg.footer, &patterns.footer),
         'd' => {
             // A single character is followed by the default ':' (resolved in main).
             cfg.delimiter = val;
@@ -228,6 +263,7 @@ fn help(ctx: cli.Context) u8 {
         "  -w, --number-width=NUMBER       use NUMBER columns for line numbers\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n\n" ++
-        "STYLE is one of: a (all lines), t (non-empty lines), n (no lines).\n" ++
+        "STYLE is one of: a (all lines), t (non-empty lines), n (no lines),\n" ++
+        "pBRE (lines matching the basic regular expression BRE).\n" ++
         "FORMAT is one of: ln (left justified), rn (right justified), rz (zero filled).\n")) 0 else 1;
 }

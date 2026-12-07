@@ -4,14 +4,17 @@ Maintainer: implement all of these and whatever dkbuild reports, then release.
 regex-zig and dkman may be changed too; a regex-zig release means updating
 util-core and dkman (dkman also builds against util-core, for `less`).
 
-Branches: util-core `features`; util-unix `structured-output`.
+Branches: util-core `features`, checked out in the worktree
+`/stuff/git/util-core-features` (not in `/stuff/git/util-core`: util-terminal
+builds against that folder, which stays on released code); util-unix
+`structured-output`.
 Library changes should be additive (dkman uses `util_core`).
 
 ## util-core
 
 - [x] `wc --files0-from`, `--total`
 - [x] `tac -r`
-- [ ] `nl` numbering style `pBRE`
+- [x] `nl` numbering style `pBRE`
 - [ ] `tail --max-unchanged-stats`
 - [ ] `find -files0-from`
 - [ ] `seq -f %a`

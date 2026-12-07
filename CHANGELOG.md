@@ -6,6 +6,7 @@ Added:
 
 - `wc --files0-from` and `--total`.
 - `tac -r` (regular-expression separator).
+- `nl`: the `pBRE` numbering style.
 - regex-zig 0.6.0.
 
 Fixed:

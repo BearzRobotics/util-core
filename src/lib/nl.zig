@@ -7,20 +7,35 @@
 //! `\:`); such a line is replaced by an empty line and, unless `renumber` is
 //! off, restarts the numbering. All inputs form one document. A line that is
 //! not numbered is written as spaces of the width of the number plus the
-//! separator. The `pBRE` numbering style (needs a POSIX BRE engine) is not
-//! implemented.
+//! separator. The `pBRE` numbering style is a compiled `Pattern` in
+//! `Options.body_pattern`, `header_pattern` or `footer_pattern`.
 
 const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
 const lines = @import("../lines.zig");
 const stickyout = @import("stickyout.zig");
+const posixre = @import("../posixre.zig");
+const regex = @import("regex");
 
 pub const Env = common.Env;
 pub const Input = common.Input;
 
 pub const Style = enum { all, text, none };
 pub const Format = enum { ln, rn, rz };
+
+/// A basic regular expression: the lines it matches are numbered.
+pub const Pattern = struct {
+    compiled: posixre.Compiled,
+
+    pub fn compile(gpa: std.mem.Allocator, bre: []const u8) error{ OutOfMemory, BadPattern }!Pattern {
+        return .{ .compiled = try posixre.compile(gpa, bre, false, false) };
+    }
+
+    pub fn deinit(p: *Pattern, gpa: std.mem.Allocator) void {
+        p.compiled.deinit(gpa);
+    }
+};
 
 pub const Options = struct {
     body: Style = .text,
@@ -35,6 +50,10 @@ pub const Options = struct {
     separator: []const u8 = "\t",
     start: i64 = 1,
     width: usize = 6,
+    /// When set, these take the place of the section's `Style`.
+    body_pattern: ?*const Pattern = null,
+    header_pattern: ?*const Pattern = null,
+    footer_pattern: ?*const Pattern = null,
 };
 
 /// A problem with one input; the run continues with the next one.
@@ -63,6 +82,12 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
     if (cfg.delimiter.len > 0) {
         for (0..3) |_| try d3.appendSlice(env.gpa, cfg.delimiter);
         for (0..2) |_| try d2.appendSlice(env.gpa, cfg.delimiter);
+    }
+
+    var searchers: [3]?regex.Searcher = .{ null, null, null };
+    defer for (&searchers) |*s| if (s.*) |*sr| sr.deinit();
+    for (&searchers, [3]?*const Pattern{ cfg.header_pattern, cfg.body_pattern, cfg.footer_pattern }) |*s, pattern| {
+        if (pattern) |pt| s.* = pt.compiled.re.searcher(env.gpa) catch return error.OutOfMemory;
     }
 
     var out = stickyout.Out.init(writer);
@@ -100,7 +125,13 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
                 .footer => cfg.footer,
             };
             var numbered = false;
-            switch (style) {
+            if (searchers[@intFromEnum(section)]) |*sr| {
+                numbered = sr.matchesAnywhere(line.text) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    // A back-reference that asks for too much work.
+                    else => false,
+                };
+            } else switch (style) {
                 .none => {},
                 .text => numbered = line.text.len > 0,
                 .all => {
