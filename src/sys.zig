@@ -220,6 +220,18 @@ pub fn setThreadEffectiveGid(gid: u32) ?LX.E {
     return errOf(LX.setresgid(keep, gid, keep));
 }
 
+/// Give up for good: set the real, effective and saved ids of the calling
+/// thread. For a thread that is about to exec.
+pub fn setThreadUid(uid: u32) ?LX.E {
+    if (comptime !is_linux) return .NOSYS;
+    return errOf(LX.setresuid(uid, uid, uid));
+}
+
+pub fn setThreadGid(gid: u32) ?LX.E {
+    if (comptime !is_linux) return .NOSYS;
+    return errOf(LX.setresgid(gid, gid, gid));
+}
+
 pub fn setThreadGroups(groups: []const u32) ?LX.E {
     if (comptime !is_linux) return .NOSYS;
     return errOf(LX.setgroups(groups.len, @ptrCast(groups.ptr)));

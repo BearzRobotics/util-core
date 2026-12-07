@@ -9,7 +9,7 @@ GNU coreutils 9.7 (`/usr/bin/chroot --version` on the development machine, insta
 ## Supported options
 
 - `--skip-chdir`: Do not change directory to / (only allowed when NEWROOT is /).
-- `--userspec=USER[:GROUP], --groups=G,...`: Accepted, but exit with status 125: not supported.
+- `--userspec=USER[:GROUP]`, `--groups=G,...`: as GNU 9.7, including `USER:` (login group), `+N`, and `.` for `:` with a warning.
 - `--help, --version`: Print help or version and exit.
 
 ## Supported behaviour
@@ -26,8 +26,8 @@ None. Output, diagnostics and exit status follow GNU (decision 0005).
 
 ## Known deviations and gaps
 
-- `--userspec` and `--groups` are not implemented.
-- Needs CAP_SYS_CHROOT. The privileged path (running a command inside the new root) was not exercised on the development machine, which has no root access; the tests compare diagnostics as an unprivileged user.
+- Names are looked up in `/etc/passwd` and `/etc/group` only (no NSS), inside the new root first and then outside it.
+- Needs CAP_SYS_CHROOT. Running commands and changing ids were compared with GNU in a user namespace (`unshare --map-auto --map-root-user`), not as the machine's real root.
 - GNU installs `chroot` in /usr/sbin; the test harness uses that directory as the oracle.
 - `--help` omits the "GNU coreutils online help" footer.
 

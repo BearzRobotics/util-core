@@ -18,7 +18,7 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `tail --max-unchanged-stats`
 - [x] `find -files0-from`
 - [ ] `seq -f %a`
-- [ ] `chroot --userspec`, `--groups`
+- [x] `chroot --userspec`, `--groups`
 - [ ] `cp --reflink`
 - [ ] `mv --exchange`
 - [ ] `sort`: external merge (`-S`, `-T`, `--batch-size`, `--compress-program`), `--parallel`
