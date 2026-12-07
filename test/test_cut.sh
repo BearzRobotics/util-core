@@ -106,4 +106,28 @@ for o in "-b65530-65545" "-b1,65536,65537-" "-f2 -d:" "-f1,300- -d:" "-f2- -d: -
     run_cmp "long lines $o" $o "$TEST_TMP/longlines"
 done
 
+printf "\n[ coreutils 9.12: -w, -F, -O ]\n"
+run_expect "-w"                 'a\tb  c\n' 'b\tc\n'   0 -w -f2,3
+run_expect "-w leading blanks"  '  a b\n'    '\ta\n'    0 -w -f1,2
+run_expect "-s -w no delimiter" 'abc\n'      ''         0 -s -w -f2
+run_expect "-s -w first"        'a b c\n'    'a\n'      0 -s -w -f1
+run_expect "-w with -d"         ''           ''         1 -w -d: -f1
+run_expect "-w trailing blanks" 'a  \n'      'a\t\n'    0 -w -f1,2
+run_expect "-w no last newline" 'a  '        'a\t\n'    0 -w -f1,2
+run_expect "--whitespace-delimited" '  a b\n' '\ta\n'   0 --whitespace-delimited -f1,2
+run_expect "-F"                 'a\tb  c\n'  'b c\n'    0 -F 2,3
+run_expect "-F -O"              'a\tb  c\n'  'b_c\n'    0 -F 2,3 -O _
+run_expect "-F -d"              '1,2,3\n'    '2 3\n'    0 -F 2,3 -d ,
+run_expect "trimmed"            '  a b  \n'  'a\tb\n'   0 --whitespace-delimited=trimmed -f1,2
+run_expect "trimmed -s"         '  a  \n'    ''         0 -s --whitespace-delimited=trimmed -f1
+run_expect "trimmed, blank line" '   \nx y\n' '\ny\n'   0 --whitespace-delimited=trim -f2
+run_expect "bad -w argument"    ''           ''         1 --whitespace-delimited=bad -f1
+run_expect "-w with -b"         ''           ''         1 -w -b1
+run_expect "-w --complement"    'a b c\n'    'a\tc\n'   0 -w --complement -f2
+run_expect "-w -z"              'a b\0c d\0' 'b\0d\0'   0 -w -z -f2
+run_expect "-O"                 'a:b:c\n'    'b_._c\n'  0 -d: -O _._ -f2,3
+run_expect "--no-partial"       'abc\n'      'ab\n'     0 --no-partial -b1-2
+run_cmp "two -f lists" -d: -f1 -f2
+run_cmp "two -b lists" -b1 -b2
+
 print_summary

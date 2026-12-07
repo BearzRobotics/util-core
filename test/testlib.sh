@@ -119,6 +119,24 @@ run_test_file() {
 # For the plain trees of run-suites-wine.sh: remove what Windows cannot have
 # under its name. Wine lists such a file but cannot open it, which fails every
 # check that walks the tree.
+# run_expect DESC INPUT OUTPUT STATUS ARGS...
+# For behaviour newer than the system's GNU tools, so that there is nothing to
+# compare with: ours alone, against what the newer source and its tests say.
+# INPUT and OUTPUT are printf %b strings; diagnostics are not compared.
+run_expect() {
+    description="$1"; input="$2"; want="$3"; status="$4"; shift 4
+    mkdir -p "$TMPDIR_CMP"
+    printf '%b' "$input" > "$TMPDIR_CMP/expect.in"
+    printf '%b' "$want" > "$TMPDIR_CMP/expect.want"
+    ours "$@" < "$TMPDIR_CMP/expect.in" > "$TMPDIR_CMP/expect.out" 2> "$TMPDIR_CMP/expect.err"
+    got=$?
+    if [ "$got" -eq "$status" ] && cmp -s "$TMPDIR_CMP/expect.want" "$TMPDIR_CMP/expect.out"; then
+        PASS=$((PASS + 1)); printf "PASS %s\n" "$description"
+    else
+        FAIL=$((FAIL + 1)); printf "FAIL %s\n     want rc=%s out=%s\n     got  rc=%s out=%s err=%s\n" "$description" "$status" "$(cat -A "$TMPDIR_CMP/expect.want")" "$got" "$(cat -A "$TMPDIR_CMP/expect.out")" "$(cat "$TMPDIR_CMP/expect.err")"
+    fi
+}
+
 windows_names_only() {
     [ "${PLAIN:-0}" = 1 ] || return 0
     find "$1" -depth \( -name '*[<>:"|?*\\]*' -o -name '*[[:cntrl:]]*' -o -name '*.' -o -name '* ' \) \

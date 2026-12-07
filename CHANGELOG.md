@@ -9,6 +9,9 @@ Added:
 - `nl`: the `pBRE` numbering style.
 - `find -files0-from`.
 - `chroot --userspec` and `--groups`.
+- `cut -w`/`--whitespace-delimited[=trimmed]`, `-F`, `-O` and
+  `--no-partial` (coreutils 9.12). A second list (`-f1 -f2`) is now refused,
+  as in GNU.
 - `seq -f %a`. `seq` now works in long double throughout, as GNU does, and
   `-w` pads as GNU does: leading zeros of an operand count (`seq -w 08 11`),
   hexadecimal operands do not.

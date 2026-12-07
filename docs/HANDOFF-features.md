@@ -55,7 +55,7 @@ names only were compared (GNU coreutils 9.12 and friends); behaviour was not.
 It will try these as a test machine's system commands. After a release send it
 version, URL and sha256.
 
-- [ ] `cut -F -M -O -w --whitespace-delimited --no-partial`
+- [x] `cut -F -O -w --whitespace-delimited --no-partial` (`-M` is not in GNU 9.12: tell dkbuild)
 - [ ] `basenc --base58`
 - [ ] `du -A`
 - [ ] `env --env0-from`
@@ -74,6 +74,9 @@ version, URL and sha256.
 
 Note: several of these are newer than our reference GNU 9.7 (9.12 has them), so
 their behaviour has to be checked against 9.12 sources or a build.
+The verified 9.12 source is unpacked in a session scratchpad for reading;
+building it was blocked by Claude Code's permission check, so ask the
+maintainer before building an oracle.
 
 ## Release
 
