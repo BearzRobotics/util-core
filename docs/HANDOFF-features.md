@@ -30,11 +30,14 @@ Library changes should be additive (dkman uses `util_core`).
 
 ## util-unix
 
-- [ ] `sh`: remaining `ulimit` limits
-- [ ] `hostname -A`, `-I`
-- [ ] `runcon -c`
-- [ ] `id -Z`
-- [ ] `stty` arbitrary baud rates
+- [x] `sh`: remaining `ulimit` limits
+- [x] `hostname -A`, `-I` (`-A` from /etc/hosts only)
+- [x] `runcon -c` (not run against a SELinux policy)
+- [x] `id -Z` (same)
+- [x] `stty` arbitrary baud rates
+- [ ] found 2026-12-07: Zig's startup raises the soft stack limit to 16 MiB
+      and `sh`'s children inherit it (dash keeps 8 MiB); fix needs the
+      recursion limits checked under 8 MiB
 
 Needs the maintainer's word first, because a rule or decision says otherwise:
 `sh` extensions beyond POSIX (`read -t`/`-n`, `printf -v`; SPECS 3), `who` and
@@ -64,7 +67,7 @@ version, URL and sha256.
 - [x] `realpath -E`
 - [x] `tail --debug`, `--max-unchanged-stats`
 - [x] `wc --debug` (`--total`, `--files0-from` done)
-- [ ] `uname -A`/`--all-labeled` (util-unix)
+- [x] `uname -A`/`--all-labeled` (util-unix)
 - [x] `less`: many options (done except tags -t -T; -D -P --use-color accepted only) (-a -A -b -B -D -f -g -G -h -j -J -k -o -O -p -P -r
       -t -T -u -V -W -x -y -z, --mouse, --use-color, --incsearch,
       --follow-name, --header, --wordwrap and more); "the one people will notice"
