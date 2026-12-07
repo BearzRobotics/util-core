@@ -10,6 +10,7 @@ const wc = @import("../lib/wc.zig");
 const getopt = @import("../getopt.zig");
 const argmatch = @import("../argmatch.zig");
 
+const id_debug = 'D';
 const id_json = 2000;
 
 const longs = [_]getopt.Long{
@@ -20,6 +21,7 @@ const longs = [_]getopt.Long{
     .{ .name = "max-line-length", .id = 'L' },
     .{ .name = "files0-from", .arg = .required, .id = 'f' },
     .{ .name = "total", .arg = .required, .id = 't' },
+    .{ .name = "debug", .id = id_debug },
     .{ .name = "json", .id = id_json },
 };
 
@@ -57,6 +59,9 @@ pub fn main(ctx: cli.Context) u8 {
                     return 1;
                 },
             },
+            // GNU names the processor instructions it counts with; there is
+            // nothing to choose here.
+            id_debug => {},
             id_json => opts.json = true,
             getopt.help_id => return help(ctx),
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,

@@ -34,6 +34,9 @@ Count lines, words and bytes (default) of each FILE, or of standard input, and p
 --total=WHEN
 : When to print the line of totals: `auto` (more than one input, the default), `always`, `only` (just the totals, unlabelled) or `never`.
 
+--debug
+: Accepted; prints nothing (GNU names the processor instructions it counts with).
+
 --json
 : Print one JSON object per input and, with more than one input, a last object with `total: true`; only the selected counts are present. Not in GNU wc.
 

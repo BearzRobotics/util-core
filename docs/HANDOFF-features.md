@@ -15,7 +15,7 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `wc --files0-from`, `--total`
 - [x] `tac -r`
 - [x] `nl` numbering style `pBRE`
-- [ ] `tail --max-unchanged-stats`
+- [x] `tail --max-unchanged-stats`
 - [ ] `find -files0-from`
 - [ ] `seq -f %a`
 - [ ] `chroot --userspec`, `--groups`
@@ -62,8 +62,8 @@ version, URL and sha256.
 - [ ] `fold -c`/`--characters`
 - [ ] `numfmt --unit-separator`
 - [ ] `realpath -E`
-- [ ] `tail --debug`, `--max-unchanged-stats`
-- [ ] `wc --debug` (`--total`, `--files0-from` done)
+- [x] `tail --debug`, `--max-unchanged-stats`
+- [x] `wc --debug` (`--total`, `--files0-from` done)
 - [ ] `uname -A`/`--all-labeled` (util-unix)
 - [ ] `less`: many options (-a -A -b -B -D -f -g -G -h -j -J -k -o -O -p -P -r
       -t -T -u -V -W -x -y -z, --mouse, --use-color, --incsearch,
