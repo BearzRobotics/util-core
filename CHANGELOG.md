@@ -14,6 +14,8 @@ Added:
   as in GNU.
 - From coreutils 9.12: `realpath -E`, `du -A`, `fold -c`,
   `numfmt --unit-separator`, `env --env0-from`, `basenc --base58`.
+- `--help` of the checksum commands, `cksum` and `realpath` lists the options
+  they accept.
 - `seq -f %a`. `seq` now works in long double throughout, as GNU does, and
   `-w` pads as GNU does: leading zeros of an operand count (`seq -w 08 11`),
   hexadecimal operands do not.

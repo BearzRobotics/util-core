@@ -318,12 +318,19 @@ fn oom(ctx: cli.Context) u8 {
 
 fn help(ctx: cli.Context, tool: Tool) u8 {
     const name = @tagName(tool);
-    var buf: [2048]u8 = undefined;
+    const cksum = tool == .cksum;
+    const length = "  -l, --length=BITS     digest length in bits; must not exceed the max for\n" ++
+        "                          the blake2 algorithm and must be a multiple of 8\n";
+    var buf: [3072]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "Usage: {s} [OPTION]... [FILE]...\n" ++
         "Print or check checksums.\n\n" ++
         "With no FILE, or when FILE is -, read standard input.\n\n" ++
+        "{s}" ++ // -a, --base64, -b
         "  -c, --check           read checksums from the FILEs and check them\n" ++
-        "      --tag             create a BSD-style checksum\n" ++
+        "{s}" ++ // -l
+        "{s}" ++ // --raw, --untagged
+        "      --tag             create a BSD-style checksum{s}\n" ++
+        "{s}" ++ // -t
         "  -z, --zero            end each output line with NUL, not newline,\n" ++
         "                          and disable file name escaping\n\n" ++
         "The following five options are useful only when verifying checksums:\n" ++
@@ -332,8 +339,20 @@ fn help(ctx: cli.Context, tool: Tool) u8 {
         "      --status          don't output anything, status code shows success\n" ++
         "      --strict          exit non-zero for improperly formatted checksum lines\n" ++
         "  -w, --warn            warn about improperly formatted checksum lines\n\n" ++
+        "{s}" ++ // --debug
         "      --json        print the result as JSON (not in GNU)\n" ++
         "      --help        display this help and exit\n" ++
-        "      --version     output version information and exit\n", .{name}) catch return 1;
+        "      --version     output version information and exit\n" ++
+        "{s}", .{
+        name,
+        if (cksum) "  -a, --algorithm=TYPE  select the digest type to use.  See DIGEST below\n" ++
+            "      --base64          emit base64-encoded digests, not hexadecimal\n" else "  -b, --binary          read in binary mode\n",
+        if (cksum or tool == .b2sum) length else "",
+        if (cksum) "      --raw             emit a raw binary digest, not hexadecimal\n" else "",
+        if (cksum) " (the default)" else "",
+        if (cksum) "      --untagged        create a reversed style checksum, without digest type\n" else "  -t, --text            read in text mode (default)\n",
+        if (cksum) "      --debug           indicate which implementation used\n" else "",
+        if (cksum) "\nDIGEST is one of: sysv bsd crc crc32b md5 sha1 sha224 sha256 sha384 sha512\nblake2b sm3\n" else "",
+    }) catch return 1;
     return if (cli.writeStdout(ctx.io, text)) 0 else 1;
 }

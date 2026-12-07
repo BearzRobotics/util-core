@@ -68,7 +68,7 @@ version, URL and sha256.
 - [ ] `less`: many options (-a -A -b -B -D -f -g -G -h -j -J -k -o -O -p -P -r
       -t -T -u -V -W -x -y -z, --mouse, --use-color, --incsearch,
       --follow-name, --header, --wordwrap and more); "the one people will notice"
-- [ ] `--help` text omits accepted options: checksum `-b -t` (b2sum `-l`),
+- [x] `--help` text omits accepted options: checksum `-b -t` (b2sum `-l`),
       `cksum -a -l --base64 --raw --untagged`, `tail -F --retry`,
       `realpath --canonicalize`
 
