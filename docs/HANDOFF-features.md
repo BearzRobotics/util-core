@@ -56,7 +56,7 @@ It will try these as a test machine's system commands. After a release send it
 version, URL and sha256.
 
 - [x] `cut -F -O -w --whitespace-delimited --no-partial` (`-M` is not in GNU 9.12: tell dkbuild)
-- [ ] `basenc --base58`
+- [x] `basenc --base58`
 - [x] `du -A`
 - [x] `env --env0-from`
 - [x] `fold -c`/`--characters`

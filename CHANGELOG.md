@@ -13,7 +13,7 @@ Added:
   `--no-partial` (coreutils 9.12). A second list (`-f1 -f2`) is now refused,
   as in GNU.
 - From coreutils 9.12: `realpath -E`, `du -A`, `fold -c`,
-  `numfmt --unit-separator`, `env --env0-from`.
+  `numfmt --unit-separator`, `env --env0-from`, `basenc --base58`.
 - `seq -f %a`. `seq` now works in long double throughout, as GNU does, and
   `-w` pads as GNU does: leading zeros of an operand count (`seq -w 08 11`),
   hexadecimal operands do not.

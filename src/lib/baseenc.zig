@@ -18,7 +18,9 @@ const common = @import("common.zig");
 pub const Input = common.Input;
 pub const Env = common.Env;
 
-pub const Kind = enum { base64, base64url, base32, base32hex, base16, base2msbf, base2lsbf, z85 };
+/// `base58` needs its whole input at once: use `run`, not `Encoder` and
+/// `Decoder`.
+pub const Kind = enum { base64, base64url, base32, base32hex, base16, base2msbf, base2lsbf, z85, base58 };
 
 const alpha64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const alpha64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -26,6 +28,8 @@ const alpha32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const alpha32hex = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
 const alpha16 = "0123456789ABCDEF";
 const alpha85 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+
+const alpha58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 const Spec = struct {
     alphabet: []const u8,
@@ -43,6 +47,7 @@ fn specOf(k: Kind) Spec {
         .base16 => .{ .alphabet = alpha16, .bits = 4, .quantum = 2, .pad = false },
         .base2msbf, .base2lsbf => .{ .alphabet = "01", .bits = 1, .quantum = 8, .pad = false },
         .z85 => .{ .alphabet = alpha85, .bits = 0, .quantum = 5, .pad = false },
+        .base58 => .{ .alphabet = alpha58, .bits = 0, .quantum = 0, .pad = false },
     };
 }
 
@@ -81,6 +86,7 @@ pub const Encoder = struct {
             .base32, .base32hex => 5,
             .base16, .base2msbf, .base2lsbf => 1,
             .z85 => 4,
+            .base58 => unreachable,
         };
         var d = data;
         while (d.len > 0) {
@@ -142,6 +148,7 @@ pub const Encoder = struct {
                 }
                 for (tmp) |c| try e.put(c);
             },
+            .base58 => unreachable,
         }
     }
 };
@@ -220,6 +227,7 @@ pub const Decoder = struct {
             .base16 => try d.quantumBits(q, 4),
             .base2msbf, .base2lsbf => try d.quantumBits(q, 1),
             .z85 => try d.quantum85(q),
+            .base58 => unreachable,
         };
     }
 
@@ -338,6 +346,18 @@ pub fn run(env: Env, options: Options, input: Input, out: *Io.Writer) (Io.Writer
     defer opened.close(env.io);
     const file = opened.file;
     var buf: [64 * 1024]u8 = undefined;
+    if (options.kind == .base58) {
+        var all: std.ArrayList(u8) = .empty;
+        defer all.deinit(env.gpa);
+        while (true) {
+            const n = common.readChunk(env.io, file, &buf) catch |e| return .{ .read_failed = e };
+            if (n == 0) break;
+            try all.appendSlice(env.gpa, buf[0..n]);
+        }
+        if (options.decode) return decode58(env.gpa, all.items, options.ignore_garbage, out);
+        try encode58(env.gpa, all.items, options.wrap, out);
+        return .ok;
+    }
     if (options.decode) {
         var d = Decoder.init(options.kind, options.ignore_garbage, out);
         var ok = true;
@@ -379,6 +399,94 @@ pub fn run(env: Env, options: Options, input: Input, out: *Io.Writer) (Io.Writer
         try e.feed(buf[0..n]);
     }
     try e.finish();
+    return .ok;
+}
+
+// Base58 reads the input as one big number, so the time taken grows with the
+// square of its length. Five digits are handled at a time.
+const group58: u32 = 58 * 58 * 58 * 58 * 58;
+
+fn encode58(gpa: std.mem.Allocator, data: []const u8, wrap: usize, out: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!void {
+    var zeros: usize = 0;
+    while (zeros < data.len and data[zeros] == 0) zeros += 1;
+    // The number in base 58^5, least significant first.
+    var number: std.ArrayList(u32) = .empty;
+    defer number.deinit(gpa);
+    var at = zeros;
+    while (at < data.len) {
+        const take = if ((data.len - at) % 4 == 0) 4 else (data.len - at) % 4;
+        var carry: u64 = 0;
+        for (data[at..][0..take]) |b| carry = carry << 8 | b;
+        const shift: u6 = @intCast(take * 8);
+        for (number.items) |*limb| {
+            const acc = (@as(u64, limb.*) << shift) + carry;
+            limb.* = @intCast(acc % group58);
+            carry = acc / group58;
+        }
+        while (carry != 0) : (carry /= group58) try number.append(gpa, @intCast(carry % group58));
+        at += take;
+    }
+    var e: Encoder = .{ .kind = .base58, .wrap = wrap, .out = out };
+    for (0..zeros) |_| try e.put('1');
+    var i = number.items.len;
+    var leading = true;
+    while (i > 0) {
+        i -= 1;
+        var power: u32 = group58 / 58;
+        while (power != 0) : (power /= 58) {
+            const digit = number.items[i] / power % 58;
+            if (leading and digit == 0) continue;
+            leading = false;
+            try e.put(alpha58[digit]);
+        }
+    }
+    if (e.any and wrap != 0) try out.writeByte('\n');
+}
+
+fn decode58(gpa: std.mem.Allocator, data: []const u8, ignore_garbage: bool, out: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!Result {
+    var digits: std.ArrayList(u8) = .empty;
+    defer digits.deinit(gpa);
+    for (data) |c| {
+        if (c == '\n') continue;
+        if (std.mem.indexOfScalar(u8, alpha58, c)) |v| {
+            try digits.append(gpa, @intCast(v));
+        } else if (!ignore_garbage) return .invalid_input;
+    }
+    var ones: usize = 0;
+    while (ones < digits.items.len and digits.items[ones] == 0) ones += 1;
+    // The number in base 2^32, least significant first.
+    var number: std.ArrayList(u32) = .empty;
+    defer number.deinit(gpa);
+    var at = ones;
+    while (at < digits.items.len) {
+        const take = @min(digits.items.len - at, 5);
+        var carry: u64 = 0;
+        var scale: u64 = 1;
+        for (digits.items[at..][0..take]) |d| {
+            carry = carry * 58 + d;
+            scale *= 58;
+        }
+        for (number.items) |*limb| {
+            const acc = @as(u64, limb.*) * scale + carry;
+            limb.* = @truncate(acc);
+            carry = acc >> 32;
+        }
+        if (carry != 0) try number.append(gpa, @intCast(carry));
+        at += take;
+    }
+    for (0..ones) |_| try out.writeByte(0);
+    var i = number.items.len;
+    var leading = true;
+    while (i > 0) {
+        i -= 1;
+        var bytes: [4]u8 = undefined;
+        std.mem.writeInt(u32, &bytes, number.items[i], .big);
+        for (bytes) |b| {
+            if (leading and b == 0) continue;
+            leading = false;
+            try out.writeByte(b);
+        }
+    }
     return .ok;
 }
 
