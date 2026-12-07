@@ -16,6 +16,9 @@ Added:
   `numfmt --unit-separator`, `env --env0-from`, `basenc --base58`.
 - `--help` of the checksum commands, `cksum` and `realpath` lists the options
   they accept.
+- `sort` handles input larger than memory through temporary files (`-S`,
+  `-T`, `--batch-size`, `--compress-program` now do something) and sorts on
+  several threads (`--parallel`).
 - `less` does far more of what less does: regular-expression search with
   highlighting, counts, marks, separate files (`:n`, `:p`), `+commands`, the
   `LESS` variable, overstruck manual pages, sideways scrolling, and most

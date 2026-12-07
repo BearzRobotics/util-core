@@ -27,6 +27,11 @@ const Config = struct {
     random_source: ?[]const u8 = null,
     files0_from: ?[]const u8 = null,
     debug: bool = false,
+    buffer_size: usize = 0,
+    temporary: std.ArrayList([]const u8) = .empty,
+    batch_size: usize = 16,
+    compress_program: ?[]const u8 = null,
+    parallel: usize = 0,
 };
 
 const long_names = [_][]const u8{
@@ -51,6 +56,7 @@ const fail_status: u8 = 2;
 pub fn main(ctx: cli.Context) u8 {
     var cfg: Config = .{};
     defer cfg.keys.deinit(ctx.gpa);
+    defer cfg.temporary.deinit(ctx.gpa);
     var operands: std.ArrayList([]const u8) = .empty;
     defer operands.deinit(ctx.gpa);
     var tab_given = false;
@@ -146,7 +152,7 @@ pub fn main(ctx: cli.Context) u8 {
                     cfg.random_source = value.?;
                 },
                 13 => {
-                    if (!validBatchSize(ctx, value.?)) return fail_status;
+                    cfg.batch_size = parseBatchSize(ctx, value.?) orelse return fail_status;
                 },
                 14 => {
                     const v = value orelse "diagnose-first";
@@ -159,7 +165,7 @@ pub fn main(ctx: cli.Context) u8 {
                         return 1;
                     }
                 },
-                15 => {}, // --compress-program: temporaries are never written
+                15 => cfg.compress_program = value.?,
                 16 => cfg.debug = true,
                 17 => cfg.files0_from = value.?,
                 18 => {
@@ -169,14 +175,14 @@ pub fn main(ctx: cli.Context) u8 {
                 20 => if (!setOutput(ctx, &cfg, value.?)) return fail_status,
                 21 => cfg.stable = true,
                 22 => {
-                    if (!validBufferSize(ctx, value.?)) return fail_status;
+                    cfg.buffer_size = parseBufferSize(ctx, value.?) orelse return fail_status;
                 },
                 23 => {
                     if (!setTab(ctx, &cfg, &tab_given, value.?)) return fail_status;
                 },
-                24 => {}, // --temporary-directory
+                24 => cfg.temporary.append(ctx.gpa, value.?) catch return oom(ctx),
                 25 => {
-                    if (!validParallel(ctx, value.?)) return fail_status;
+                    cfg.parallel = parseParallel(ctx, value.?) orelse return fail_status;
                 },
                 26 => cfg.unique = true,
                 27 => cfg.term = 0,
@@ -202,8 +208,8 @@ pub fn main(ctx: cli.Context) u8 {
                     'k' => if (!addKey(ctx, &cfg, value)) return fail_status,
                     't' => if (!setTab(ctx, &cfg, &tab_given, value)) return fail_status,
                     'o' => if (!setOutput(ctx, &cfg, value)) return fail_status,
-                    'S' => if (!validBufferSize(ctx, value)) return fail_status,
-                    else => {}, // -T
+                    'S' => cfg.buffer_size = parseBufferSize(ctx, value) orelse return fail_status,
+                    else => cfg.temporary.append(ctx.gpa, value) catch return oom(ctx),
                 }
                 break;
             }
@@ -244,6 +250,11 @@ pub fn main(ctx: cli.Context) u8 {
         .term = cfg.term,
         .output = cfg.output,
         .debug = cfg.debug,
+        .buffer_size = cfg.buffer_size,
+        .temporary_directories = cfg.temporary.items,
+        .batch_size = cfg.batch_size,
+        .compress_program = cfg.compress_program,
+        .parallel = cfg.parallel,
     };
     var obuf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &obuf);
@@ -349,6 +360,12 @@ fn report(context: ?*anyopaque, ev: sort.Event) void {
             }
         },
         .out_of_memory => cli.warn(ctx, "memory exhausted", .{}),
+        .temporary_failed => |e| cli.warn(ctx, "cannot create temporary file in {f}: {s}", .{ cli.quoteA(e.directory), cli.errText(e.err) }),
+        .temporary_write_failed => |dir| cli.warn(ctx, "write failed: temporary file in {f}", .{cli.quoteA(dir)}),
+        .compress_failed => |e| if (e.err == error.ProgramFailed)
+            cli.warn(ctx, "{f} terminated abnormally", .{cli.quoteA(e.program)})
+        else
+            cli.warn(ctx, "couldn't execute {f}: {s}", .{ cli.quoteA(e.program), cli.errText(e.err) }),
     }
 }
 
@@ -442,43 +459,55 @@ fn setTab(ctx: cli.Context, cfg: *Config, given: *bool, arg: []const u8) bool {
     return true;
 }
 
-fn validParallel(ctx: cli.Context, arg: []const u8) bool {
+fn parseParallel(ctx: cli.Context, arg: []const u8) ?usize {
     const n = numparse.parseInt(usize, arg, 10) catch {
         cli.warn(ctx, "invalid --parallel argument '{s}'", .{arg});
-        return false;
+        return null;
     };
     if (n == 0) {
         cli.warn(ctx, "number in parallel must be nonzero", .{});
-        return false;
+        return null;
     }
-    return true;
+    return n;
 }
 
-fn validBatchSize(ctx: cli.Context, arg: []const u8) bool {
+fn parseBatchSize(ctx: cli.Context, arg: []const u8) ?usize {
     const n = numparse.parseInt(usize, arg, 10) catch {
         cli.warn(ctx, "invalid --batch-size argument '{s}'", .{arg});
-        return false;
+        return null;
     };
     if (n < 2) {
         cli.warn(ctx, "invalid --batch-size argument '{s}'", .{arg});
         cli.warn(ctx, "minimum --batch-size argument is '2'", .{});
-        return false;
+        return null;
     }
-    return true;
+    return n;
 }
 
-/// SIZE is digits followed by one optional suffix; only validated, since the
-/// whole input is held in memory regardless.
-fn validBufferSize(ctx: cli.Context, arg: []const u8) bool {
+/// -S: digits and one optional suffix: b bytes, % of the memory, otherwise a
+/// power of 1024 (K when there is none, as in GNU).
+fn parseBufferSize(ctx: cli.Context, arg: []const u8) ?usize {
     var end: usize = 0;
-    while (end < arg.len and std.ascii.isDigit(arg[end])) end += 1;
+    var n: usize = 0;
+    while (end < arg.len and std.ascii.isDigit(arg[end])) : (end += 1) n = n *| 10 +| (arg[end] - '0');
     const suffix = arg[end..];
-    const ok = end > 0 and (suffix.len == 0 or (suffix.len == 1 and std.mem.indexOfScalar(u8, "%bKkMmGTPEZYRQ", suffix[0]) != null));
-    if (!ok) {
-        cli.warn(ctx, "invalid -S argument '{s}'", .{arg});
-        return false;
+    if (end == 0) return badBufferSize(ctx, "", arg);
+    if (suffix.len > 1) return badBufferSize(ctx, "suffix in ", arg);
+    const c: u8 = if (suffix.len == 0) 'K' else suffix[0];
+    if (c == '%') {
+        const total = std.process.totalSystemMemory() catch 1 << 30;
+        return @max(std.math.cast(usize, total / 100 *| n) orelse std.math.maxInt(usize), 1);
     }
-    return true;
+    const power: usize = if (c == 'b') 0 else if (c == 'k') 1 else (std.mem.indexOfScalar(u8, "KMGTPEZYRQ", c) orelse
+        (if (c == 'm') @as(usize, 1) else return badBufferSize(ctx, "suffix in ", arg))) + 1;
+    for (0..power) |_| n *|= 1024;
+    // 0 would mean "choose": the smallest buffer is asked for.
+    return @max(n, 1);
+}
+
+fn badBufferSize(ctx: cli.Context, what: []const u8, arg: []const u8) ?usize {
+    cli.warn(ctx, "invalid {s}-S argument '{s}'", .{ what, arg });
+    return null;
 }
 
 fn badSpec(ctx: cli.Context, why: []const u8, spec: []const u8) bool {
@@ -689,10 +718,11 @@ fn help(ctx: cli.Context) u8 {
         "                                numeric -n, random -R, version -V\n" ++
         "  -V, --version-sort          natural sort of (version) numbers within text\n\n" ++
         "Other options:\n\n" ++
-        "      --batch-size=NMERGE   accepted and ignored (no temporary files)\n" ++
+        "      --batch-size=NMERGE   merge at most NMERGE inputs at once\n" ++
         "  -c, --check, --check=diagnose-first  check for sorted input; do not sort\n" ++
         "  -C, --check=quiet, --check=silent  like -c, but do not report first bad line\n" ++
-        "      --compress-program=PROG  accepted and ignored (no temporary files)\n" ++
+        "      --compress-program=PROG  compress temporaries with PROG;\n" ++
+        "                              decompress them with PROG -d\n" ++
         "      --debug               annotate the part of the line used to sort,\n" ++
         "                              and warn about questionable usage to stderr\n" ++
         "      --files0-from=F       read input from the files specified by\n" ++
@@ -702,10 +732,11 @@ fn help(ctx: cli.Context) u8 {
         "  -m, --merge               merge already sorted files; do not sort\n" ++
         "  -o, --output=FILE         write result to FILE instead of standard output\n" ++
         "  -s, --stable              stabilize sort by disabling last-resort comparison\n" ++
-        "  -S, --buffer-size=SIZE    accepted and ignored (input is held in memory)\n" ++
+        "  -S, --buffer-size=SIZE    use SIZE for main memory buffer\n" ++
         "  -t, --field-separator=SEP  use SEP instead of non-blank to blank transition\n" ++
-        "  -T, --temporary-directory=DIR  accepted and ignored (no temporary files)\n" ++
-        "      --parallel=N          accepted and ignored (one thread is used)\n" ++
+        "  -T, --temporary-directory=DIR  use DIR for temporaries, not $TMPDIR or /tmp;\n" ++
+        "                              multiple options specify multiple directories\n" ++
+        "      --parallel=N          change the number of sorts run concurrently to N\n" ++
         "  -u, --unique              output only the first of lines with equal keys;\n" ++
         "                              with -c, check for strict ordering\n" ++
         "  -z, --zero-terminated     line delimiter is NUL, not newline\n" ++

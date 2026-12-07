@@ -459,4 +459,35 @@ for a in "--debug +$N" "--debug +0 -$N.1"; do
     else FAIL=$((FAIL + 1)); echo "FAIL huge key $a"; fi
 done
 
+# More input than -S allows goes through temporary files.
+awk 'BEGIN { for (i = 0; i < 30000; i++) print (i * 7919) % 1009, (i % 3 ? "aa" : "Bb"), i }' > spill
+mkdir t1 t2
+for a in "" -n -u "-s -k1,1n" "-u -k2,2f" "-r -k2 -k1n"; do
+    run_cmp "spill $a" $a -S 20K spill nonl
+done
+run_cmp "spill, two at a time"     -S 20K --batch-size=2 spill
+run_cmp "spill, two directories"   -S 20K -T t1 -T t2 spill
+run_cmp "spill, compressed"        -S 20K --compress-program=gzip spill
+run_cmp "spill, no directory"      -S 1b -T /nonexistent spill
+run_cmp "--parallel"               --parallel=4 spill
+split -n l/40 spill part.
+for f in part.*; do LC_ALL=C /usr/bin/sort -o "$f" "$f"; done
+run_cmp "-m many inputs"           -m part.*
+run_cmp "-m in small batches"      -m --batch-size=3 part.*
+run_cmp "-m -u in small batches"   -m -u --batch-size=2 part.*
+run_cmp "bad --batch-size"         --batch-size=1 spill
+run_cmp "bad -S"                   -S 1X spill
+check() { # DESC COMMAND
+    if sh -c "$2" >/dev/null 2>&1; then PASS=$((PASS + 1)); echo "PASS $1"
+    else FAIL=$((FAIL + 1)); echo "FAIL $1"; fi
+}
+S="$BIN_DIR/sort"
+check "spill with few descriptors" "ulimit -n 16; $S -S 20K spill | cmp - spill.sorted 2>/dev/null || { LC_ALL=C /usr/bin/sort spill > spill.sorted; $S -S 20K spill | cmp - spill.sorted; }"
+check "temporaries are removed"    "$S -S 20K -T t1 spill >/dev/null && [ -z \"\$(ls t1)\" ]"
+check "spill onto the input"       "cp spill self && $S -S 20K -o self self && cmp self spill.sorted"
+check "-m onto an input"           "cp part.aa keep && $S -m -o part.aa part.aa part.ab && LC_ALL=C /usr/bin/sort -m keep part.ab | cmp - part.aa"
+for p in /nonexistent false; do
+    check "--compress-program=$p fails" "timeout 60 $S -S 20K --compress-program=$p spill >/dev/null; [ \$? -eq 2 ]"
+done
+
 print_summary
