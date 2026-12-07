@@ -10,7 +10,7 @@ GNU coreutils 9.7 (`/usr/bin/seq --version` on the development machine, installe
 
 ## Supported options
 
-- `-f, --format=FORMAT`: printf-style format with exactly one of %e %E %f %F %g %G (and any %%). %a / %A are NOT IMPLEMENTED.
+- `-f, --format=FORMAT`: printf-style format with exactly one of %a %A %e %E %f %F %g %G (and any %%).
 - `-s, --separator=STRING`: Separate numbers with STRING (default newline); the output always ends with a newline.
 - `-w, --equal-width`: Pad with leading zeros to a common width. Cannot be combined with -f.
 - `--help, --version`: Print help or version and exit.
@@ -24,9 +24,9 @@ GNU coreutils 9.7 (`/usr/bin/seq --version` on the development machine, installe
 
 ## Known deviations and gaps
 
-- The -f / hex / non-decimal path uses double precision; GNU uses long double, so values beyond 2^53 or not exactly representable can differ in the last digits.
-- Decimal operands whose exact value does not fit in 128 bits fall back to the double path. They are still printed with the decimal places of FIRST and INCREMENT, as in GNU, but the digits are those of a double.
-- %a / %A in a format are rejected; locale decimal points and thousands separators are not supported (C locale only).
+- The -f / hex / non-decimal path computes in x87 long double on every platform, as GNU does on x86.
+- Decimal operands whose exact value does not fit in 128 bits fall back to the long double path. They are still printed with the decimal places of FIRST and INCREMENT, as in GNU, but the digits are those of a double.
+- Locale decimal points and thousands separators are not supported (C locale only).
 - An option that follows a number-like operand is still parsed as an option (GNU stops option parsing at the first negative-number operand).
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 

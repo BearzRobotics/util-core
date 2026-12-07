@@ -9,6 +9,10 @@ Added:
 - `nl`: the `pBRE` numbering style.
 - `find -files0-from`.
 - `chroot --userspec` and `--groups`.
+- `seq -f %a`. `seq` now works in long double throughout, as GNU does, and
+  `-w` pads as GNU does: leading zeros of an operand count (`seq -w 08 11`),
+  hexadecimal operands do not.
+- `printf %a` of the smallest (subnormal) numbers matches GNU.
 - `cp --reflink` (and cloning by default where the file system can, as GNU
   does), and `mv --exchange`.
 - `tail --max-unchanged-stats` and `--debug`, `wc --debug`; `tail --help` lists

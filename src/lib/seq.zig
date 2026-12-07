@@ -13,7 +13,7 @@
 //!    is FIRST + k*INCREMENT in double precision (GNU uses long double, so the
 //!    last digits of huge or non-representable values can differ), formatted
 //!    with src/fmt_float.zig.
-//! Not implemented: %a / %A in -f FORMAT.
+//! The float path computes and prints in x87 long double, as GNU does.
 
 const std = @import("std");
 const numparse = @import("../numparse.zig");
@@ -62,6 +62,7 @@ pub const Event = union(enum) {
     format_too_many_directives: []const u8,
     format_no_directive: []const u8,
     format_unknown_directive: struct { format: []const u8, conv: u8 },
+    /// No longer emitted: every GNU directive is supported.
     format_unsupported_directive: struct { format: []const u8, conv: u8 },
 };
 pub const Observer = common.Observer(Event);
@@ -83,7 +84,7 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, w: *Io.Writ
 
     // Validate every operand first so errors come out in operand order.
     const ops = [_][]const u8{ first_s, step_s, last_s };
-    var vals: [3]f64 = undefined;
+    var vals: [3]f80 = undefined;
     var decs: [3]?Dec = undefined;
     for (ops, 0..) |t, k| {
         if (k == 1 and nums.len < 3) {
@@ -113,21 +114,95 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, w: *Io.Writ
 
     var out = Sink.init(w);
     const sep = options.separator;
+    // As in GNU: fixed places when every operand says how many (a hexadecimal
+    // integer has none), else %g and no padding.
+    const texts = [3][]const u8{
+        if (nums.len > 1) first_s else "1",
+        if (nums.len > 2) step_s else "1",
+        last_s,
+    };
+    var known: [3]?usize = undefined;
+    for (texts, &known) |t, *p| p.* = placesOf(t);
+    const places: ?usize = if (known[0] != null and known[1] != null and known[2] != null) @max(known[0].?, known[1].?) else null;
+    const width: usize = if (options.equal_width and places != null) equalWidth(texts[0], texts[2], places.?) else 0;
     const ok = if (options.format == null and decs[0] != null and decs[1] != null and decs[2] != null)
-        decimalPath(env, observer, &out, decs[0].?, decs[1].?, decs[2].?, sep, options.equal_width)
+        decimalPath(env, observer, &out, decs[0].?, decs[1].?, decs[2].?, sep, width)
     else
-        floatPath(env, observer, &out, vals, options.format, null, sep, options.equal_width);
+        floatPath(env, observer, &out, vals, options.format, places, sep, width);
     const done = try ok;
     out.flush();
     if (out.failed) return error.WriteFailed;
     return .{ .ok = done };
 }
 
+fn isHex(t: []const u8) bool {
+    return std.mem.indexOfAny(u8, t, "xX") != null;
+}
+
+/// The digits after the point an operand asks for; null if it does not say.
+fn placesOf(t: []const u8) ?usize {
+    if (parseDecimal(t)) |d| return d.precision();
+    if (std.mem.indexOfScalar(u8, t, '.')) |dot| {
+        if (isHex(t)) return null;
+        var end = dot + 1;
+        while (end < t.len and std.ascii.isDigit(t[end])) end += 1;
+        return end - dot - 1;
+    }
+    return if (std.mem.indexOfScalar(u8, t, 'p') != null) null else 0;
+}
+
+/// The width -w takes from an operand as written (GNU's scan_arg): leading
+/// zeros count. Hexadecimal and infinite operands have none.
+fn writtenWidth(t: []const u8) i64 {
+    if (isHex(t)) return 0;
+    const value = parseFloatArg(t) orelse return 0;
+    if (!std.math.isFinite(value)) return 0;
+    const s = std.mem.trimStart(u8, t, " \t\n\x0b\x0c\r+");
+    var width: i64 = @intCast(s.len);
+    const dot = std.mem.indexOfScalar(u8, s, '.');
+    const e = std.mem.indexOfAny(u8, s, "eE");
+    var fraction: i64 = 0;
+    if (dot) |d| {
+        fraction = @intCast((e orelse s.len) -| (d + 1));
+        if (fraction == 0) {
+            width -= 1;
+        } else if (d == 0 or !std.ascii.isDigit(s[d - 1])) width += 1;
+    }
+    if (e) |at| {
+        var exp: i64 = std.fmt.parseInt(i32, s[at + 1 ..], 10) catch 0;
+        width -= @intCast(s.len - at);
+        if (exp < 0) {
+            if (dot) |d| {
+                if (at == d + 1) width += 1;
+            } else width += 1;
+            exp = -exp;
+        } else {
+            if (dot != null and fraction != 0 and fraction <= exp) width -= 1;
+            exp -= @min(fraction, exp);
+        }
+        width += exp;
+    }
+    return width;
+}
+
+/// The common width of -w, from FIRST and LAST printed with `places` places.
+fn equalWidth(first: []const u8, last: []const u8, places: usize) usize {
+    const prec: i64 = @intCast(places);
+    const first_places: i64 = @intCast(placesOf(first) orelse 0);
+    const last_places: i64 = @intCast(placesOf(last) orelse 0);
+    var a = writtenWidth(first) + (prec - first_places);
+    var b = writtenWidth(last) + (prec - last_places);
+    if (last_places != 0 and prec == 0) b -= 1;
+    if (last_places == 0 and prec != 0) b += 1;
+    if (first_places == 0 and prec != 0) a += 1;
+    return @intCast(@max(a, b, 0));
+}
+
 /// Any floating-point spelling C's strtod accepts (decimal, exponent, hex,
 /// inf/infinity/nan with a sign), or null.
-fn parseFloatArg(t: []const u8) ?f64 {
+fn parseFloatArg(t: []const u8) ?f80 {
     if (t.len == 0) return null;
-    return numparse.parseFloat(f64, t) catch null;
+    return numparse.parseFloat(f80, t) catch null;
 }
 
 /// Parse `[+-]digits[.digits][e[+-]digits]` (at least one mantissa digit) or
@@ -182,13 +257,13 @@ fn rescale(d: Dec, s: i32) ?i128 {
     return std.math.mul(i128, d.mant, pow10(shift) orelse return null) catch null;
 }
 
-fn decimalPath(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, last: Dec, sep: []const u8, equal_width: bool) Error!bool {
-    if (first.inf != 0 or step.inf != 0) return floatFallback(env, observer, out, first, step, last, sep, equal_width);
+fn decimalPath(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, last: Dec, sep: []const u8, width: usize) Error!bool {
+    if (first.inf != 0 or step.inf != 0) return floatFallback(env, observer, out, first, step, last, sep, width);
     var scale: i32 = @max(@max(first.scale, step.scale), 0);
     if (last.inf == 0) scale = @max(scale, last.scale);
-    const f = rescale(first, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, equal_width);
-    const st = rescale(step, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, equal_width);
-    const l: i128 = if (last.inf > 0) std.math.maxInt(i128) else if (last.inf < 0) std.math.minInt(i128) else rescale(last, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, equal_width);
+    const f = rescale(first, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, width);
+    const st = rescale(step, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, width);
+    const l: i128 = if (last.inf > 0) std.math.maxInt(i128) else if (last.inf < 0) std.math.minInt(i128) else rescale(last, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, width);
 
     // Digits printed after the point: from FIRST and INCREMENT only (GNU).
     const prec: u32 = @intCast(@max(first.precision(), step.precision()));
@@ -199,18 +274,10 @@ fn decimalPath(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, 
 
     // Room for one number: the point and all `prec` places, or the 39 digits
     // an i128 can have, with a sign. There is no limit to `prec`.
-    const room = @max(prec, 39) + 42;
-    const bufs = try env.gpa.alloc(u8, 2 * room);
+    const room = @max(prec, width, 39) + 42;
+    const bufs = try env.gpa.alloc(u8, room);
     defer env.gpa.free(bufs);
-    const b1 = bufs[0..room];
-    const b2 = bufs[room..];
-
-    var width: usize = 0;
-    if (equal_width) {
-        // LAST is formatted as an operand even when it is never reached.
-        const lw = if (last.inf != 0) 0 else fmtDec(b2, @divTrunc(l, drop), prec, 0).len;
-        width = @max(fmtDec(b1, @divTrunc(f, drop), prec, 0).len + @intFromBool(first.negative_zero), lw);
-    }
+    const b1 = bufs;
 
     if (!first.negative_zero and prec == 0 and width == 0 and last.inf == 0 and st != 0 and fitsI64(f) and fitsI64(l) and fitsI64(st)) {
         integerPath(out, @intCast(f), @intCast(l), @intCast(st), sep);
@@ -326,16 +393,19 @@ fn fmtDec(buf: []u8, v: i128, prec: u32, width: usize) []const u8 {
     return buf[0..len];
 }
 
-fn decToFloat(d: Dec) f64 {
-    if (d.inf != 0) return if (d.inf > 0) std.math.inf(f64) else -std.math.inf(f64);
-    return @as(f64, @floatFromInt(d.mant)) * std.math.pow(f64, 10, -@as(f64, @floatFromInt(d.scale)));
+fn decToFloat(d: Dec) f80 {
+    if (d.inf != 0) return if (d.inf > 0) std.math.inf(f80) else -std.math.inf(f80);
+    var power: f80 = 1;
+    for (0..@abs(d.scale)) |_| power *= 10;
+    const mant: f80 = @floatFromInt(d.mant);
+    return if (d.scale < 0) mant * power else mant / power;
 }
 
-fn floatFallback(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, last: Dec, sep: []const u8, equal_width: bool) Error!bool {
+fn floatFallback(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, last: Dec, sep: []const u8, width: usize) Error!bool {
     // As in GNU, decimal operands keep their places even when printed as
     // floating point.
     const prec = @max(first.precision(), step.precision());
-    return floatPath(env, observer, out, .{ decToFloat(first), decToFloat(step), decToFloat(last) }, null, prec, sep, equal_width);
+    return floatPath(env, observer, out, .{ decToFloat(first), decToFloat(step), decToFloat(last) }, null, prec, sep, width);
 }
 
 const Parsed = struct { prefix: []const u8, spec: ff.Spec, suffix: []const u8 };
@@ -388,8 +458,8 @@ fn parseFormat(observer: Observer, f: []const u8) ?Parsed {
             return null;
         }
         const c = f[i];
-        if (std.mem.indexOfScalar(u8, "eEfFgG", c) == null) {
-            if (c == 'a' or c == 'A') observer.emit(.{ .format_unsupported_directive = .{ .format = f, .conv = c } }) else observer.emit(.{ .format_unknown_directive = .{ .format = f, .conv = c } });
+        if (std.mem.indexOfScalar(u8, "aAeEfFgG", c) == null) {
+            observer.emit(.{ .format_unknown_directive = .{ .format = f, .conv = c } });
             return null;
         }
         spec.conv = c;
@@ -418,7 +488,7 @@ fn writeLiteral(out: *Sink, text: []const u8) void {
     }
 }
 
-fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f64, format: ?[]const u8, places: ?usize, sep: []const u8, equal_width: bool) Error!bool {
+fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f80, format: ?[]const u8, places: ?usize, sep: []const u8, width: usize) Error!bool {
     const first = v[0];
     const step = v[1];
     const last = v[2];
@@ -426,29 +496,21 @@ fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f64, format: ?[]con
     if (format) |f| {
         parsed = parseFormat(observer, f) orelse return false;
     } else {
-        const plain: ff.Spec = if (places) |n| .{ .conv = 'f', .precision = n } else .{ .conv = 'g' };
+        var plain: ff.Spec = if (places) |n| .{ .conv = 'f', .precision = n } else .{ .conv = 'g' };
+        plain.zero = width != 0;
+        plain.width = width;
         parsed = .{ .prefix = "", .spec = plain, .suffix = "" };
-        if (equal_width) {
-            // Zero-pad to the widest of FIRST and LAST as formatted.
-            parsed.spec.zero = true;
-            const w1 = ff.formatAlloc(env.gpa, plain, first) catch return error.OutOfMemory;
-            defer env.gpa.free(w1);
-            const w2 = ff.formatAlloc(env.gpa, plain, last) catch return error.OutOfMemory;
-            defer env.gpa.free(w2);
-            // An infinite LAST has no width to match.
-            parsed.spec.width = if (std.math.isInf(last)) w1.len else @max(w1.len, w2.len);
-        }
     }
     var k: u64 = 0;
     var first_item = true;
     while (true) : (k += 1) {
         // Not computed for the first one: -0 + 0 is +0.
-        const x = if (k == 0) first else first + @as(f64, @floatFromInt(k)) * step;
+        const x = if (k == 0) first else first + @as(f80, @floatFromInt(k)) * step;
         if (if (step >= 0) x > last else x < last) break;
         if (!first_item) out.write(sep);
         first_item = false;
         writeLiteral(out, parsed.prefix);
-        const s = ff.formatAlloc(env.gpa, parsed.spec, x) catch return error.OutOfMemory;
+        const s = ff.formatAllocLong(env.gpa, parsed.spec, x) catch return error.OutOfMemory;
         defer env.gpa.free(s);
         out.write(s);
         writeLiteral(out, parsed.suffix);

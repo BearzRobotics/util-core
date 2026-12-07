@@ -24,7 +24,7 @@ pub const Spec = struct {
     zero: bool = false,
     width: usize = 0,
     precision: ?usize = null,
-    /// One of e E f F g G.
+    /// One of e E f F g G, or a A with `formatAllocLong`.
     conv: u8 = 'f',
 };
 
@@ -64,7 +64,80 @@ pub fn formatAllocLong(gpa: Allocator, spec: Spec, value: f80) ![]u8 {
     return formatAllocT(f80, gpa, spec, value);
 }
 
+/// %a for an x87 long double as glibc prints it: the first hex digit is the top
+/// four bits of the significand (0x8p-3 for 1.0) and up to 15 fraction digits
+/// follow.
+fn formatHex(gpa: Allocator, spec: Spec, value: f80) ![]u8 {
+    const upper = spec.conv == 'A';
+    const alpha: []const u8 = if (upper) "0123456789ABCDEF" else "0123456789abcdef";
+    const sign: []const u8 = if (std.math.signbit(value)) "-" else if (spec.plus) "+" else if (spec.space) " " else "";
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(gpa);
+    const finite = std.math.isFinite(value);
+    if (!finite) {
+        try body.appendSlice(gpa, if (std.math.isNan(value)) (if (upper) "NAN" else "nan") else (if (upper) "INF" else "inf"));
+    } else {
+        const bits: u80 = @bitCast(@abs(value));
+        const sig: u64 = @truncate(bits);
+        const biased: i32 = @intCast((bits >> 64) & 0x7fff);
+        var first: u64 = sig >> 60;
+        var frac: u64 = sig & ((@as(u64, 1) << 60) - 1);
+        // Subnormals keep the smallest exponent and are not normalised.
+        // @max alone would give an unsigned type.
+        const lowest: i32 = @max(biased, 1);
+        var exp: i32 = if (sig == 0) 0 else lowest - 16383 - 3;
+        var ndig: usize = 15;
+        if (spec.precision) |p| if (p < 15) {
+            const drop: u6 = @intCast((15 - p) * 4);
+            const half = @as(u64, 1) << (drop - 1);
+            const rem = frac & ((@as(u64, 1) << drop) - 1);
+            frac >>= drop;
+            const odd = (if (p == 0) first else frac) & 1 == 1;
+            if (rem > half or (rem == half and odd)) frac += 1;
+            if (frac >> @as(u6, @intCast(p * 4)) != 0) {
+                frac = 0;
+                first += 1;
+            }
+            // Carried out of the top digit: 0x10 renormalises to 0x1.
+            if (first == 16) {
+                first = 1;
+                exp += 4;
+            }
+            ndig = p;
+        };
+        var digits: [15]u8 = undefined;
+        for (0..ndig) |k| digits[k] = alpha[@intCast((frac >> @as(u6, @intCast((ndig - 1 - k) * 4))) & 0xf)];
+        var len = ndig;
+        if (spec.precision == null) while (len > 0 and digits[len - 1] == '0') {
+            len -= 1;
+        };
+        const zeros = if (spec.precision) |p| p -| 15 else 0;
+        try body.append(gpa, alpha[@intCast(first)]);
+        if (len > 0 or zeros > 0 or spec.alt) try body.append(gpa, '.');
+        try body.appendSlice(gpa, digits[0..len]);
+        try body.appendNTimes(gpa, '0', zeros);
+        var tail: [16]u8 = undefined;
+        try body.appendSlice(gpa, std.fmt.bufPrint(&tail, "{c}{c}{d}", .{ @as(u8, if (upper) 'P' else 'p'), @as(u8, if (exp < 0) '-' else '+'), @abs(exp) }) catch unreachable);
+    }
+
+    const prefix: []const u8 = if (!finite) "" else if (upper) "0X" else "0x";
+    const used = sign.len + prefix.len + body.items.len;
+    const pad = if (spec.width > used) spec.width - used else 0;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    const zero_pad = spec.zero and finite and !spec.left;
+    if (!spec.left and !zero_pad) try out.appendNTimes(gpa, ' ', pad);
+    try out.appendSlice(gpa, sign);
+    try out.appendSlice(gpa, prefix);
+    // Zeros of the width go after the 0x.
+    if (zero_pad) try out.appendNTimes(gpa, '0', pad);
+    try out.appendSlice(gpa, body.items);
+    if (spec.left) try out.appendNTimes(gpa, ' ', pad);
+    return out.toOwnedSlice(gpa);
+}
+
 fn formatAllocT(comptime T: type, gpa: Allocator, spec: Spec, value: T) ![]u8 {
+    if (T == f80 and (spec.conv == 'a' or spec.conv == 'A')) return formatHex(gpa, spec, value);
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(gpa);
 

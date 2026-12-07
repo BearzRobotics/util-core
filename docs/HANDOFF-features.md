@@ -17,7 +17,7 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `nl` numbering style `pBRE`
 - [x] `tail --max-unchanged-stats`
 - [x] `find -files0-from`
-- [ ] `seq -f %a`
+- [x] `seq -f %a`
 - [x] `chroot --userspec`, `--groups`
 - [x] `cp --reflink`
 - [x] `mv --exchange`

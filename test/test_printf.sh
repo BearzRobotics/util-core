@@ -234,4 +234,11 @@ for n in 2147483648 -2147483649 -9223372036854775808 9223372036854775808; do
 done
 pf '%.*d|' 2147483648 1
 pf '%.*d|' -9223372036854775808 1
+printf "\n[ %%a ]\n"
+for f in %a %A %.0a %.1a %.15a %.17a %#.0a %20a %-20a %020a %+a; do
+    for v in 0 -0 1 0.1 inf -inf nan 0xf.8p0 0xf.f8p0 0x8.8p0 0x1p-16445 0x1p-16390 1e4900; do
+        run_cmp "printf $f $v" "$f|\n" $v
+    done
+done
+
 print_summary
