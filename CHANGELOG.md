@@ -5,6 +5,8 @@
 Added:
 
 - `wc --files0-from` and `--total`.
+- `tac -r` (regular-expression separator).
+- regex-zig 0.6.0.
 
 Fixed:
 

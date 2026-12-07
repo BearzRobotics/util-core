@@ -10,7 +10,7 @@ Library changes should be additive (dkman uses `util_core`).
 ## util-core
 
 - [x] `wc --files0-from`, `--total`
-- [ ] `tac -r`
+- [x] `tac -r`
 - [ ] `nl` numbering style `pBRE`
 - [ ] `tail --max-unchanged-stats`
 - [ ] `find -files0-from`
@@ -38,9 +38,39 @@ Needs the maintainer's word first, because a rule or decision says otherwise:
 `pinky` reading systemd-logind, account lookup beyond `/etc/passwd` and
 `/etc/group` (decision 0004).
 
+## Consumers
+
+- regex-zig 0.6.0 released 2026-12-07; util-core `features` and dkman master pin it.
+- dkman: pin the new util-core after its release, then release dkman.
+- Tell by message after releasing: dkbuild (version, URL, sha256), dkde (new
+  dkman only), util-terminal (builds against `../util-core` directly).
+
 ## From dkbuild
 
-Asked its session on 2026-12-07; no answer yet.
+Its session (dkbuild-e4), 2026-12-07; shell results still to come. Option
+names only were compared (GNU coreutils 9.12 and friends); behaviour was not.
+It will try these as a test machine's system commands. After a release send it
+version, URL and sha256.
+
+- [ ] `cut -F -M -O -w --whitespace-delimited --no-partial`
+- [ ] `basenc --base58`
+- [ ] `du -A`
+- [ ] `env --env0-from`
+- [ ] `fold -c`/`--characters`
+- [ ] `numfmt --unit-separator`
+- [ ] `realpath -E`
+- [ ] `tail --debug`, `--max-unchanged-stats`
+- [ ] `wc --debug` (`--total`, `--files0-from` done)
+- [ ] `uname -A`/`--all-labeled` (util-unix)
+- [ ] `less`: many options (-a -A -b -B -D -f -g -G -h -j -J -k -o -O -p -P -r
+      -t -T -u -V -W -x -y -z, --mouse, --use-color, --incsearch,
+      --follow-name, --header, --wordwrap and more); "the one people will notice"
+- [ ] `--help` text omits accepted options: checksum `-b -t` (b2sum `-l`),
+      `cksum -a -l --base64 --raw --untagged`, `tail -F --retry`,
+      `realpath --canonicalize`
+
+Note: several of these are newer than our reference GNU 9.7 (9.12 has them), so
+their behaviour has to be checked against 9.12 sources or a build.
 
 ## Release
 

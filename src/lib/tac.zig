@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! tac library (decision 0004): concatenate inputs in reverse record order.
-//! Reference: GNU coreutils manual "tac invocation" (9.7). The regular-
-//! expression separator (-r) is not implemented.
+//! Reference: GNU coreutils manual "tac invocation" (9.7). A regular-
+//! expression separator (-r) is compiled with `Separator.compile` and used
+//! through `runRegex`.
 //!
 //! A named regular file is read backwards in windows, so memory stays
 //! proportional to the window (and the longest record); pipes, an already
-//! open file and size-0 pseudo files are read whole first.
+//! open file and size-0 pseudo files are read whole first. With a regular
+//! expression every input is read whole: a match has no length limit.
 
 const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
 const scan = @import("../bytes.zig");
 const stickyout = @import("stickyout.zig");
+const posixre = @import("../posixre.zig");
+const regex = @import("regex");
 
 pub const Env = common.Env;
 pub const Input = common.Input;
@@ -36,6 +40,64 @@ pub const Result = struct { failed: bool = false };
 
 pub const Observer = common.Observer(Event);
 
+/// A compiled regular-expression separator, in the syntax GNU tac uses
+/// (Emacs: `+` and `?` are operators, grouping is `\(` `\)`, `\|` alternates,
+/// and `^` and `$` match at line boundaries).
+pub const Separator = struct {
+    re: regex.Regex,
+    /// For an alternation, `(re)\z`: used to find the longest match.
+    ends_here: ?regex.Regex,
+
+    pub fn compile(gpa: std.mem.Allocator, pattern: []const u8) error{ OutOfMemory, BadPattern }!Separator {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var flags: posixre.Flags = .{};
+        const ere = posixre.emacsToEre(a, pattern, true);
+        const body = try posixre.translateFlags(a, ere, true, .{}, &flags);
+        var re = try compilePerl(gpa, try std.fmt.allocPrint(a, "(?m)(?:{s})", .{body}));
+        errdefer re.deinit(gpa);
+        const ends_here: ?regex.Regex = if (flags.alt and !flags.right)
+            try compilePerl(gpa, try std.fmt.allocPrint(a, "(?m)(?:{s})\\z", .{body}))
+        else
+            null;
+        return .{ .re = re, .ends_here = ends_here };
+    }
+
+    fn compilePerl(gpa: std.mem.Allocator, source: []const u8) error{ OutOfMemory, BadPattern }!regex.Regex {
+        return regex.Regex.compile(gpa, source, .{ .limits = posixre.big_limits }, null) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.BadPattern,
+        };
+    }
+
+    pub fn deinit(s: *Separator, gpa: std.mem.Allocator) void {
+        s.re.deinit(gpa);
+        if (s.ends_here) |*r| r.deinit(gpa);
+    }
+};
+
+/// How far past a shorter match a longer one of an alternation is looked for.
+const longest_window = 512;
+
+const Matcher = struct {
+    first: regex.Searcher,
+    ends_here: ?regex.Searcher,
+
+    /// The end of the longest match that starts at `at` within `text`.
+    fn endAt(m: *Matcher, text: []const u8, at: usize) regex.MatchError!?usize {
+        const found = (try m.first.matchAt(text, at)) orelse return null;
+        const short = found.end();
+        if (m.ends_here) |*longer| {
+            var end = @min(text.len, at +| longest_window);
+            while (end > short) : (end -= 1) {
+                if (try longer.matchAt(text[0..end], at) != null) return end;
+            }
+        }
+        return short;
+    }
+};
+
 pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer, observer: Observer) error{ OutOfMemory, WriteFailed }!Result {
     const sep: []const u8 = if (options.separator.len == 0) "\x00" else options.separator;
     var out = stickyout.Out.init(writer);
@@ -55,6 +117,70 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
     return result;
 }
 
+/// As `run`, with the records separated by matches of `separator`. The other
+/// field of `options` used is `before`.
+pub fn runRegex(env: Env, options: Options, separator: *const Separator, inputs: []const Input, writer: *Io.Writer, observer: Observer) error{ OutOfMemory, WriteFailed }!Result {
+    var matcher: Matcher = .{ .first = separator.re.searcher(env.gpa) catch return error.OutOfMemory, .ends_here = null };
+    defer matcher.first.deinit();
+    if (separator.ends_here) |*r| matcher.ends_here = r.searcher(env.gpa) catch return error.OutOfMemory;
+    defer if (matcher.ends_here) |*s| s.deinit();
+
+    var out = stickyout.Out.init(writer);
+    var result: Result = .{};
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(env.gpa);
+    for (inputs) |in| {
+        data.clearRetainingCapacity();
+        const name = in.name orelse "-";
+        const opened = in.open(env.io) catch |e| {
+            observer.emit(.{ .name = name, .stage = .open, .err = e });
+            result.failed = true;
+            continue;
+        };
+        defer opened.close(env.io);
+        readWhole(env, opened.file, &data) catch |e| {
+            observer.emit(.{ .name = name, .stage = .read, .err = e });
+            result.failed = true;
+            continue;
+        };
+        reverseMatches(&out, data.items, &matcher, options.before) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            // The pattern asked for more work than the matcher allows.
+            observer.emit(.{ .name = name, .stage = .read, .err = e });
+            result.failed = true;
+        };
+    }
+    try out.finish();
+    return result;
+}
+
+/// GNU's rule: the next separator to the left is the match that starts
+/// furthest right in what is left of the text, however long a match that
+/// starts earlier would be.
+fn reverseMatches(out: *stickyout.Out, data: []const u8, matcher: *Matcher, before: bool) regex.MatchError!void {
+    var past_end = data.len; // end of what has not been written
+    var limit = data.len; // a separator lies before this
+    var at = data.len;
+    while (at > 0 and !out.failed) {
+        at -= 1;
+        const end = (try matcher.endAt(data[0..limit], at)) orelse continue;
+        const cut = if (before) at else end;
+        out.write(data[cut..past_end]);
+        past_end = cut;
+        limit = at;
+    }
+    out.write(data[0..past_end]);
+}
+
+fn readWhole(env: Env, file: Io.File, data: *std.ArrayList(u8)) !void {
+    while (true) {
+        try data.ensureUnusedCapacity(env.gpa, 64 * 1024);
+        const n = try common.readChunk(env.io, file, data.unusedCapacitySlice());
+        if (n == 0) return;
+        data.items.len += n;
+    }
+}
+
 fn tacInput(env: Env, out: *stickyout.Out, in: Input, sep: []const u8, before: bool, data: *std.ArrayList(u8), observer: Observer) !void {
     const opened = in.open(env.io) catch |e| {
         observer.emit(.{ .name = in.name orelse "-", .stage = .open, .err = e });
@@ -68,12 +194,7 @@ fn tacInput(env: Env, out: *stickyout.Out, in: Input, sep: []const u8, before: b
             if (st.kind == .file and try common.sizeIsReal(env.io, file, st.size)) return tacBackwards(env, out, file, st.size, sep, before);
         } else |_| {}
     }
-    while (true) {
-        try data.ensureUnusedCapacity(env.gpa, 64 * 1024);
-        const n = try common.readChunk(env.io, file, data.unusedCapacitySlice());
-        if (n == 0) break;
-        data.items.len += n;
-    }
+    try readWhole(env, file, data);
     _ = reverseWindow(out, data.items, sep, before, true);
 }
 

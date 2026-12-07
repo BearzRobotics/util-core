@@ -6,17 +6,19 @@
 //! Each file is read completely into memory, split into records, and the
 //! records are written last to first. Options: -b (separator attached before
 //! the record), -s SEP (record separator; empty means NUL). Not implemented:
-//! -r (regular-expression separator) is rejected with an error.
+//! -r (regular-expression separator).
 
 const std = @import("std");
 const cli = @import("../cli.zig");
 const tac = @import("../lib/tac.zig");
+const posixre = @import("../posixre.zig");
 const Io = std.Io;
 
 const long_names = [_][]const u8{ "before", "regex", "separator", "help", "version" };
 
 pub fn main(ctx: cli.Context) u8 {
     var before = false;
+    var is_regex = false;
     var sep: []const u8 = "\n";
     const args = ctx.args;
     var files: std.ArrayList([]const u8) = .empty;
@@ -45,7 +47,7 @@ pub fn main(ctx: cli.Context) u8 {
             };
             switch (k) {
                 0 => before = true,
-                1 => return regexUnsupported(ctx),
+                1 => is_regex = true,
                 2 => {
                     if (eq) |e| {
                         sep = a[e + 1 ..];
@@ -66,7 +68,7 @@ pub fn main(ctx: cli.Context) u8 {
         var j: usize = 1;
         while (j < a.len) : (j += 1) switch (a[j]) {
             'b' => before = true,
-            'r' => return regexUnsupported(ctx),
+            'r' => is_regex = true,
             's' => {
                 if (j + 1 < a.len) {
                     sep = a[j + 1 ..];
@@ -103,10 +105,27 @@ pub fn main(ctx: cli.Context) u8 {
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: tac.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const result = tac.run(env, .{ .before = before, .separator = sep }, inputs.items, &stdout.interface, .{
-        .context = @constCast(&ctx),
-        .func = report,
-    }) catch |e| switch (e) {
+    const options: tac.Options = .{ .before = before, .separator = sep };
+    const observer: tac.Observer = .{ .context = @constCast(&ctx), .func = report };
+    var separator: ?tac.Separator = null;
+    defer if (separator) |*s| s.deinit(ctx.gpa);
+    if (is_regex) {
+        if (sep.len == 0) {
+            cli.warn(ctx, "separator cannot be empty", .{});
+            return 1;
+        }
+        separator = tac.Separator.compile(ctx.gpa, sep) catch |e| switch (e) {
+            error.OutOfMemory => return oom(ctx),
+            error.BadPattern => {
+                cli.warn(ctx, "{s}", .{if (std.mem.eql(u8, sep, "[")) "Invalid regular expression" else posixre.diagnose(sep)});
+                return 1;
+            },
+        };
+    }
+    const result = (if (separator) |*s|
+        tac.runRegex(env, options, s, inputs.items, &stdout.interface, observer)
+    else
+        tac.run(env, options, inputs.items, &stdout.interface, observer)) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
         error.WriteFailed => {
             cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
@@ -123,11 +142,6 @@ fn report(context: ?*anyopaque, ev: tac.Event) void {
         .open => cli.warn(ctx.*, "failed to open '{s}' for reading: {s}", .{ ev.name, cli.errText(ev.err) }),
         .read => cli.warn(ctx.*, "{s}: read error: {s}", .{ ev.name, cli.errText(ev.err) }),
     }
-}
-
-fn regexUnsupported(ctx: cli.Context) u8 {
-    cli.warn(ctx, "option -r/--regex is not supported yet", .{});
-    return 1;
 }
 
 fn oom(ctx: cli.Context) u8 {
