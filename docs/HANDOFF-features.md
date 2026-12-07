@@ -7,7 +7,7 @@ util-core and dkman (dkman also builds against util-core, for `less`).
 Branches: util-core `features`, checked out in the worktree
 `/stuff/git/util-core-features` (not in `/stuff/git/util-core`: util-terminal
 builds against that folder, which stays on released code); util-unix
-`structured-output`.
+`features`.
 Library changes should be additive (dkman uses `util_core`).
 
 ## util-core
@@ -26,7 +26,7 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
 - [x] `du`: optional dust-style view (`--chart`) (SPECS 8.3)
 - [ ] locale and multibyte support (design first)
-- [ ] docs: `status.md` and `architecture.md` are out of date
+- [x] docs: `status.md` and `architecture.md` are out of date
 
 ## util-unix
 
@@ -36,8 +36,9 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `id -Z` (same)
 - [x] `stty` arbitrary baud rates
 - [ ] found 2026-12-07: Zig's startup raises the soft stack limit to 16 MiB
-      and `sh`'s children inherit it (dash keeps 8 MiB); fix needs the
-      recursion limits checked under 8 MiB
+      and `sh`'s children inherit it (dash keeps 8 MiB). Left as is: with
+      8 MiB the shell could only nest half as deep. Maintainer's call.
+      (The segfault on deep recursion found with it is fixed, SH4007.)
 
 Needs the maintainer's word first, because a rule or decision says otherwise:
 `sh` extensions beyond POSIX (`read -t`/`-n`, `printf -v`; SPECS 3), `who` and
