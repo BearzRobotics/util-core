@@ -23,7 +23,7 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `mv --exchange`
 - [x] `sort`: external merge (`-S`, `-T`, `--batch-size`, `--compress-program`), `--parallel`
 - [x] `less`: regex search, `:n`/`:p`, marks, numeric prefixes, `+CMD`, `LESS`
-- [ ] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
+- [x] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
 - [ ] `du`: optional dust-style view (SPECS 8.3)
 - [ ] locale and multibyte support (design first)
 - [ ] docs: `status.md` and `architecture.md` are out of date

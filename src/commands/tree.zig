@@ -43,10 +43,18 @@ pub fn main(ctx: cli.Context) u8 {
     defer patterns.deinit(ctx.gpa);
     var ignores: std.ArrayList([]const u8) = .empty;
     defer ignores.deinit(ctx.gpa);
+    var ignore_files: std.ArrayList([]const u8) = .empty;
+    defer ignore_files.deinit(ctx.gpa);
+    var info_files: std.ArrayList([]const u8) = .empty;
+    defer info_files.deinit(ctx.gpa);
+    var html: tree.Html = .{ .base = "" };
+    var want_html = false;
+    var intro: ?[]const u8 = null;
+    var outro: ?[]const u8 = null;
     var out_file: ?[]const u8 = null;
     var charset: ?[]const u8 = null;
     o.utf8_locale = tree.localeIsUtf8(env);
-    var p = getopt.Parser.init(ctx, "acdfghilnpqrstuvxADFI:L:NP:QSUXCJHT:o:R", &.{
+    var p = getopt.Parser.init(ctx, "acdfghilnpqrstuvxADFI:L:NP:QSUXCJH:T:o:R", &.{
         .{ .name = "version", .id = 2000 },
         .{ .name = "help", .id = 2001 },
         .{ .name = "inodes", .id = 2002 },
@@ -148,9 +156,37 @@ pub fn main(ctx: cli.Context) u8 {
             'S' => o.cp437 = true,
             'n' => no_color = true,
             'C' => color_forced = true,
-            'X' => o.mode = .xml,
-            'J' => o.mode = .json,
-            'T', 'H', 'R' => {},
+            'X' => {
+                o.mode = .xml;
+                want_html = false;
+            },
+            'J' => {
+                o.mode = .json;
+                want_html = false;
+            },
+            'H' => {
+                o.mode = .text;
+                want_html = true;
+                html.base = opt.arg.?;
+            },
+            'T' => html.title = opt.arg.?,
+            'R' => {},
+            2005 => html.links = false,
+            2019 => o.from = .paths,
+            2020 => o.from = .tabs,
+            2021 => o.gitignore = true,
+            2022 => o.info = true,
+            2024 => o.from_links = true,
+            2029 => {
+                o.gitignore = true;
+                ignore_files.append(ctx.gpa, opt.arg.?) catch return oom(ctx);
+            },
+            2030 => {
+                o.info = true;
+                info_files.append(ctx.gpa, opt.arg.?) catch return oom(ctx);
+            },
+            2031 => intro = opt.arg.?,
+            2032 => outro = opt.arg.?,
             2000 => {
                 const v = if (o.utf8_locale) "tree v2.3.1 \u{a9} 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro\n" else "tree v2.3.1 (c) 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro\n";
                 return if (cli.writeStdout(ctx.io, v)) 0 else 1;
@@ -205,6 +241,22 @@ pub fn main(ctx: cli.Context) u8 {
     o.color = wantColor(ctx, color_forced, no_color);
     o.patterns = patterns.items;
     o.ignores = ignores.items;
+    o.ignore_files = ignore_files.items;
+    o.info_files = info_files.items;
+    var page_parts: std.heap.ArenaAllocator = .init(ctx.gpa);
+    defer page_parts.deinit();
+    if (want_html) {
+        // Colour classes are asked for with -C, not by a terminal.
+        o.color = color_forced;
+        for ([_]?[]const u8{ intro, outro }, [_]*?[]const u8{ &html.intro, &html.outro }) |name, into| {
+            const path = name orelse continue;
+            into.* = Io.Dir.cwd().readFileAlloc(ctx.io, path, page_parts.allocator(), .limited(1 << 20)) catch |e| {
+                cli.warn(ctx, "cannot read {s}: {s}", .{ path, cli.errText(e) });
+                return 1;
+            };
+        }
+        o.html = html;
+    }
 
     var out_file_handle: ?Io.File = null;
     if (out_file) |f| {

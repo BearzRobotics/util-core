@@ -52,6 +52,20 @@ List contents of directories in a tree-like format.
 | 2 | A directory could not be opened. |
 
 
+# HTML, LISTINGS, IGNORE FILES AND COMMENTS
+
+-H BASE
+: Write an HTML page; each link is BASE followed by the path. A BASE starting with `-` drops the start directory from the links. `-T TITLE`, `--nolinks`, `--hintro=FILE` and `--houtro=FILE` change the page; `-C` adds colour classes.
+
+--fromfile, --fromtabfile
+: Draw the tree listed in each operand (`.` is standard input), one path a line or nested with tabs. With `--fflinks`, `name -> target` is a link.
+
+--gitignore, --gitfile=FILE
+: Leave out what `.gitignore` files, `.git/info/exclude` and FILE ignore, from the start directory up to the top of its repository.
+
+--info, --infofile=FILE
+: Show the comments of `.info` files: patterns one to a line, followed by a tab-indented comment. A start directory without one takes the nearest above it.
+
 # ENVIRONMENT
 
 LC_ALL, LC_CTYPE, LANG
@@ -85,7 +99,10 @@ See docs/compatibility/tree.md for details.
 
 - User and group names come from `/etc/passwd` and `/etc/group` alone, not through NSS. tree asks the C library, which knows more sources. For accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `-u` and `-g` print numbers.
 - Output that cannot be written (a full disk, with or without `-o`) is reported as `tree: write error: ...` with status 1; tree 2.3.1 is silent and exits 0.
-- Not implemented: `-H` (HTML), `--fromfile`, `--fromtabfile`, `--gitignore`, `--info`, `--hyperlink`, `--compress`, `--condense`, `-R`, `--opt-toggle`, ACL and SELinux display.
+- `-H` links encode `"`, `<`, `>`, `%` and non-ASCII bytes as well, where tree 2.3.1 lets a name end the attribute and writes bytes as `%FFFFFFC3`. With `-f`, links are not doubled.
+- `--gitignore` applies the patterns as git does (anchored patterns, `**`, negation); tree 2.3.1 does not apply some of them.
+- `--fromfile`: a listed name with something below it is always a directory (tree sometimes calls it a file in `-J`, `-X` and `-F`); `-P` and `--prune` on tab files differ in corner cases.
+- Not implemented: `--hyperlink`, `--compress`, `--condense`, `-R`, `--opt-toggle`, ACL and SELinux display.
 - The multi-root JSON/XML output reproduces tree's separators only for the cases covered by the tests; a symbolic link to the start directory in -J output lacks tree's empty `contents` array.
 - --charset names other than UTF-8 and ASCII only change the last connector (`&middot;--`) like tree does; the 'Valid charsets' list for a missing argument is not printed.
 

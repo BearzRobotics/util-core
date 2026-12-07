@@ -194,4 +194,47 @@ if [ -c /dev/full ]; then
     done
 fi
 
+# -H, --gitignore, --info and --fromfile.
+mkdir -p "$W/n/p/sub/deep" "$W/n/p/skip" "$W/n/p/.git/info" "$W/n/inf/d/e" && cd "$W/n"
+touch p/a.o p/b.c p/keep.o p/sub/x.o p/sub/y.log p/sub/deep/z.c p/skip/s 'p/sp ace' inf/d/e/f inf/d/g inf/one inf/two
+ln -s b.c p/ln; ln -s sub p/dl
+printf '# c\n*.o\n!keep.o\nskip/\n' > p/.gitignore; printf '*.log\n' > p/sub/.gitignore; echo deep > p/.git/info/exclude
+printf 'one\ntwo\n\tboth\n\nd/*\n\tin d\n*/e/f\n\tdeeper\n' > inf/.info; printf 'g\n\t1 <&">\n\t2\n\t3\n\t4\n' > inf/d/.info
+printf 'z/b\nz/a/c\n./y\nw/\nx\n/abs/q\n' > list; printf 'a\n\tb\n\t\tc\n\td\ne\n' > tab
+for CMP_LOCALE in C C.UTF-8; do
+    for o in "" -a -J -X -i -s; do
+        td "--gitignore $o ($CMP_LOCALE)" --gitignore $o p
+        td "--info $o ($CMP_LOCALE)" --info $o inf inf/d inf/d/e
+    done
+    td "--gitignore below the top ($CMP_LOCALE)" --gitignore -a p/sub
+    td "--gitfile ($CMP_LOCALE)" --gitfile=p/.gitignore p
+    td "--infofile ($CMP_LOCALE)" --infofile=inf/.info inf
+    td "--info -A ($CMP_LOCALE)" --info -A inf
+    for o in "" -s -f -d "-L 1" --dirsfirst "-P b" "--filelimit 1"; do
+        td "--fromfile $o ($CMP_LOCALE)" --fromfile $o list
+    done
+    td "--fromtabfile ($CMP_LOCALE)" --fromtabfile tab
+    td "--fromfile, no such file ($CMP_LOCALE)" --fromfile nothing
+    for o in "" -s -i -d -C "-L 1" --du "--filelimit 1" --noreport; do
+        td "-H $o ($CMP_LOCALE)" -H base $o p/sub p/skip
+    done
+    td "-H, base without the start ($CMP_LOCALE)" -H -http://h/x p/sub
+    td "-H --nolinks -T ($CMP_LOCALE)" -H . --nolinks -T 'A title' p/sub
+    td "-H --info ($CMP_LOCALE)" -H . --info inf
+    td "-H --fromfile ($CMP_LOCALE)" -H . --fromfile list
+    td "-H, no such directory ($CMP_LOCALE)" -H . nothing
+    td "-H --hintro --houtro ($CMP_LOCALE)" -H . --hintro=list --houtro=tab p/skip
+done
+CMP_LOCALE=C
+check_out() { # DESC EXPECTED ARG...: our output holds EXPECTED
+    d="$1"; want="$2"; shift 2
+    if "$BIN_DIR/tree" "$@" </dev/null 2>/dev/null | grep -qF -- "$want"; then PASS=$((PASS + 1)); echo "PASS $d"
+    else FAIL=$((FAIL + 1)); echo "FAIL $d"; fi
+}
+# Deviations: names cannot end an attribute, and rules mean what git means.
+mkdir -p q/'a"><b>' g/a/b; touch g/x g/a/x g/a/b/x
+check_out "-H encodes a quote in a link" 'href=".q/a%22%3E%3Cb%3E/"' -H . q
+printf '/x\na/**/x\n' > g/.gitignore
+check_out "--gitignore: anchored and ** patterns" '3 directories, 0 files' --gitignore g
+
 cd /; print_summary

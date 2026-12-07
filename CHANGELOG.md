@@ -19,6 +19,10 @@ Added:
 - `sort` handles input larger than memory through temporary files (`-S`,
   `-T`, `--batch-size`, `--compress-program` now do something) and sorts on
   several threads (`--parallel`).
+- `tree` writes HTML (`-H`, `-T`, `--nolinks`, `--hintro`, `--houtro`),
+  draws listings (`--fromfile`, `--fromtabfile`, `--fflinks`), and honours
+  `--gitignore`/`--gitfile` and `--info`/`--infofile`. These options were
+  accepted and ignored.
 - `less` does far more of what less does: regular-expression search with
   highlighting, counts, marks, separate files (`:n`, `:p`), `+commands`, the
   `LESS` variable, overstruck manual pages, sideways scrolling, and most
