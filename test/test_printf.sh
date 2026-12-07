@@ -241,4 +241,11 @@ for f in %a %A %.0a %.1a %.15a %.17a %#.0a %20a %-20a %020a %+a; do
     done
 done
 
+# a character constant is a character in a UTF-8 locale
+for L in C C.UTF-8; do
+    CMP_LOCALE=$L run_cmp "$L constant" '%d %x %.1f\n' "'é" '"日' "'é"
+    CMP_LOCALE=$L run_cmp "$L constant with more" '%d\n' "'日本"
+    CMP_LOCALE=$L run_cmp "$L constant, bad byte" '%d\n' "'$(printf '\377')"
+done
+
 print_summary

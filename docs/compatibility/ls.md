@@ -84,3 +84,7 @@ Per decision 0005 every departure from GNU is listed here.
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- In a UTF-8 locale printable characters of names are shown and measured in columns. Sorting is by bytes (no locale collation), `--quoting-style=locale` keeps ASCII quotes, and in column output a name that is not valid UTF-8 counts as width 0 where GNU 9.7 pads one column more.

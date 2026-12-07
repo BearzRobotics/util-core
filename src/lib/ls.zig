@@ -38,6 +38,7 @@ const strftime = @import("../strftime.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
 const quotearg = @import("../quotearg.zig");
+const unicode = @import("../unicode.zig");
 const human = @import("../human.zig");
 const filevercmp = @import("../filevercmp.zig");
 const fnmatch = @import("../fnmatch.zig");
@@ -204,6 +205,7 @@ const Ls = struct {
     ignore_patterns: std.ArrayList([]const u8) = .empty,
     hide_patterns: std.ArrayList([]const u8) = .empty,
     qmark_funny_chars: bool = false,
+    utf8: bool = false,
     filename_style: quotearg.Style = .literal,
     filename_extra: quotearg.ExtraSet = .{},
     dirname_extra: quotearg.ExtraSet = .{},
@@ -645,7 +647,7 @@ const Ls = struct {
     fn needsQuoting(s: *Ls, name: []const u8) bool {
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(s.gpa);
-        quotearg.quote(&buf, s.gpa, name, s.filename_style, &s.filename_extra) catch return false;
+        quotearg.quoteIn(&buf, s.gpa, name, s.filename_style, &s.filename_extra, s.utf8) catch return false;
         return !std.mem.eql(u8, buf.items, name);
     }
 
@@ -656,23 +658,45 @@ const Ls = struct {
         const needs_further = s.qmark_funny_chars and (style == .shell or style == .shell_always or style == .literal);
         var quoted = false;
         if (needs_general != 0) {
-            quotearg.quote(&q.text, s.gpa, name, style, extra) catch {};
+            quotearg.quoteIn(&q.text, s.gpa, name, style, extra, s.utf8) catch {};
             quoted = !std.mem.eql(u8, q.text.items, name);
         } else {
             q.text.appendSlice(s.gpa, name) catch {};
         }
-        if (needs_further) {
-            for (q.text.items) |*c| {
-                if (!(c.* >= 0x20 and c.* <= 0x7e)) c.* = '?';
+        // Measure the characters, and with -q replace those not printable.
+        const text = q.text.items;
+        var from: usize = 0;
+        var to: usize = 0;
+        var w: usize = 0;
+        var odd = false;
+        while (from < text.len) {
+            var len: usize = 1;
+            var printable = text[from] >= 0x20 and text[from] <= 0x7e;
+            var columns: usize = @intFromBool(printable);
+            if (s.utf8 and text[from] >= 0x80) {
+                const d = unicode.decode(text, from);
+                odd = odd or !d.valid or !unicode.isPrint(d.cp);
+                if (d.valid) {
+                    len = d.len;
+                    printable = unicode.isPrint(d.cp);
+                    columns = unicode.width(d.cp);
+                }
             }
-            q.width = q.text.items.len;
-        } else {
-            var w: usize = 0;
-            for (q.text.items) |c| {
-                if (c >= 0x20 and c <= 0x7e) w += 1;
+            if (s.utf8 and text[from] < 0x80) odd = odd or !printable;
+            if (needs_further and !printable) {
+                text[to] = '?';
+                to += 1;
+                w += 1;
+            } else {
+                std.mem.copyForwards(u8, text[to..][0..len], text[from..][0..len]);
+                to += len;
+                w += columns;
             }
-            q.width = w;
+            from += len;
         }
+        q.text.items.len = to;
+        // GNU gives a name it cannot measure whole no width at all.
+        q.width = if (odd and !needs_further) 0 else w;
         q.quoted = quoted;
         q.pad = s.align_variable_outer_quotes and s.cwd_some_quoted and !quoted;
     }
@@ -2066,6 +2090,8 @@ pub const Options = struct {
     hide_patterns: []const []const u8 = &.{},
     /// Replace unprintable bytes in names by '?' (-q).
     qmark_funny_chars: bool = false,
+    /// Names are UTF-8: printable characters are shown and measured as such.
+    utf8: bool = false,
     filename_style: quotearg.Style = .literal,
     tabsize: usize = 8,
     /// Width of the output for the column formats; 0 means no limit.
@@ -2366,6 +2392,7 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         .directories_first = o.directories_first,
         .ignore_mode = o.ignore_mode,
         .qmark_funny_chars = o.qmark_funny_chars,
+        .utf8 = o.utf8,
         .filename_style = o.filename_style,
         .tabsize = o.tabsize,
         .line_length = o.line_length,

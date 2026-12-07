@@ -33,7 +33,8 @@ pinky, hostname and uptime live in util-unix.
 
 See each command's `docs/compatibility/<cmd>.md`. The larger ones: factor has
 no elliptic-curve method, users has no systemd-logind fallback, and
-locale-dependent behaviour is mostly C-locale only. `docs/HANDOFF-features.md`
+collation, date formats and digit grouping are those of the C locale
+(decision 0008). `docs/HANDOFF-features.md`
 tracks what is being added now.
 
 ## Come back to

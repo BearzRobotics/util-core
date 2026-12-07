@@ -25,7 +25,9 @@ Library changes should be additive (dkman uses `util_core`).
 - [x] `less`: regex search, `:n`/`:p`, marks, numeric prefixes, `+CMD`, `LESS`
 - [x] `tree`: `-H`, `--gitignore`, `--fromfile`, `--info`
 - [x] `du`: optional dust-style view (`--chart`) (SPECS 8.3)
-- [ ] locale and multibyte support (design first)
+- [x] UTF-8 characters (`ls`, `stat`, `wc`, `expr`, `printf`)
+- [ ] collation, date formats, digit grouping: maintainer to choose, see
+      `docs/decisions/0008-locales.md`
 - [x] docs: `status.md` and `architecture.md` are out of date
 
 ## util-unix

@@ -20,6 +20,8 @@ const fmt_float = @import("../fmt_float.zig");
 const numparse = @import("../numparse.zig");
 
 pub const Env = common.Env;
+const fu = @import("fu_common.zig");
+const unicode = @import("../unicode.zig");
 
 /// A diagnostic raised while formatting. The fatal ones (`missing_hex_digits`,
 /// `invalid_universal_name`, `invalid_spec`) end the run (`Result.fatal`);
@@ -440,8 +442,7 @@ fn intArg(st: *State, silent: bool) i64 {
     _ = silent;
     const a = st.nextArg() orelse return 0;
     if (a.len >= 2 and (a[0] == '\'' or a[0] == '"')) {
-        charConstWarning(st, a);
-        return a[1];
+        return @intCast(charConstant(st, a));
     }
     return parseInteger(st, a, true);
 }
@@ -449,15 +450,25 @@ fn intArg(st: *State, silent: bool) i64 {
 fn uintArg(st: *State) u64 {
     const a = st.nextArg() orelse return 0;
     if (a.len >= 2 and (a[0] == '\'' or a[0] == '"')) {
-        charConstWarning(st, a);
-        return a[1];
+        return charConstant(st, a);
     }
     return @bitCast(parseInteger(st, a, false));
 }
 
-/// "'AB": the value is that of 'A'; the rest is ignored with a warning.
-fn charConstWarning(st: *State, a: []const u8) void {
-    if (a.len > 2) st.observer.emit(.{ .char_constant_extra = a[2..] });
+/// "'AB": the value is that of 'A'; the rest is ignored with a warning. In a
+/// UTF-8 locale 'A' is a character, otherwise a byte.
+fn charConstant(st: *State, a: []const u8) u32 {
+    var value: u32 = a[1];
+    var len: usize = 1;
+    if (fu.localeIsUtf8(st.env)) {
+        const d = unicode.decode(a, 1);
+        if (d.valid) {
+            value = d.cp;
+            len = d.len;
+        }
+    }
+    if (a.len > 1 + len) st.observer.emit(.{ .char_constant_extra = a[1 + len ..] });
+    return value;
 }
 
 /// strtoimax / strtoumax with base detection, as GNU printf does.
@@ -523,8 +534,7 @@ fn parseInteger(st: *State, a: []const u8, signed: bool) i64 {
 fn floatArg(st: *State) f80 {
     const a = st.nextArg() orelse return 0;
     if (a.len >= 2 and (a[0] == '\'' or a[0] == '"')) {
-        charConstWarning(st, a);
-        return @as(f80, @floatFromInt(a[1]));
+        return @as(f80, @floatFromInt(charConstant(st, a)));
     }
     const p = numparse.parseFloatPrefix(a) orelse {
         reportNumber(st, a, .not_numeric);

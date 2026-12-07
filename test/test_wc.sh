@@ -112,4 +112,17 @@ for f in /sys/kernel/mm/transparent_hugepage/enabled /sys/devices/system/cpu/onl
     [ -r "$f" ] && run_cmp "-c $f" -c "$f"
 done
 
+# A UTF-8 locale: words, characters and widths; and bytes in the C locale.
+n=0
+for text in 'a\377b' '\377' 'a \001 b' 'a\302\205b' 'a\302\240b' 'a\342\201\240b' 'a\342\200\213b' \
+    'a\343\200\200b' 'e\314\201' '\360\237\230\200' '\355\240\200' '\346\227\245\346\234\254 \303\251\n' 'a\240b' 'ab\rcdef' '\303'; do
+    n=$((n + 1))
+    printf "$text" > "$TEST_TMP/utf$n"
+    CMP_LOCALE=C.UTF-8 run_cmp "UTF-8 $text" -lwmcL "$TEST_TMP/utf$n"
+    run_cmp "C locale $text" -lwmcL "$TEST_TMP/utf$n"
+done
+# characters cut by the end of a read
+awk 'BEGIN { for (i = 0; i < 60000; i++) printf "\346\227\245\303\251 " }' > "$TEST_TMP/long"
+CMP_LOCALE=C.UTF-8 run_cmp "UTF-8 across reads" -lwmcL "$TEST_TMP/long"
+
 print_summary

@@ -15,6 +15,8 @@ const posixre = @import("../posixre.zig");
 const big = std.math.big.int;
 
 pub const Env = common.Env;
+const fu = @import("fu_common.zig");
+const unicode = @import("../unicode.zig");
 
 /// Why an expression could not be evaluated. All of these end the evaluation.
 pub const Event = union(enum) {
@@ -62,7 +64,7 @@ pub const Value = struct {
 
 /// Evaluate `tokens` (one expression, already without any leading `--`).
 pub fn eval(env: Env, tokens: []const []const u8, observer: Observer) Error!Value {
-    var p: Parser = .{ .observer = observer, .toks = tokens, .arena = std.heap.ArenaAllocator.init(env.gpa) };
+    var p: Parser = .{ .observer = observer, .toks = tokens, .utf8 = fu.localeIsUtf8(env), .arena = std.heap.ArenaAllocator.init(env.gpa) };
     errdefer p.arena.deinit();
     const v = try p.orExpr();
     if (p.pos < tokens.len) {
@@ -93,6 +95,8 @@ const Parser = struct {
     /// evaluated (GNU: no errors, no results; `0 & 1 / 0` is 0).
     skip: u32 = 0,
     arena: std.heap.ArenaAllocator,
+    /// The locale's characters are UTF-8.
+    utf8: bool = false,
 
     fn alloc(p: *Parser) std.mem.Allocator {
         return p.arena.allocator();
@@ -242,7 +246,8 @@ const Parser = struct {
         }
         if (std.mem.eql(u8, t, "length")) {
             const s = try p.primary();
-            return std.fmt.allocPrint(p.alloc(), "{d}", .{s.len}) catch return error.Fatal;
+            const n = if (p.utf8) unicode.count(s) else s.len;
+            return std.fmt.allocPrint(p.alloc(), "{d}", .{n}) catch return error.Fatal;
         }
         if (std.mem.eql(u8, t, "match")) {
             const s = try p.primary();
@@ -252,7 +257,16 @@ const Parser = struct {
         if (std.mem.eql(u8, t, "index")) {
             const s = try p.primary();
             const chars = try p.primary();
-            for (s, 0..) |c, i| if (std.mem.indexOfScalar(u8, chars, c) != null) return std.fmt.allocPrint(p.alloc(), "{d}", .{i + 1}) catch return error.Fatal;
+            var i: usize = 0;
+            var at: usize = 1;
+            while (i < s.len) : (at += 1) {
+                const n = p.charLen(s, i);
+                var k: usize = 0;
+                while (k < chars.len) : (k += p.charLen(chars, k)) {
+                    if (std.mem.eql(u8, s[i..][0..n], chars[k..][0..p.charLen(chars, k)])) return std.fmt.allocPrint(p.alloc(), "{d}", .{at}) catch return error.Fatal;
+                }
+                i += n;
+            }
             return "0";
         }
         if (std.mem.eql(u8, t, "substr")) {
@@ -263,9 +277,26 @@ const Parser = struct {
             if (p.skip > 0 or !isInt(pos_v) or !isInt(len_v)) return "";
             const pos = try p.intOf(pos_v);
             const len = try p.intOf(len_v);
-            return substr(p.alloc(), s, pos, len) catch return error.Fatal;
+            return p.substr(s, pos, len) catch return error.Fatal;
         }
         return t;
+    }
+
+    /// The bytes of the character at `s[i..]` in the locale's encoding.
+    fn charLen(p: *Parser, s: []const u8, i: usize) usize {
+        return if (p.utf8) unicode.decode(s, i).len else 1;
+    }
+
+    /// LENGTH characters of `s` from the POS-th, the first being 1.
+    fn substr(p: *Parser, s: []const u8, pos: i128, len: i128) ![]const u8 {
+        if (pos <= 0 or len <= 0) return "";
+        var start: usize = 0;
+        var skip: i128 = pos - 1;
+        while (skip > 0 and start < s.len) : (skip -= 1) start += p.charLen(s, start);
+        var end = start;
+        var take: i128 = len;
+        while (take > 0 and end < s.len) : (take -= 1) end += p.charLen(s, end);
+        return p.alloc().dupe(u8, s[start..end]);
     }
 
     fn intOf(p: *Parser, v: []const u8) Error!i128 {
@@ -301,7 +332,7 @@ const Parser = struct {
     fn regexMatch(p: *Parser, subject: []const u8, pattern: []const u8) Error![]const u8 {
         if (p.skip > 0) return "0";
         const gpa = p.alloc();
-        var c = posixre.compileFull(gpa, pattern, false, false, true, .{ .dot_newline = true, .stacked_ok = true }) catch |e| switch (e) {
+        var c = posixre.compileFull(gpa, pattern, false, false, true, .{ .dot_newline = true, .stacked_ok = true, .utf8 = p.utf8 }) catch |e| switch (e) {
             error.BadPattern => return p.fatal(.{ .regex_error = posixre.diagnose(pattern) }),
             else => return error.Fatal,
         };
@@ -314,16 +345,11 @@ const Parser = struct {
             const g = m.group(1) orelse return "";
             return subject[g[0]..g[1]];
         }
-        return std.fmt.allocPrint(gpa, "{d}", .{m.end() - m.start()}) catch error.Fatal;
+        const matched = subject[m.start()..m.end()];
+        const n = if (p.utf8) unicode.count(matched) else matched.len;
+        return std.fmt.allocPrint(gpa, "{d}", .{n}) catch error.Fatal;
     }
 };
-
-fn substr(gpa: std.mem.Allocator, s: []const u8, pos: i128, len: i128) ![]const u8 {
-    if (pos <= 0 or len <= 0 or pos > s.len) return "";
-    const start: usize = @intCast(pos - 1);
-    const n: usize = @intCast(@min(len, @as(i128, @intCast(s.len - start))));
-    return gpa.dupe(u8, s[start .. start + n]);
-}
 
 fn isInt(v: []const u8) bool {
     if (v.len == 0) return false;

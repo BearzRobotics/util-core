@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const tables = @import("unicode_tables.zig");
+const widths = @import("width_table.zig");
 
 pub const Decoded = struct { cp: u32, len: u8, valid: bool };
 
@@ -129,6 +130,46 @@ pub fn isPrint(cp: u32) bool {
         } else return true;
     }
     return false;
+}
+
+fn inRanges(table: []const [2]u21, cp: u32) bool {
+    var lo: usize = 0;
+    var hi: usize = table.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (cp < table[mid][0]) {
+            hi = mid;
+        } else if (cp > table[mid][1]) {
+            lo = mid + 1;
+        } else return true;
+    }
+    return false;
+}
+
+/// The terminal columns a character takes, as wcwidth(3); 0 for one that is
+/// not printable too.
+pub fn width(cp: u32) u2 {
+    if (cp < 0x7f) return @intFromBool(cp >= 0x20);
+    if (!isPrint(cp)) return 0;
+    if (cp >= 0x300 and inRanges(&widths.zero_width, cp)) return 0;
+    return if (inRanges(&widths.wide, cp)) 2 else 1;
+}
+
+/// The number of characters of `s`; a byte that is not UTF-8 counts as one.
+pub fn count(s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) i += decode(s, i).len;
+    return n;
+}
+
+test "unicode: widths and counts" {
+    try std.testing.expectEqual(@as(u2, 1), width(0xe9));
+    try std.testing.expectEqual(@as(u2, 2), width(0x65e5));
+    try std.testing.expectEqual(@as(u2, 0), width(0x301));
+    try std.testing.expectEqual(@as(u2, 0), width(0x85));
+    try std.testing.expectEqual(3, count("a\xffb"));
+    try std.testing.expectEqual(2, count("\xe6\x97\xa5\xe6\x9c\xac"));
 }
 
 /// A set of codepoints kept as sorted, merged ranges.

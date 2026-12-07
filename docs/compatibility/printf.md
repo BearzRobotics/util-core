@@ -40,3 +40,7 @@ test/test_printf.sh (2100 cases: escapes, strings, integers across 50 awkward va
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
+
+## Locale
+
+- A character constant (`"'é"`) is a whole character in a UTF-8 locale, a byte otherwise.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- UTF-8 locales: `ls` and `stat` show non-ASCII names instead of `??` or octal
+  escapes, `wc` counts words, characters and widths as GNU does (and `-m`
+  counts bytes in the C locale), `expr` counts characters, and
+  `printf "'é"` gives the character's code.
+
 Added:
 
 - `wc --files0-from` and `--total`.

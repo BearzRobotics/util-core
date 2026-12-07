@@ -74,6 +74,14 @@ pub fn main(ctx: cli.Context) u8 {
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: wc.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
     const observer: wc.Observer = .{ .context = @constCast(&ctx), .func = report };
+    // Without a locale: the C locale, except on Windows, which has none.
+    opts.encoding = if (cli.utf8Locale(ctx.environ, false))
+        .utf8
+    else if (@import("builtin").os.tag == .windows and cli.utf8Locale(ctx.environ, true))
+        .mixed
+    else
+        .bytes;
+    opts.posixly_correct = cli.getenv(ctx, "POSIXLY_CORRECT") != null;
 
     const result = (if (files0) |list| blk: {
         if (operands.len > 0) {

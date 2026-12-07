@@ -446,6 +446,8 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
         }
     }
 
+    // Windows names are UTF-8 whether or not a locale is set.
+    opts.utf8 = cli.utf8Locale(ctx.environ, @import("builtin").os.tag == .windows);
     opts.qmark_funny_chars = if (hide_control_chars_opt < 0) (mode == .ls and stdout_tty) else hide_control_chars_opt != 0;
 
     var qs: i32 = quoting_style_opt;

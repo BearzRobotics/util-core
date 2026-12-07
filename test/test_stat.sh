@@ -163,5 +163,9 @@ run_cmp "huge field, -f" -f -c "%${N}b|" .
 # A year that struct tm cannot hold is shown as seconds (DISK-041).
 touch -d @-100000000000000000 ancient 2>/dev/null && run_cmp "year out of range" -c '%y|%Y' ancient
 
+# %N keeps printable characters in a UTF-8 locale
+touch 'é 日本' "$(printf 'bad\377é')"
+CMP_LOCALE=C.UTF-8 run_cmp "UTF-8 %N" -c %N 'é 日本' "$(printf 'bad\377é')"
+
 print_summary
 [ "$FAIL" -eq 0 ]

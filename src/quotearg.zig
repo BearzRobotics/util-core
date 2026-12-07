@@ -7,6 +7,7 @@
 //! is ASCII 0x20..0x7e, and locale quotes are `'...'` (clocale: `"..."`).
 
 const std = @import("std");
+const unicode = @import("unicode.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Style = enum {
@@ -67,6 +68,8 @@ const Restyled = struct {
     gpa: Allocator,
     arg: []const u8,
     extra: ?*const ExtraSet,
+    /// The printable characters of UTF-8 count as printable.
+    utf8: bool = false,
 };
 
 fn store(r: *Restyled, c: u8) Allocator.Error!void {
@@ -76,6 +79,13 @@ fn store(r: *Restyled, c: u8) Allocator.Error!void {
 /// Append the quoted form of `arg`.
 pub fn quote(out: *std.ArrayList(u8), gpa: Allocator, arg: []const u8, style: Style, extra: ?*const ExtraSet) Allocator.Error!void {
     var r: Restyled = .{ .out = out, .gpa = gpa, .arg = arg, .extra = extra };
+    try restyled(&r, style, false);
+}
+
+/// As `quote`, and with `utf8` set a printable UTF-8 character stays as it
+/// is instead of being escaped byte by byte.
+pub fn quoteIn(out: *std.ArrayList(u8), gpa: Allocator, arg: []const u8, style: Style, extra: ?*const ExtraSet, utf8: bool) Allocator.Error!void {
+    var r: Restyled = .{ .out = out, .gpa = gpa, .arg = arg, .extra = extra, .utf8 = utf8 };
     try restyled(&r, style, false);
 }
 
@@ -155,6 +165,8 @@ fn restyled(r: *Restyled, style_in: Style, elide_flag: bool) Allocator.Error!voi
         // elide_outer_quotes set none is written, matching GNU.
 
         var i: usize = 0;
+        // Bytes before this belong to a printable multibyte character.
+        var printable_until: usize = 0;
         main: while (i < arg.len) : (i += 1) {
             var c: u8 = arg[i];
             var is_right_quote = false;
@@ -271,7 +283,11 @@ fn restyled(r: *Restyled, style_in: Style, elide_flag: bool) Allocator.Error!voi
                     compat = true;
                 },
                 else => {
-                    const printable = isPrint(c);
+                    if (r.utf8 and c >= 0x80 and i >= printable_until) {
+                        const d = unicode.decode(arg, i);
+                        if (d.valid and unicode.isPrint(d.cp)) printable_until = i + d.len;
+                    }
+                    const printable = isPrint(c) or i < printable_until;
                     compat = printable;
                     if (backslash_escapes and !printable) {
                         if (elide_outer_quotes) return force(r, start, st, backslash_escapes);
