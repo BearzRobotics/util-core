@@ -54,10 +54,10 @@ Needs the maintainer's word first, because a rule or decision says otherwise:
 
 ## Consumers
 
-- regex-zig 0.6.0 released 2026-12-07; util-core `features` and dkman master pin it.
-- dkman: pin the new util-core after its release, then release dkman.
-- Tell by message after releasing: dkbuild (version, URL, sha256), dkde (new
-  dkman only), util-terminal (builds against `../util-core` directly).
+- Pins: util-core 0.4.0 and dkman 0.7.2 use regex-zig 0.6.0; dkman uses
+  util-core 0.4.0. util-terminal builds against `../util-core` directly, which
+  is still the 0.3.1 checkout.
+- dkbuild may still report shell results.
 
 ## From dkbuild
 
@@ -91,10 +91,7 @@ maintainer before building an oracle.
 
 ## Release
 
-util-core `docs/release.md`, util-unix `docs/release.md`; regex-zig and dkman
-as needed.
-
-State 2026-12-07: all safe suites pass in both repositories, the wine suite
-passes, dkman builds and tests against `features`, Linux and Windows archives
-package. Nothing is pushed or version-bumped yet. Waiting for the maintainer:
-the win11 password for the VM recheck, the version numbers, and decision 0008.
+Done 2026-12-07, by util-core's and util-unix's `docs/release.md`. Checked
+before the tags: CI, all safe suites, the Windows VM (`cmd.exe` 415/415,
+PowerShell 7.7.0 398/414 as before), the util-unix QEMU guest (76/76). The
+wine suite was not repeated after the locale changes; the VM run covers them.
