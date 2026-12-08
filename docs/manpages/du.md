@@ -65,8 +65,8 @@ Estimate file space usage.
 --chart[=N]
 : Draw the N (default 24) biggest files and directories below each argument as a tree that grows upwards from it, each with its size, a bar and its percentage; the light part of a bar is its directory's share. Sizes are as with `-h` unless a unit option or `--inodes` says otherwise. `-s`, `-d`, `-x`, `-t`, `--exclude` and `-A` apply; `--json`, `-0`, `-c` and `--time` do not combine with it. The width is `COLUMNS`, the terminal's, or 80; lines are ASCII outside a UTF-8 locale. Not in GNU du.
 
---json
-: Print one JSON array with one object per line du would print (`path`, `size` in bytes, `inodes`, `time`, `total`). The `total` record names no file. A path that is not valid UTF-8 comes with `path_bytes`, its bytes in hexadecimal. Cannot be combined with `-h`, `--si`, `-k`, `-m`, `-B`, `-0` or `--time-style`. Not in GNU du.
+--json[=lines]
+: Print one JSON array with one object per line du would print (`path`, `size` in bytes, `inodes`, `time`, `total`). The `total` record names no file. A path that is not valid UTF-8 comes with `path_bytes`, its bytes in hexadecimal. Cannot be combined with `-h`, `--si`, `-k`, `-m`, `-B`, `-0` or `--time-style`. Not in GNU du. With `=lines` the same objects come one per line with no array around them, each as soon as it is known.
 
 # EXIT STATUS
 

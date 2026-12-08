@@ -42,30 +42,42 @@ fn writeNum(w: *Io.Writer, key: []const u8, v: anytype) Io.Writer.Error!void {
     if (v) |n| try w.print("{d}", .{n}) else try w.writeAll("null");
 }
 
+fn writeObject(w: *Io.Writer, e: Entry) Io.Writer.Error!void {
+    try w.print("{{\"total\":{s},\"source\":", .{if (e.total) "true" else "false"});
+    try json.writeOptString(w, e.source);
+    try w.writeAll(",\"fstype\":");
+    try json.writeOptString(w, e.fstype);
+    try w.writeAll(",\"target\":");
+    try json.writeOptString(w, e.target);
+    try w.writeAll(",\"file\":");
+    try json.writeOptString(w, e.file);
+    try writeNum(w, "block_size", e.block_size);
+    try writeNum(w, "size", e.size);
+    try writeNum(w, "used", e.used);
+    try writeNum(w, "avail", e.avail);
+    try writeNum(w, "free", e.free);
+    try writeNum(w, "use_percent", e.use_percent);
+    try writeNum(w, "inodes", e.inodes);
+    try writeNum(w, "inodes_used", e.inodes_used);
+    try writeNum(w, "inodes_avail", e.inodes_avail);
+    try writeNum(w, "inodes_use_percent", e.inodes_use_percent);
+    try w.writeByte('}');
+}
+
+/// One object per line, without the array.
+pub fn writeJsonLines(w: *Io.Writer, entries: []const Entry) Io.Writer.Error!void {
+    for (entries) |e| {
+        try writeObject(w, e);
+        try w.writeByte('\n');
+    }
+}
+
 /// Write the entries as one JSON array, one object per line.
 pub fn writeJson(w: *Io.Writer, entries: []const Entry) Io.Writer.Error!void {
     try w.writeByte('[');
     for (entries, 0..) |e, i| {
         try w.writeAll(if (i == 0) "\n" else ",\n");
-        try w.print("{{\"total\":{s},\"source\":", .{if (e.total) "true" else "false"});
-        try json.writeOptString(w, e.source);
-        try w.writeAll(",\"fstype\":");
-        try json.writeOptString(w, e.fstype);
-        try w.writeAll(",\"target\":");
-        try json.writeOptString(w, e.target);
-        try w.writeAll(",\"file\":");
-        try json.writeOptString(w, e.file);
-        try writeNum(w, "block_size", e.block_size);
-        try writeNum(w, "size", e.size);
-        try writeNum(w, "used", e.used);
-        try writeNum(w, "avail", e.avail);
-        try writeNum(w, "free", e.free);
-        try writeNum(w, "use_percent", e.use_percent);
-        try writeNum(w, "inodes", e.inodes);
-        try writeNum(w, "inodes_used", e.inodes_used);
-        try writeNum(w, "inodes_avail", e.inodes_avail);
-        try writeNum(w, "inodes_use_percent", e.inodes_use_percent);
-        try w.writeByte('}');
+        try writeObject(w, e);
     }
     try w.writeAll(if (entries.len == 0) "]\n" else "\n]\n");
 }

@@ -96,6 +96,8 @@ const S = struct {
     mounts_read: bool = false,
     print_type: bool = false,
     json: bool = false,
+    /// With `json`: one object per line instead of an array.
+    json_lines: bool = false,
     print_grand_total: bool = false,
     grand: Fsu = .{ .blocksize = 1 },
     header_mode: HeaderMode = .default,
@@ -879,6 +881,8 @@ pub const Options = struct {
     grand_total: bool = false,
     /// Extension (decision 0003): the numeric report as a JSON array.
     json: bool = false,
+    /// With `json`: one object per line instead of an array.
+    json_lines: bool = false,
 };
 
 pub const Event = union(enum) {
@@ -921,6 +925,7 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, writer: *Io
         .print_type = options.print_type,
         .print_grand_total = options.grand_total,
         .json = options.json,
+        .json_lines = options.json_lines,
     };
     defer {
         s.arena.deinit();
@@ -987,7 +992,10 @@ fn process(s: *S, operands: []const []const u8) Error!u8 {
         if (s.json) {
             var aw: Io.Writer.Allocating = .init(s.gpa);
             defer aw.deinit();
-            fsusage.writeJson(&aw.writer, s.entries.items) catch {};
+            if (s.json_lines)
+                fsusage.writeJsonLines(&aw.writer, s.entries.items) catch {}
+            else
+                fsusage.writeJson(&aw.writer, s.entries.items) catch {};
             s.out.write(aw.written());
         } else printTable(s);
     } else {

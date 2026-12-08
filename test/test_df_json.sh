@@ -57,5 +57,9 @@ done
 t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/df' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
 t "inode counts are plain numbers" sh -c "'$BIN/df' --json / | python3 -c 'import json,sys;e=json.load(sys.stdin)[0];assert isinstance(e[\"inodes\"],int) and isinstance(e[\"inodes_used\"],int)'"
 
+# --json=lines is the same records without the array
+t "--json=lines matches --json" sh -c "'$BIN/df' --json=lines / > lines.json && '$BIN/df' --json / > array.json && python3 -c 'import json,sys;a=[json.loads(l) for l in open(sys.argv[1])];b=json.load(open(sys.argv[2]));strip=lambda r:{k:v for k,v in r.items() if k not in (\"atime\",\"atime_nsec\",\"used\",\"avail\",\"free\",\"inodes_used\",\"inodes_avail\",\"use_percent\",\"inodes_use_percent\")};assert a and list(map(strip,a))==list(map(strip,b))' lines.json array.json"
+t "--json=nonsense is refused" sh -c "! '$BIN/df' --json=nonsense /"
+
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

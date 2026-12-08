@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonout = @import("../json.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const human = @import("../human.zig");
@@ -114,6 +115,7 @@ const S = struct {
     deref: du.Deref = .physical,
     xdev: bool = false,
     json: bool = false,
+    json_lines: bool = false,
     patterns: std.ArrayList([]const u8) = .empty,
 
     fn addPattern(s: *S, text: []const u8) void {
@@ -142,6 +144,7 @@ const S = struct {
             .hash_all = s.hash_all,
             .excludes = s.patterns.items,
             .json = s.json,
+            .json_lines = s.json_lines,
         };
     }
 };
@@ -228,7 +231,7 @@ fn realMain(s: *S) u8 {
         .{ .name = "threshold", .arg = .required, .id = 't' },
         .{ .name = "time", .arg = .optional, .id = 1104 },
         .{ .name = "time-style", .arg = .required, .id = 1106 },
-        .{ .name = "json", .id = 1107 },
+        .{ .name = "json", .arg = .optional, .id = 1107 },
         .{ .name = "chart", .arg = .optional, .id = 1108 },
     });
     defer p.deinit();
@@ -377,7 +380,14 @@ fn realMain(s: *S) u8 {
                 time_style = o.arg.?;
                 unit_opt = true;
             },
-            1107 => as_json = true,
+            1107 => {
+                const form = jsonout.formOf(o.arg) orelse {
+                    cli.warn(ctx, "invalid argument '{s}' for '--json': use 'array' or 'lines'", .{o.arg.?});
+                    return 1;
+                };
+                as_json = true;
+                s.json_lines = form == .lines;
+            },
             1108 => {
                 chart_rows = default_chart_rows;
                 if (o.arg) |a| {

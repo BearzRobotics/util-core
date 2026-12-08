@@ -43,8 +43,8 @@ Report file system space usage.
 --help, --version
 : Print help or version and exit.
 
---json
-: Print one JSON array of file system entries (sizes in bytes). Cannot be combined with `-B`, `-h`, `-H`, `-k`, `-m`, `-i`, `-P`, `-T` or `--output`. Not in GNU df.
+--json[=lines]
+: Print one JSON array of file system entries (sizes in bytes). Cannot be combined with `-B`, `-h`, `-H`, `-k`, `-m`, `-i`, `-P`, `-T` or `--output`. Not in GNU df. With `=lines` the same objects come one per line with no array around them.
 
 # EXIT STATUS
 

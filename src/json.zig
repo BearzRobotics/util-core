@@ -36,6 +36,15 @@ pub fn writeName(w: *Io.Writer, comptime key: []const u8, parts: []const []const
     try w.writeByte('"');
 }
 
+/// The two forms of a listing's `--json[=FORM]`.
+pub const Form = enum { array, lines };
+
+/// The form `--json`'s argument asks for; null when it names neither.
+pub fn formOf(arg: ?[]const u8) ?Form {
+    const a = arg orelse return .array;
+    return std.meta.stringToEnum(Form, a);
+}
+
 /// The `path` of a record that has a `file` operand: null for standard input,
 /// which is not a file to act on.
 pub fn writePath(w: *Io.Writer, operand: ?[]const u8) Io.Writer.Error!void {

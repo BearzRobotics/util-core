@@ -76,5 +76,9 @@ chmod 700 tree/noaccess
 mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
 t "path and path_bytes name the files" sh -c "'$BIN/du' --json -a pd | python3 '$paths_py'"
 
+# --json=lines is the same records without the array
+t "--json=lines matches --json" sh -c "'$BIN/du' --json=lines -a pd > lines.json && '$BIN/du' --json -a pd > array.json && python3 -c 'import json,sys;a=[json.loads(l) for l in open(sys.argv[1])];b=json.load(open(sys.argv[2]));strip=lambda r:{k:v for k,v in r.items() if k not in (\"atime\",\"atime_nsec\",\"used\",\"avail\",\"free\",\"inodes_used\",\"inodes_avail\",\"use_percent\",\"inodes_use_percent\")};assert a and list(map(strip,a))==list(map(strip,b))' lines.json array.json"
+t "--json=nonsense is refused" sh -c "! '$BIN/du' --json=nonsense -a pd"
+
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

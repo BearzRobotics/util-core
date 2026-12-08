@@ -73,6 +73,9 @@ pub const Options = struct {
     excludes: []const []const u8 = &.{},
     /// Extension (decision 0003): the report as a JSON array.
     json: bool = false,
+    /// With `json`: one object per line, written as the walk goes, instead of
+    /// an array at the end.
+    json_lines: bool = false,
     /// What would be reported goes here instead of to the writer, for another
     /// presentation (see du_chart.zig).
     entries: ?common.Observer(Measured) = null,
@@ -156,6 +159,7 @@ pub const Du = struct {
     json: ?std.Io.Writer.Allocating = null,
     json_count: usize = 0,
     json_total: bool = false,
+    json_lines: bool = false,
     ancestors: std.ArrayList(DevIno) = .empty,
     /// The path of the entry being visited.
     path: std.ArrayList(u8) = .empty,
@@ -187,6 +191,7 @@ pub const Du = struct {
             .seen = std.AutoHashMap(DevIno, void).init(env.gpa),
         };
         if (options.json) s.json = .init(env.gpa);
+        s.json_lines = options.json_lines;
         if (options.human_opts & human.group_digits != 0) {
             s.locale_arena = std.heap.ArenaAllocator.init(env.gpa);
             s.numeric_locale = localedata.numeric(env.io, s.locale_arena.?.allocator(), env.environ);
@@ -227,11 +232,11 @@ pub const Du = struct {
             s.json_total = true;
             s.printSize(s.total, "total");
         }
-        if (s.json) |*aw| {
+        if (s.json) |*aw| if (!s.json_lines) {
             aw.writer.writeAll(if (s.json_count == 0) "]\n" else "\n]\n") catch {};
             s.out.write("[");
             s.out.write(aw.written());
-        }
+        };
         s.out.flush();
         try s.out.check();
     }
@@ -239,7 +244,7 @@ pub const Du = struct {
     fn printSize(s: *Du, d: Dui, name: []const u8) void {
         if (s.json) |*aw| {
             const unknown_time = d.tmax_sec == std.math.minInt(i64);
-            aw.writer.writeAll(if (s.json_count == 0) "\n" else ",\n") catch return;
+            if (!s.json_lines) aw.writer.writeAll(if (s.json_count == 0) "\n" else ",\n") catch return;
             diskusage.writeEntry(&aw.writer, .{
                 .path = name,
                 .size = if (d.size == std.math.maxInt(u64)) null else d.size,
@@ -250,6 +255,11 @@ pub const Du = struct {
                 .total = std.mem.eql(u8, name, "total") and s.json_total,
             }) catch return;
             s.json_count += 1;
+            if (s.json_lines) {
+                s.out.write(aw.written());
+                s.out.writeByte('\n');
+                aw.clearRetainingCapacity();
+            }
             return;
         }
         var hb: [human.longest]u8 = undefined;

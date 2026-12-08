@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonout = @import("../json.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const human = @import("../human.zig");
@@ -30,6 +31,7 @@ const S = struct {
     exclude_types: std.ArrayList([]const u8) = .empty,
     print_type: bool = false,
     json: bool = false,
+    json_lines: bool = false,
     print_grand_total: bool = false,
     header_mode: df.HeaderMode = .default,
     output_fields: std.ArrayList(df.Field) = .empty,
@@ -115,7 +117,7 @@ fn realMain(s: *S) u8 {
         .{ .name = "total", .id = 1103 },
         .{ .name = "type", .arg = .required, .id = 't' },
         .{ .name = "exclude-type", .arg = .required, .id = 'x' },
-        .{ .name = "json", .id = 1104 },
+        .{ .name = "json", .arg = .optional, .id = 1104 },
     });
     defer p.deinit();
     while (true) switch (p.next()) {
@@ -192,7 +194,14 @@ fn realMain(s: *S) u8 {
                 if (o.arg) |a| if (!decodeOutputArg(s, a)) return usageFail(ctx);
             },
             1103 => s.print_grand_total = true,
-            1104 => s.json = true,
+            1104 => {
+                const form = jsonout.formOf(o.arg) orelse {
+                    cli.warn(ctx, "invalid argument '{s}' for '--json': use 'array' or 'lines'", .{o.arg.?});
+                    return 1;
+                };
+                s.json = true;
+                s.json_lines = form == .lines;
+            },
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
@@ -250,6 +259,7 @@ fn realMain(s: *S) u8 {
         .print_type = s.print_type,
         .grand_total = s.print_grand_total,
         .json = s.json,
+        .json_lines = s.json_lines,
     }, p.operands.items, &stdout.interface, .{ .context = &rep, .func = Report.report }) catch |e| switch (e) {
         error.OutOfMemory => return 1,
         error.WriteFailed => {

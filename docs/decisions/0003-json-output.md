@@ -137,6 +137,8 @@ docs/compatibility/tree.md. Verified: `test/test_tree.sh` 741/741 (657 before).
 - Every later command adds one library module and one test script in the same
   pattern; the key names for file metadata (`mode_octal`, `atime_nsec`,
   `link_target`, ...) are fixed by `fileinfo` and reused by ls, find and du.
+- The listings (ls, du, df) also take `--json=lines`, the streaming form that
+  convention 2 of decision 0007 left open.
 - Since 2026-12-07 every record of a file has `path`, the name that opens it
   from where the command ran (null for standard input), whatever else the
   command calls it. A record with `"total":true` names no file, even where it
@@ -144,3 +146,19 @@ docs/compatibility/tree.md. Verified: `test/test_tree.sh` 741/741 (657 before).
 - A name that is not valid UTF-8 appears with U+FFFD, followed by
   `name_bytes`/`path_bytes` (convention 5 of decision 0007). `link_target`,
   `file` and `dir` have no such twin: act on `path`.
+
+## Reading JSON: `--json-in` (design, 2026-12-07; not built yet)
+
+Maintainer: no program guesses that its input is JSON; the flag is needed.
+These rules were also given to util-terminal.
+
+- For commands that take file names. Records come from standard input, as one
+  array or one object per line.
+- The file is `path_bytes` if the record has it, else `path`; other keys are
+  ignored. Records with `"total":true` are skipped. Any other record without a
+  path, and input that is not JSON, is an error.
+- A command that changes or deletes files refuses a `path` holding U+FFFD with
+  no `path_bytes`.
+- No records: nothing is done. Never the current directory, never stdin as data.
+- Together with file operands it is a usage error; a destination is given by
+  an option (`-t DIR`).

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ls`, `dir`, `vdir`, `du` and `df` take `--json=lines`: one object per line
+  with no array, so a reader need not wait for the end.
 - `--json` records of files (`ls`, `dir`, `vdir`, `find -json`, `stat`, `du`,
   `wc`, the checksum tools) all have `path`, the name that opens the file;
   null for standard input. A record with `"total":true` names no file.

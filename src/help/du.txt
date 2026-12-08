@@ -46,7 +46,7 @@ Mandatory arguments to long options are mandatory for short options too.
   -X, --exclude-from=FILE  exclude files that match any pattern in FILE
       --exclude=PATTERN    exclude files that match PATTERN
   -x, --one-file-system    skip directories on different file systems
-      --json        print the result as JSON (not in GNU)
+      --json[=lines]  print the result as JSON, or JSON lines (not in GNU)
       --chart[=N]   draw the N biggest files and directories (not in GNU)
       --help        display this help and exit
       --version     output version information and exit

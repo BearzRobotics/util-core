@@ -186,6 +186,7 @@ const Ls = struct {
     json: bool = false,
     json_dir: ?[]const u8 = null,
     json_count: usize = 0,
+    json_lines: bool = false,
     /// Structured listing (`walk`): entries go to this callback and nothing is
     /// written to the output.
     collect: ?Collector = null,
@@ -1841,8 +1842,9 @@ const Ls = struct {
             else
                 fileinfo.writeJsonUnknownIn(&aw.writer, e.dir, e.name);
             ok catch continue;
-            s.put(if (s.json_count == 0) "[\n" else ",\n");
+            if (!s.json_lines) s.put(if (s.json_count == 0) "[\n" else ",\n");
             s.put(aw.written());
+            if (s.json_lines) s.put("\n");
             s.json_count += 1;
         }
     }
@@ -2046,7 +2048,7 @@ const Ls = struct {
             if (!(std.mem.eql(u8, lc, "\x1b[") and std.mem.eql(u8, rc, "m"))) s.restoreDefaultColor();
         }
 
-        if (s.json) s.put(if (s.json_count == 0) "[]\n" else "\n]\n");
+        if (s.json and !s.json_lines) s.put(if (s.json_count == 0) "[]\n" else "\n]\n");
         if (s.oom) {
             s.observer.emit(.out_of_memory);
             s.exit_status = 2;
@@ -2090,6 +2092,8 @@ pub const Options = struct {
     /// one JSON array; layout, quoting, colour and size-unit options then have
     /// no effect (it behaves like -l with lstat).
     json: bool = false,
+    /// With `json`: one object per line, without the array.
+    json_lines: bool = false,
     indicator_style: IndicatorStyle = .none,
     /// Colour with LS_COLORS (the library reads LS_COLORS, TERM and COLORTERM
     /// from the environment and may turn this off, as GNU does).
@@ -2426,6 +2430,7 @@ fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Write
         .file_output_block_size = o.file_output_block_size,
         .dired = o.dired,
         .json = o.json,
+        .json_lines = o.json_lines,
         .indicator_style = o.indicator_style,
         .print_with_color = o.print_with_color,
         .print_hyperlink = o.print_hyperlink,

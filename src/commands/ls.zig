@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonout = @import("../json.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const quotearg = @import("../quotearg.zig");
@@ -212,7 +213,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
         .{ .name = "time", .arg = .required, .id = Opt.time },
         .{ .name = "time-style", .arg = .required, .id = Opt.time_style },
         .{ .name = "zero", .id = Opt.zero },
-        .{ .name = "json", .id = Opt.json },
+        .{ .name = "json", .arg = .optional, .id = Opt.json },
         .{ .name = "color", .arg = .optional, .id = Opt.color },
         .{ .name = "hyperlink", .arg = .optional, .id = Opt.hyperlink },
         .{ .name = "block-size", .arg = .required, .id = Opt.block_size },
@@ -322,7 +323,14 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                 format_opt = @intFromEnum(Format.one_per_line);
             },
             Opt.author => opts.print_author = true,
-            Opt.json => opts.json = true,
+            Opt.json => {
+                const form = jsonout.formOf(o.arg) orelse {
+                    cli.warn(ctx, "invalid argument '{s}' for '--json': use 'array' or 'lines'", .{o.arg.?});
+                    return 2;
+                };
+                opts.json = true;
+                opts.json_lines = form == .lines;
+            },
             Opt.hide => hide_list.append(ctx.gpa, o.arg.?) catch {},
             Opt.sort => sort_opt = @intCast(xargmatch(ctx, o.arg.?, "--sort", &sort_table) orelse return 1),
             Opt.group_dirs_first => opts.directories_first = true,
