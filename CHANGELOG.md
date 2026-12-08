@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `df --json` no longer prints freed memory as the `target` of a file whose
+  file system is not in the mount table.
 - **Data loss fixed:** when closing a copied file failed (a delayed write error,
   as on network file systems), `mv` between file systems reported it, exited 0
   and removed the source. `cp`, `mv` and `install` now fail, and `mv` keeps the

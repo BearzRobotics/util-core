@@ -1,20 +1,15 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! stat library: display file or file system status. Format directives,
-//! printf flag handling and the default and terse formats follow GNU stat.c
-//! (coreutils 9.6 sources, consulted 2026-11-07). File data comes from
-//! statx(2) via src/sys.zig. Reference: GNU coreutils manual "stat
-//! invocation" (9.7); POSIX does not specify stat.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! `stat` as a library: the format directives, the default and terse layouts,
+//! and the JSON form.
 //!
-//! `run` expands a format (or the default/terse ones, or `--json`) for each
-//! name and writes it to a caller-supplied writer; problems with one name are
-//! reported through the observer. Argument parsing and the diagnostics' wording
-//! are in src/commands/stat.zig.
+//! Written from the GNU coreutils manual ("stat invocation") and stat(1),
+//! printf(3), statx(2), statfs(2), this project's docs, and by observing the
+//! installed stat and the previous build of this one.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const winpath = @import("../winpath.zig");
 const quotearg = @import("../quotearg.zig");
-const fu = @import("fu_common.zig");
-const Io = std.Io;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const sys = @import("../sys.zig");
@@ -23,650 +18,66 @@ const strftime = @import("../strftime.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
 const fileinfo = @import("../fileinfo.zig");
+const cli = @import("../cli.zig");
+const paths = @import("../paths.zig");
+const dirat = @import("../dirat.zig");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const windows = builtin.os.tag == .windows;
 
 pub const Env = common.Env;
 
-const fileType = fileinfo.fileType;
-const modeString = fileinfo.modeString;
-const fs_names = fileinfo.fs_names;
-
-const fmt_terse_fs = "%n %i %l %t %s %S %b %f %a %c %d\n";
-const fmt_terse_regular = "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o\n";
-const default_fs =
-    "  File: \"%n\"\n" ++
-    "    ID: %-8i Namelen: %-7l Type: %T\n" ++
-    "Block size: %-10s Fundamental block size: %S\n" ++
-    "Blocks: Total: %-10b Free: %-10f Available: %a\n" ++
-    "Inodes: Total: %-10c Free: %d\n";
-const default_head = "  File: %N\n  Size: %-10s\tBlocks: %-10b IO Block: %-6o %F\n";
-const default_tail = "Access: (%04a/%10.10A)  Uid: (%5u/%8U)   Gid: (%5g/%8G)\n" ++
-    "Access: %x\nModify: %y\nChange: %z\n Birth: %w\n";
-const default_plain = default_head ++ "Device: %Hd,%Ld\tInode: %-10i  Links: %h\n" ++ default_tail;
-const default_device = default_head ++ "Device: %Hd,%Ld\tInode: %-10i  Links: %-5h Device type: %Hr,%Lr\n" ++ default_tail;
-
-
-const Flags = struct {
-    quote: bool = false, // '
-    minus: bool = false,
-    plus: bool = false,
-    space: bool = false,
-    alt: bool = false,
-    zero: bool = false,
-    width: usize = 0,
-    prec: ?usize = null,
-
-    /// C's printf cannot take a width or precision past INT_MAX; GNU then
-    /// prints nothing for the directive.
-    fn unprintable(f: Flags) bool {
-        return f.width > max_field or (f.prec orelse 0) > max_field;
-    }
-};
-
-const max_field = std.math.maxInt(i32);
-
-/// `n` times `byte`, however many that is, giving up when output fails.
-fn repeat(out: *Sink, byte: u8, n: usize) void {
-    var block: [4096]u8 = undefined;
-    @memset(&block, byte);
-    var left = n;
-    while (left > 0 and !out.failed) {
-        const k = @min(left, block.len);
-        out.write(block[0..k]);
-        left -= k;
-    }
-}
-
-fn parseFlags(spec: []const u8) Flags {
-    var f: Flags = .{};
-    var i: usize = 0;
-    while (i < spec.len) : (i += 1) {
-        switch (spec[i]) {
-            '\'' => f.quote = true,
-            '-' => f.minus = true,
-            '+' => f.plus = true,
-            ' ' => f.space = true,
-            '#' => f.alt = true,
-            '0' => f.zero = true,
-            'I' => {},
-            else => break,
-        }
-    }
-    while (i < spec.len and std.ascii.isDigit(spec[i])) : (i += 1) f.width = f.width *| 10 +| (spec[i] - '0');
-    if (i < spec.len and spec[i] == '.') {
-        i += 1;
-        var p: usize = 0;
-        while (i < spec.len and std.ascii.isDigit(spec[i])) : (i += 1) p = p *| 10 +| (spec[i] - '0');
-        f.prec = p;
-    }
-    return f;
-}
-
-const Ctx = struct {
-    env: Env,
-    out: Sink,
-    observer: common.Observer(Event),
-    zone: tzmod.Zone,
-    db: ?userdb.Db = null,
-    /// Windows: the owners' names, which the user database does not have.
-    owner_names: owners.Cache = .{},
-    follow: bool = false,
-    printf_mode: bool = false,
-    quoting: []const u8 = "literal",
-
-    fn emit(s: *const Ctx, ev: Event) void {
-        s.observer.emit(ev);
-    }
-
-    /// Report that a field could not be built; true: the file failed.
-    fn outOfMemory(s: *const Ctx) bool {
-        s.emit(.out_of_memory);
-        return true;
-    }
-};
-
-fn padStr(out: *Sink, f: Flags, text: []const u8) void {
-    if (f.unprintable()) return;
-    var t = text;
-    if (f.prec) |p| if (p < t.len) {
-        t = t[0..p];
-    };
-    if (t.len < f.width) {
-        if (f.minus) {
-            out.write(t);
-            repeat(out, ' ', f.width - t.len);
-            return;
-        }
-        repeat(out, ' ', f.width - t.len);
-    }
-    out.write(t);
-}
-
-/// printf %ju / %jd / %jo / %jx with the allowed flags.
-fn outNum(out: *Sink, f: Flags, value: i128, base: u8, signed: bool) void {
-    if (f.unprintable()) return;
-    var buf: [48]u8 = undefined;
-    const neg = value < 0;
-    const mag: u128 = @intCast(if (neg) -value else value);
-    var digits: []const u8 = switch (base) {
-        8 => std.fmt.bufPrint(&buf, "{o}", .{mag}) catch unreachable,
-        16 => std.fmt.bufPrint(&buf, "{x}", .{mag}) catch unreachable,
-        else => std.fmt.bufPrint(&buf, "{d}", .{mag}) catch unreachable,
-    };
-    var prefix: []const u8 = "";
-    if (f.alt and mag != 0) {
-        if (base == 8) prefix = "0" else if (base == 16) prefix = "0x";
-    }
-    var zeros: usize = 0;
-    if (f.prec) |p| {
-        if (p == 0 and mag == 0) digits = "";
-        if (digits.len < p) zeros = p - digits.len;
-    }
-    const sign: []const u8 = if (neg) "-" else if (signed and f.plus) "+" else if (signed and f.space) " " else "";
-    if (base == 8 and f.alt and zeros == 0 and prefix.len > 0) {
-        // '#' on octal: ensure a leading zero only when not already present
-        if (digits.len > 0 and digits[0] == '0') prefix = "";
-    }
-    const total = sign.len + prefix.len + zeros + digits.len;
-    if (f.zero and !f.minus and f.prec == null and total < f.width) zeros += f.width - total;
-    const total2 = sign.len + prefix.len + zeros + digits.len;
-    if (!f.minus and total2 < f.width) repeat(out, ' ', f.width - total2);
-    out.write(sign);
-    out.write(prefix);
-    repeat(out, '0', zeros);
-    out.write(digits);
-    if (f.minus and total2 < f.width) repeat(out, ' ', f.width - total2);
-}
-
-fn humanTime(s: *Ctx, sec: i64, nsec: u32, buf: *std.ArrayList(u8)) void {
-    const tm = tzmod.localtime(&s.zone, sec);
-    // GNU shows the seconds when the year does not fit.
-    if (!tzmod.fitsStructTm(&tm)) {
-        buf.print(s.env.gpa, "{d}.{d:0>9}", .{ sec, nsec }) catch {};
-        return;
-    }
-    strftime.format(buf, s.env.gpa, "%Y-%m-%d %H:%M:%S.%N %z", &tm, sec, nsec) catch {};
-}
-
-fn major(dev: u64) u64 {
-    return ((dev >> 8) & 0xfff) | ((dev >> 32) & ~@as(u64, 0xfff));
-}
-fn minor(dev: u64) u64 {
-    return (dev & 0xff) | ((dev >> 12) & ~@as(u64, 0xff));
-}
-
-/// out_epoch_sec: seconds since the Epoch formatted like a printf %f with an
-/// optional ".N" digits of nanoseconds, including GNU's width arithmetic.
-fn epochSec(out: *Sink, spec: []const u8, sec: i64, nsec: i64) void {
-    const dot = std.mem.indexOfScalar(u8, spec, '.');
-    var precision: usize = 0;
-    var width: usize = 0;
-    var sec_spec: []const u8 = spec;
-    var left_adjust = false;
-    var tmp: [64]u8 = undefined;
-    if (dot) |d| {
-        sec_spec = spec[0..d];
-        var pv: usize = 0;
-        var k = d + 1;
-        if (k < spec.len and std.ascii.isDigit(spec[k])) {
-            while (k < spec.len and std.ascii.isDigit(spec[k])) : (k += 1) pv = pv *| 10 +| (spec[k] - '0');
-            // A longer fraction than this is cut to it, as in GNU.
-            precision = @min(pv, max_field);
-        } else precision = 9;
-        if (precision != 0 and d > 0 and std.ascii.isDigit(spec[d - 1])) {
-            var p = d;
-            while (p > 0 and std.ascii.isDigit(spec[p - 1])) p -= 1;
-            var wv: usize = 0;
-            for (spec[p..d]) |c| wv = wv *| 10 +| (c - '0');
-            // With a fraction, a longer width than this is cut to it.
-            width = @min(wv, max_field);
-            if (width > 1) {
-                if (p < d and spec[p] == '0') p += 1;
-                sec_spec = spec[0..p];
-                const w_d: usize = if (1 < width) width - 1 else 0;
-                if (w_d > 1) {
-                    const w: isize = @as(isize, @intCast(w_d)) - @as(isize, @intCast(precision));
-                    if (w > 1) {
-                        var n: usize = 0;
-                        for (spec[0..p]) |c| {
-                            if (c == '-') left_adjust = true else {
-                                tmp[n] = c;
-                                n += 1;
-                            }
-                        }
-                        if (!left_adjust) {
-                            const ws = std.fmt.bufPrint(tmp[n..], "{d}", .{w}) catch "";
-                            n += ws.len;
-                        }
-                        sec_spec = tmp[0..n];
-                    }
-                }
-            }
-        }
-    }
-    var divisor: i64 = 1;
-    var i: usize = precision;
-    while (i < 9) : (i += 1) divisor *= 10;
-    var ns = nsec;
-    if (ns < 0) ns = 0;
-    var frac = @divTrunc(ns, divisor);
-    var s = sec;
-    var minus_zero = false;
-    if (s < 0 and ns != 0) {
-        const modulus = @divTrunc(@as(i64, 1000000000), divisor);
-        frac = modulus - frac - @intFromBool(@mod(ns, divisor) != 0);
-        s += @intFromBool(frac != 0);
-        minus_zero = s == 0;
-    }
-    var f = parseFlags(sec_spec);
-    f.prec = null;
-    var int_len: usize = 0;
-    if (minus_zero) {
-        var tb: [16]u8 = undefined;
-        const txt = std.fmt.bufPrint(&tb, "-0", .{}) catch "-0";
-        int_len = @max(txt.len, f.width);
-        outStrPad(out, f, txt);
-    } else {
-        var cnt: usize = 0;
-        var sb: [32]u8 = undefined;
-        const digits = std.fmt.bufPrint(&sb, "{d}", .{@abs(s)}) catch "";
-        cnt = digits.len + @intFromBool(s < 0 or f.plus or f.space);
-        int_len = @max(cnt, f.width);
-        outNum(out, f, s, 10, true);
-    }
-    if (precision > 0) {
-        const prec = @min(precision, 9);
-        const trailing_prec = precision - prec;
-        _ = trailing_prec;
-        out.writeByte('.');
-        var buf: [16]u8 = undefined;
-        const fr = std.fmt.bufPrint(&buf, "{d:0>[1]}", .{ @as(u64, @intCast(frac)), prec }) catch "";
-        out.write(fr);
-        // printf("%-*.*d", trailing_width, trailing_prec, 0): a negative width
-        // still pads (to its absolute value); precision 0 prints no digits.
-        const tw: i64 = if (int_len < width and 1 < width - int_len) @as(i64, @intCast(width)) - @as(i64, @intCast(int_len)) - 1 - @as(i64, @intCast(prec)) else 0;
-        var pad: usize = @intCast(@abs(tw));
-        if (precision > 9) {
-            repeat(out, '0', precision - 9);
-            pad = 0;
-        }
-        repeat(out, ' ', pad);
-    }
-}
-
-fn outStrPad(out: *Sink, f: Flags, text: []const u8) void {
-    var ff = f;
-    ff.prec = null;
-    padStr(out, ff, text);
-}
-
-/// Write `name` in the QUOTING_STYLE in use.
-/// Escaping can make a name several times as long, so the writer must not
-/// have a fixed size.
-fn quoteName(s: *Ctx, name: []const u8, w: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!void {
-    var style: quotearg.Style = .shell_escape_always;
-    for (quotearg.style_names, quotearg.style_values) |known, value| {
-        if (std.mem.eql(u8, known, s.quoting)) style = value;
-    }
-    var quoted: std.ArrayList(u8) = .empty;
-    defer quoted.deinit(s.env.gpa);
-    try quotearg.quoteIn(&quoted, s.env.gpa, name, style, null, fu.localeIsUtf8(s.env));
-    try w.writeAll(quoted.items);
-}
-
-fn printStat(s: *Ctx, spec: []const u8, mod: u8, m: u8, filename: []const u8, st: *const sys.FileStat, follow: bool) bool {
-    const f = parseFlags(spec);
-    const out = &s.out;
-    var fail = false;
-    const gpa = s.env.gpa;
-    switch (m) {
-        'n' => padStr(out, f, filename),
-        'N' => {
-            var q: Io.Writer.Allocating = .init(gpa);
-            defer q.deinit();
-            quoteName(s, filename, &q.writer) catch return s.outOfMemory();
-            if (st.isLink()) {
-                var lbuf: [4096]u8 = undefined;
-                const target = Io.Dir.cwd().readLink(s.env.io, filename, &lbuf) catch |e| {
-                    s.emit(.{ .cannot_read_link = .{ .name = filename, .err = e } });
-                    return true;
-                };
-                var lq: Io.Writer.Allocating = .init(gpa);
-                defer lq.deinit();
-                quoteName(s, lbuf[0..target], &lq.writer) catch return s.outOfMemory();
-                // GNU prints the two quoted names separately, each padded by the format.
-                padStr(out, f, q.written());
-                out.write(" -> ");
-                padStr(out, f, lq.written());
-                return false;
-            }
-            padStr(out, f, q.written());
-        },
-        'd' => {
-            const dev: u64 = (@as(u64, st.dev_major) << 8) | (st.dev_minor & 0xff) | ((@as(u64, st.dev_minor) & ~@as(u64, 0xff)) << 12);
-            if (mod == 'H') outNum(out, f, st.dev_major, 10, false) else if (mod == 'L') outNum(out, f, st.dev_minor, 10, false) else outNum(out, f, dev, 10, false);
-        },
-        'D' => outNum(out, f, (@as(u64, st.dev_major) << 8) | (st.dev_minor & 0xff) | ((@as(u64, st.dev_minor) & ~@as(u64, 0xff)) << 12), 16, false),
-        'i' => outNum(out, f, st.ino, 10, false),
-        'a' => outNum(out, f, st.mode & 0o7777, 8, false),
-        'A' => {
-            var mb: [10]u8 = undefined;
-            padStr(out, f, modeString(st.mode, &mb));
-        },
-        'f' => outNum(out, f, st.mode, 16, false),
-        'F' => padStr(out, f, fileType(st.mode, st.size)),
-        'h' => outNum(out, f, st.nlink, 10, false),
-        'u' => outNum(out, f, st.uid, 10, false),
-        'U' => {
-            if (comptime owners.supported) {
-                const found = s.owner_names.lookup(s.env.gpa, filename, follow);
-                padStr(out, f, (if (found) |x| x.user else null) orelse "UNKNOWN");
-            } else {
-                if (s.db == null) s.db = userdb.Db.load(gpa, s.env.io);
-                const u = s.db.?.userByUid(st.uid);
-                padStr(out, f, if (u) |x| x.name else "UNKNOWN");
-            }
-        },
-        'g' => outNum(out, f, st.gid, 10, false),
-        'G' => {
-            if (comptime owners.supported) {
-                const found = s.owner_names.lookup(s.env.gpa, filename, follow);
-                padStr(out, f, (if (found) |x| x.group else null) orelse "UNKNOWN");
-            } else {
-                if (s.db == null) s.db = userdb.Db.load(gpa, s.env.io);
-                const g = s.db.?.groupByGid(st.gid);
-                padStr(out, f, if (g) |x| x.name else "UNKNOWN");
-            }
-        },
-        'm' => fail = outMountPoint(s, f, filename, st),
-        's' => outNum(out, f, st.size, 10, false),
-        'r' => {
-            if (mod == 'H') outNum(out, f, st.rdev_major, 10, false) else if (mod == 'L') outNum(out, f, st.rdev_minor, 10, false) else outNum(out, f, (@as(u64, st.rdev_major) << 8) | (st.rdev_minor & 0xff) | ((@as(u64, st.rdev_minor) & ~@as(u64, 0xff)) << 12), 10, false);
-        },
-        'R' => outNum(out, f, (@as(u64, st.rdev_major) << 8) | (st.rdev_minor & 0xff) | ((@as(u64, st.rdev_minor) & ~@as(u64, 0xff)) << 12), 16, false),
-        't' => outNum(out, f, st.rdev_major, 16, false),
-        'T' => outNum(out, f, st.rdev_minor, 16, false),
-        'B' => outNum(out, f, 512, 10, false),
-        'b' => outNum(out, f, st.blocks, 10, false),
-        'o' => outNum(out, f, st.blksize, 10, false),
-        'w' => {
-            if (!st.has_btime) {
-                padStr(out, f, "-");
-            } else {
-                var tb: std.ArrayList(u8) = .empty;
-                defer tb.deinit(gpa);
-                humanTime(s, st.btime_s, st.btime_ns, &tb);
-                padStr(out, f, tb.items);
-            }
-        },
-        'W' => epochSec(out, spec, if (st.has_btime) st.btime_s else 0, if (st.has_btime) st.btime_ns else 0),
-        'x', 'y', 'z' => {
-            var tb: std.ArrayList(u8) = .empty;
-            defer tb.deinit(gpa);
-            const sec = if (m == 'x') st.atime_s else if (m == 'y') st.mtime_s else st.ctime_s;
-            const ns = if (m == 'x') st.atime_ns else if (m == 'y') st.mtime_ns else st.ctime_ns;
-            humanTime(s, sec, ns, &tb);
-            padStr(out, f, tb.items);
-        },
-        'X' => epochSec(out, spec, st.atime_s, st.atime_ns),
-        'Y' => epochSec(out, spec, st.mtime_s, st.mtime_ns),
-        'Z' => epochSec(out, spec, st.ctime_s, st.ctime_ns),
-        'C' => {
-            var buf: [256]u8 = undefined;
-            var err: std.os.linux.E = .SUCCESS;
-            if (sys.getXattr(filename, "security.selinux", follow, &buf, &err)) |n| {
-                const v = std.mem.sliceTo(buf[0..n], 0);
-                padStr(out, f, v);
-            } else {
-                s.emit(.{ .cannot_get_context = .{ .name = filename, .errno = err } });
-                padStr(out, f, "?");
-                fail = true;
-            }
-        },
-        else => out.writeByte('?'),
-    }
-    return fail;
-}
-
-fn outMountPoint(s: *Ctx, f: Flags, filename: []const u8, st: *const sys.FileStat) bool {
-    const gpa = s.env.gpa;
-    // Canonicalise, then walk up while the device number stays the same.
-    var path: std.ArrayList(u8) = .empty;
-    defer path.deinit(gpa);
-    // A link that was not followed is where its directory is; its target
-    // may be on another file system, or missing. (As GNU's find_mount_point.)
-    const is_link = st.isLink();
-    const start = if (is_link) std.fs.path.dirname(filename) orelse "." else filename;
-    var real_buf: [4096]u8 = undefined;
-    const real_len = Io.Dir.cwd().realPathFile(s.env.io, start, &real_buf) catch {
-        s.emit(.{ .cannot_canonicalize = filename });
-        padStr(&s.out, f, "?");
-        return true;
-    };
-    path.appendSlice(gpa, real_buf[0..real_len]) catch return true;
-    if (@import("builtin").os.tag == .windows) {
-        // The root of the drive or share: folders a volume is mounted on are
-        // not told apart (every device number is 0).
-        padStr(&s.out, f, path.items[0..winpath.rootEnd(path.items)]);
-        return false;
-    }
-    var dev_major = st.dev_major;
-    var dev_minor = st.dev_minor;
-    if (is_link) {
-        var err: std.os.linux.E = .SUCCESS;
-        const dir = sys.fileStat(path.items, true, &err) orelse {
-            s.emit(.{ .cannot_canonicalize = filename });
-            padStr(&s.out, f, "?");
-            return true;
-        };
-        dev_major = dir.dev_major;
-        dev_minor = dir.dev_minor;
-    }
-    while (path.items.len > 1) {
-        const slash = std.mem.lastIndexOfScalar(u8, path.items, '/') orelse break;
-        const parent_len = if (slash == 0) 1 else slash;
-        var err: std.os.linux.E = .SUCCESS;
-        const pst = sys.fileStat(path.items[0..parent_len], true, &err) orelse break;
-        if (pst.dev_major != dev_major or pst.dev_minor != dev_minor) break;
-        path.shrinkRetainingCapacity(parent_len);
-        dev_major = pst.dev_major;
-        dev_minor = pst.dev_minor;
-    }
-    padStr(&s.out, f, path.items);
-    return false;
-}
-
-fn printStatfs(s: *Ctx, spec: []const u8, m: u8, filename: []const u8, fs: *const sys.StatFs) bool {
-    const f = parseFlags(spec);
-    const out = &s.out;
-    switch (m) {
-        'n' => padStr(out, f, filename),
-        'i' => outNum(out, f, fs.fsid, 16, false),
-        'l' => outNum(out, f, fs.namelen, 10, true),
-        't' => outNum(out, f, fs.type, 16, false),
-        'T' => {
-            for (fs_names) |e| if (e.magic == fs.type) {
-                padStr(out, f, e.name);
-                return false;
-            };
-            var b: [40]u8 = undefined;
-            padStr(out, f, std.fmt.bufPrint(&b, "UNKNOWN (0x{x})", .{fs.type}) catch "UNKNOWN");
-        },
-        'b' => outNum(out, f, fs.blocks, 10, true),
-        'f' => outNum(out, f, fs.bfree, 10, true),
-        'a' => outNum(out, f, fs.bavail, 10, true),
-        's' => outNum(out, f, fs.bsize, 10, false),
-        'S' => outNum(out, f, if (fs.frsize != 0) fs.frsize else fs.bsize, 10, false),
-        'c' => outNum(out, f, fs.files, 10, false),
-        'd' => outNum(out, f, fs.ffree, 10, true),
-        else => out.writeByte('?'),
-    }
-    return false;
-}
-
-fn escChar(s: *Ctx, c: u8) void {
-    var ch = c;
-    switch (c) {
-        'a' => ch = 7,
-        'b' => ch = 8,
-        'e' => ch = 27,
-        'f' => ch = 12,
-        'n' => ch = 10,
-        'r' => ch = 13,
-        't' => ch = 9,
-        'v' => ch = 11,
-        '"', '\\' => {},
-        else => s.emit(.{ .unrecognized_escape = c }),
-    }
-    s.out.writeByte(ch);
-}
-
-fn isFlagChar(c: u8) bool {
-    return std.mem.indexOfScalar(u8, "'-+ #0I", c) != null;
-}
-
-/// print_it: expand FORMAT for one file. `is_stat` selects the directive set.
-fn printIt(s: *Ctx, format: []const u8, filename: []const u8, st: ?*const sys.FileStat, fs: ?*const sys.StatFs, follow: bool, trailing: []const u8) error{InvalidDirective}!bool {
-    var fail = false;
-    var i: usize = 0;
-    while (i < format.len) : (i += 1) {
-        const c = format[i];
-        if (c == '%') {
-            // flags, width, precision
-            var j = i + 1;
-            while (j < format.len and isFlagChar(format[j])) j += 1;
-            while (j < format.len and std.ascii.isDigit(format[j])) j += 1;
-            if (j < format.len and format[j] == '.') {
-                j += 1;
-                while (j < format.len and std.ascii.isDigit(format[j])) j += 1;
-            }
-            const spec = format[i + 1 .. j];
-            const fmt_char: u8 = if (j < format.len) format[j] else 0;
-            if (fmt_char == 0 or fmt_char == '%') {
-                if (spec.len > 0) {
-                    s.emit(.{ .invalid_directive = format[i .. @min(j + 1, format.len)] });
-                    return error.InvalidDirective;
-                }
-                s.out.writeByte('%');
-                if (fmt_char == 0) i = format.len else i = j;
-                continue;
-            }
-            var m = fmt_char;
-            var mod: u8 = 0;
-            var consumed = j;
-            if ((fmt_char == 'H' or fmt_char == 'L') and st != null and j + 1 < format.len and (format[j + 1] == 'd' or format[j + 1] == 'r')) {
-                mod = fmt_char;
-                m = format[j + 1];
-                consumed = j + 1;
-            }
-            if (st) |sp| {
-                if (printStat(s, spec, mod, m, filename, sp, follow)) fail = true;
-            } else if (fs) |fp| {
-                if (printStatfs(s, spec, fmt_char, filename, fp)) fail = true;
-            }
-            i = consumed;
-        } else if (c == '\\') {
-            if (!s.printf_mode) {
-                s.out.writeByte('\\');
-                continue;
-            }
-            i += 1;
-            if (i >= format.len) {
-                s.emit(.backslash_at_end);
-                s.out.writeByte('\\');
-                break;
-            }
-            const e = format[i];
-            if (e >= '0' and e <= '7') {
-                var v: u32 = e - '0';
-                var n: usize = 1;
-                while (n < 3 and i + 1 < format.len and format[i + 1] >= '0' and format[i + 1] <= '7') : (n += 1) {
-                    i += 1;
-                    v = v * 8 + (format[i] - '0');
-                }
-                s.out.writeByte(@truncate(v));
-            } else if (e == 'x' and i + 1 < format.len and std.ascii.isHex(format[i + 1])) {
-                i += 1;
-                var v: u32 = std.fmt.charToDigit(format[i], 16) catch 0;
-                if (i + 1 < format.len and std.ascii.isHex(format[i + 1])) {
-                    i += 1;
-                    v = v * 16 + (std.fmt.charToDigit(format[i], 16) catch 0);
-                }
-                s.out.writeByte(@truncate(v));
-            } else escChar(s, e);
-        } else s.out.writeByte(c);
-    }
-    s.out.write(trailing);
-    return fail;
-}
-
-/// --json: one object per operand (decision 0007 in util-unix, which sets the
-/// rules for every --json command). `link_of` names the symlink whose target
-/// to read. Failures to resolve names or links only make those fields null.
-fn writeJsonLine(s: *Ctx, name: []const u8, st: ?*const sys.FileStat, fs: ?*const sys.StatFs, link_of: ?[]const u8) void {
-    var aw: Io.Writer.Allocating = .init(s.env.gpa);
-    defer aw.deinit();
-    if (fs) |f| {
-        fileinfo.writeFsJson(&aw.writer, name, f) catch return;
-    } else if (st) |sp| {
-        if (s.db == null) s.db = userdb.Db.load(s.env.gpa, s.env.io);
-        var lbuf: [4096]u8 = undefined;
-        var target: ?[]const u8 = null;
-        if (link_of) |l| {
-            if (Io.Dir.cwd().readLink(s.env.io, l, &lbuf)) |n| target = lbuf[0..n] else |_| {}
-        }
-        var user: ?[]const u8 = if (s.db.?.userByUid(sp.uid)) |u| u.name else null;
-        var group: ?[]const u8 = if (s.db.?.groupByGid(sp.gid)) |g| g.name else null;
-        if (comptime owners.supported) {
-            const found = s.owner_names.lookup(s.env.gpa, name, !sp.isLink());
-            user = if (found) |x| x.user else null;
-            group = if (found) |x| x.group else null;
-        }
-        fileinfo.writeJson(&aw.writer, name, sp, target, user, group) catch return;
-    }
-    s.out.write(aw.written());
-}
+pub const quoting_styles = [_][]const u8{ "literal", "shell", "shell-always", "shell-escape", "shell-escape-always", "c", "c-maybe", "escape", "locale", "clocale" };
 
 pub const Options = struct {
-    /// -f: report on the file system holding each name.
+    /// -f: report on the file systems holding the names.
     fs_mode: bool = false,
-    /// -L: follow symbolic links.
+    /// -L.
     follow: bool = false,
-    /// -t: the terse format.
+    /// -t; a `format` takes precedence.
     terse: bool = false,
-    /// --format (`printf_mode` false: a newline is added) or --printf
-    /// (`printf_mode` true: backslash escapes are interpreted, no newline).
-    /// Null selects the default (or terse) format.
+    /// -c or --printf.
     format: ?[]const u8 = null,
+    /// `format` came from --printf: backslash escapes, no added newline.
     printf_mode: bool = false,
-    /// Extension (decision 0003): one JSON object per name.
+    /// Extension (decision 0003); `format` and `terse` are then ignored.
     json: bool = false,
-    /// How `%N` quotes names: one of `quoting_styles`. GNU uses
-    /// "shell-escape-always" when the user gave a format containing `%N` and
-    /// QUOTING_STYLE does not say otherwise, "literal" otherwise (the default
-    /// formats quote themselves); the caller decides.
+    /// How %N quotes: one of `quoting_styles`.
     quoting: []const u8 = "literal",
 };
-
-pub const quoting_styles = [_][]const u8{ "literal", "shell", "shell-always", "shell-escape", "shell-escape-always", "c", "c-maybe", "escape", "locale", "clocale" };
 
 pub const Event = union(enum) {
     /// `-` given in file system mode.
     stdin_in_fs_mode: []const u8,
+
     cannot_statfs: NameErrno,
+
     cannot_stat_stdin,
+
     cannot_stat: NameErrno,
+
     cannot_read_link: struct { name: []const u8, err: anyerror },
+
     cannot_get_context: NameErrno,
+
     cannot_canonicalize: []const u8,
+
     out_of_memory,
+
     /// A printf escape that GNU does not know (warning only).
     unrecognized_escape: u8,
+
     backslash_at_end,
+
     /// The text of a malformed `%` directive; `run` then fails with
     /// `error.InvalidDirective`.
     invalid_directive: []const u8,
 
-    pub const NameErrno = struct { name: []const u8, errno: std.os.linux.E };
+    pub const NameErrno = struct {
+        name: []const u8,
+
+        errno: std.os.linux.E,
+    };
 
     /// Events that GNU prints after the output produced so far has been
     /// flushed (the file could not be examined at all).
@@ -678,97 +89,607 @@ pub const Event = union(enum) {
     }
 };
 
-pub const Result = struct { failed: bool };
+pub const Result = struct {
+    failed: bool,
+};
 
 pub const Error = error{ OutOfMemory, WriteFailed, InvalidDirective };
+
+// ------------------------------------------------------- printf conversions
+
+/// The largest width or precision C's printf can be given.
+const int_max = std.math.maxInt(i32);
+
+/// The flags, width and precision between "%" and the directive letter.
+const Spec = struct {
+    left: bool = false,
+    zero: bool = false,
+    plus: bool = false,
+    space: bool = false,
+    alternate: bool = false,
+    width: u64 = 0,
+    precision: ?u64 = null,
+    /// A "." with no digits, which for the times in seconds means all nine.
+    bare_point: bool = false,
+
+    /// More than printf could take: the directive then prints nothing.
+    fn tooLarge(s: Spec) bool {
+        return s.width > int_max or (s.precision orelse 0) > int_max;
+    }
+};
+
+const flag_characters = "'-+ #0I";
+
+/// The length of the flags, width and precision at the start of `text`.
+fn specLength(text: []const u8) usize {
+    var i: usize = 0;
+    while (i < text.len and std.mem.indexOfScalar(u8, flag_characters, text[i]) != null) i += 1;
+    while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+    if (i < text.len and text[i] == '.') {
+        i += 1;
+        while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+    }
+    return i;
+}
+
+fn readCount(text: []const u8, i: *usize) u64 {
+    var n: u64 = 0;
+    while (i.* < text.len and std.ascii.isDigit(text[i.*])) : (i.* += 1) {
+        n = n *| 10 +| (text[i.*] - '0');
+    }
+    return n;
+}
+
+fn parseFlags(text: []const u8) Spec {
+    var spec: Spec = .{};
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        switch (text[i]) {
+            '-' => spec.left = true,
+            '0' => spec.zero = true,
+            '+' => spec.plus = true,
+            ' ' => spec.space = true,
+            '#' => spec.alternate = true,
+            // Grouping and alternative digits are not done.
+            '\'', 'I' => {},
+            else => break,
+        }
+    }
+    spec.width = readCount(text, &i);
+    if (i < text.len and text[i] == '.') {
+        i += 1;
+        spec.bare_point = i == text.len;
+        spec.precision = readCount(text, &i);
+    }
+    return spec;
+}
+
+fn pad(out: *Sink, byte: u8, count: u64) void {
+    // Most directives have no width: do not fill a block for nothing.
+    if (count == 0) return;
+    const block: [64]u8 = @splat(byte);
+    var left = count;
+    while (left > 0 and !out.failed) {
+        const n: usize = @intCast(@min(left, block.len));
+        out.write(block[0..n]);
+        left -= n;
+    }
+}
+
+/// %s
+fn outString(out: *Sink, spec: Spec, text: []const u8) void {
+    if (spec.tooLarge()) return;
+    const shown = text[0..@intCast(@min(text.len, spec.precision orelse text.len))];
+    const fill = spec.width -| shown.len;
+    if (!spec.left) pad(out, ' ', fill);
+    out.write(shown);
+    if (spec.left) pad(out, ' ', fill);
+}
+
+fn integer(out: *Sink, spec: Spec, negative: bool, magnitude: u64, base: u8, takes_sign: bool) void {
+    if (spec.tooLarge()) return;
+    var buf: [64]u8 = undefined;
+    var digits: []const u8 = buf[0..std.fmt.printInt(&buf, magnitude, base, .lower, .{})];
+    if (spec.precision == 0 and magnitude == 0) digits = "";
+    var zeros: u64 = (spec.precision orelse 0) -| digits.len;
+    var prefix: []const u8 = "";
+    if (negative) {
+        prefix = "-";
+    } else if (takes_sign and spec.plus) {
+        prefix = "+";
+    } else if (takes_sign and spec.space) {
+        prefix = " ";
+    }
+    // Unlike printf, "#" puts the "0" of an octal number before whatever a
+    // precision gives, as "0x" goes before a hexadecimal one.
+    if (spec.alternate and base != 10 and magnitude != 0) prefix = if (base == 8) "0" else "0x";
+    var fill = spec.width -| (prefix.len + zeros + digits.len);
+    // "0" pads with zeros after the sign, unless a precision says how many.
+    if (spec.zero and !spec.left and spec.precision == null) {
+        zeros += fill;
+        fill = 0;
+    }
+    if (!spec.left) pad(out, ' ', fill);
+    out.write(prefix);
+    pad(out, '0', zeros);
+    out.write(digits);
+    if (spec.left) pad(out, ' ', fill);
+}
+
+/// An unsigned number; `takes_sign` lets "+" and " " apply to it.
+fn outNum(out: *Sink, spec: Spec, value: u64, base: u8, takes_sign: bool) void {
+    integer(out, spec, false, value, base, takes_sign);
+}
+
+/// %X and the like: whole seconds, or with a precision the fraction as well.
+fn outSeconds(out: *Sink, given: Spec, seconds: i64, nanoseconds: u32) void {
+    var spec = given;
+    const places: u64 = if (spec.precision) |p| (if (spec.bare_point) 9 else @min(p, int_max)) else 0;
+    if (places == 0) {
+        spec.precision = null;
+        return integer(out, spec, seconds < 0, @abs(seconds), 10, true);
+    }
+    const width: u64 = @min(spec.width, int_max);
+
+    // The time is seconds plus a fraction, so before the epoch the digits to
+    // show are those of the whole negated. Where the digits asked for would
+    // then all be zeros, the seconds are shown as they are.
+    const shown: u4 = @intCast(@min(places, 9));
+    const unit = std.math.pow(u32, 10, 9 - @as(u32, shown));
+    var whole: u64 = @abs(seconds);
+    var fraction = nanoseconds;
+    if (seconds < 0 and nanoseconds != 0) {
+        fraction = std.time.ns_per_s - nanoseconds;
+        if (fraction >= unit) {
+            whole -= 1;
+        } else fraction = 0;
+    }
+    const sign: []const u8 = if (seconds < 0) "-" else if (spec.plus) "+" else if (spec.space) " " else "";
+    var whole_buf: [24]u8 = undefined;
+    const digits = whole_buf[0..std.fmt.printInt(&whole_buf, whole, 10, .lower, .{})];
+    var fraction_buf: [9]u8 = undefined;
+    _ = std.fmt.printInt(&fraction_buf, fraction, 10, .lower, .{ .width = 9, .fill = '0' });
+
+    // What the fraction needs is taken from the width of the integer, and where
+    // that leaves less than the integer needs, the shortfall shows up as blanks
+    // after the fraction.
+    const head = sign.len + digits.len;
+    var before: u64 = 0;
+    var zeros: u64 = 0;
+    var after: u64 = 0;
+    if (width > head + 1) {
+        const room = width - head - 1;
+        if (room < places) {
+            if (places <= 9) after = places - room;
+        } else if (!spec.left) {
+            // "-0" is padded with blanks even when zeros were asked for.
+            if (spec.zero and !(seconds < 0 and whole == 0)) zeros = room - places else before = room - places;
+        } else if (places <= 9) {
+            after = room - places;
+        }
+    }
+    pad(out, ' ', before);
+    out.write(sign);
+    pad(out, '0', zeros);
+    out.write(digits);
+    out.writeByte('.');
+    out.write(fraction_buf[0..shown]);
+    pad(out, '0', places -| 9);
+    pad(out, ' ', after);
+}
+
+// ---------------------------------------------------------------- the run
+
+const file_terse = "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o\n";
+const fs_terse = "%n %i %l %t %s %S %b %f %a %c %d\n";
+
+const fs_default =
+    \\  File: "%n"
+    \\    ID: %-8i Namelen: %-7l Type: %T
+    \\Block size: %-10s Fundamental block size: %S
+    \\Blocks: Total: %-10b Free: %-10f Available: %a
+    \\Inodes: Total: %-10c Free: %d
+    \\
+;
+
+const file_head = "  File: %N\n  Size: %-10s\tBlocks: %-10b IO Block: %-6o %F\n";
+const file_tail = "Access: (%04a/%10.10A)  Uid: (%5u/%8U)   Gid: (%5g/%8G)\n" ++
+    "Access: %x\nModify: %y\nChange: %z\n Birth: %w\n";
+const file_default = file_head ++ "Device: %Hd,%Ld\tInode: %-10i  Links: %h\n" ++ file_tail;
+const device_default = file_head ++ "Device: %Hd,%Ld\tInode: %-10i  Links: %-5h Device type: %Hr,%Lr\n" ++ file_tail;
+
+const Names = struct { user: ?[]const u8, group: ?[]const u8 };
+
+/// One name being reported.
+const Subject = struct {
+    name: []const u8,
+    /// Standard input, named "-".
+    stdin: bool,
+};
+
+const Printer = struct {
+    env: Env,
+    options: Options,
+    out: Sink,
+    observer: common.Observer(Event),
+    arena: Allocator,
+    failed: bool = false,
+    zone: ?tzmod.Zone = null,
+    users: ?userdb.Db = null,
+    windows_owners: owners.Cache = .{},
+
+    fn deinit(p: *Printer) void {
+        if (p.zone) |*z| z.deinit();
+        if (p.users) |*db| db.deinit();
+        p.windows_owners.deinit();
+    }
+
+    fn fail(p: *Printer, ev: Event) void {
+        p.failed = true;
+        p.observer.emit(ev);
+    }
+
+    // The user and the group are separate functions: each lookup is a search of
+    // the database, and %U or %G wants only one of them.
+    fn userName(p: *Printer, subject: Subject, st: sys.FileStat) ?[]const u8 {
+        if (comptime owners.supported) return if (p.windowsOwner(subject)) |o| o.user else null;
+        return if (p.database().userByUid(st.uid)) |u| u.name else null;
+    }
+
+    fn groupName(p: *Printer, subject: Subject, st: sys.FileStat) ?[]const u8 {
+        if (comptime owners.supported) return if (p.windowsOwner(subject)) |o| o.group else null;
+        return if (p.database().groupByGid(st.gid)) |g| g.name else null;
+    }
+
+    fn windowsOwner(p: *Printer, subject: Subject) ?Names {
+        const found = p.windows_owners.lookup(p.env.gpa, subject.name, p.options.follow) orelse return null;
+        return .{ .user = found.user, .group = found.group };
+    }
+
+    fn database(p: *Printer) *userdb.Db {
+        if (p.users == null) p.users = userdb.Db.load(p.env.gpa, p.env.io);
+        return &p.users.?;
+    }
+
+    fn readLink(p: *Printer, name: []const u8, buf: []u8) anyerror![]const u8 {
+        const n = try Io.Dir.cwd().readLink(p.env.io, name, buf);
+        return buf[0..n];
+    }
+
+    fn quoted(p: *Printer, name: []const u8) Allocator.Error![]const u8 {
+        const style = for (quotearg.style_names, quotearg.style_values) |text, value| {
+            if (std.mem.eql(u8, text, p.options.quoting)) break value;
+        } else quotearg.Style.literal;
+        var text: std.ArrayList(u8) = .empty;
+        const utf8 = cli.utf8Locale(p.env.environ, windows);
+        try quotearg.quoteIn(&text, p.arena, name, style, null, utf8);
+        return text.items;
+    }
+
+    /// %N: the name, and for a symbolic link what it points to.
+    fn quotedName(p: *Printer, spec: Spec, subject: Subject, st: sys.FileStat) Allocator.Error!void {
+        if (!st.isLink()) return outString(&p.out, spec, try p.quoted(subject.name));
+        var buf: [4096]u8 = undefined;
+        const target = p.readLink(subject.name, &buf) catch |e| {
+            return p.fail(.{ .cannot_read_link = .{ .name = subject.name, .err = e } });
+        };
+        outString(&p.out, spec, try p.quoted(subject.name));
+        p.out.write(" -> ");
+        outString(&p.out, spec, try p.quoted(target));
+    }
+
+    /// %C
+    fn context(p: *Printer, spec: Spec, subject: Subject) void {
+        var buf: [256]u8 = undefined;
+        var err: sys.E = .SUCCESS;
+        const n = sys.getXattr(subject.name, "security.selinux", p.options.follow, &buf, &err) orelse {
+            p.fail(.{ .cannot_get_context = .{ .name = subject.name, .errno = err } });
+            return outString(&p.out, spec, "?");
+        };
+        outString(&p.out, spec, std.mem.sliceTo(buf[0..n], 0));
+    }
+
+    /// The full name of the file itself: a symbolic link that is not being
+    /// followed is resolved only as far as its directory.
+    fn fullName(p: *Printer, name: []const u8, link: bool) ![]const u8 {
+        const resolver = .{ .gpa = p.arena, .io = p.env.io };
+        if (!link) return paths.resolve(resolver, name, .existing);
+        const cut = winpath.lastSep(name);
+        const dir = if (cut) |i| (if (i == 0) name[0..1] else name[0..i]) else ".";
+        const base = if (cut) |i| name[i + 1 ..] else name;
+        const full = try paths.resolve(resolver, dir, .existing);
+        const joined = full.len > 0 and winpath.isSep(full[full.len - 1]);
+        return std.mem.concat(p.arena, u8, &.{ full, if (joined) "" else std.fs.path.sep_str, base });
+    }
+
+    /// %m: the highest directory still on the file's device.
+    fn mountPoint(p: *Printer, spec: Spec, subject: Subject, st: sys.FileStat) Allocator.Error!void {
+        var full = p.fullName(subject.name, st.isLink()) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            p.fail(.{ .cannot_canonicalize = subject.name });
+            return outString(&p.out, spec, "?");
+        };
+        // Windows gives no device numbers to compare.
+        if (windows) return outString(&p.out, spec, full[0..winpath.rootLength(full)]);
+        while (std.fs.path.dirname(full)) |up| {
+            var err: sys.E = .SUCCESS;
+            const above = sys.fileStat(up, true, &err) orelse break;
+            if (dirat.devOf(above) != dirat.devOf(st)) break;
+            full = up;
+        }
+        outString(&p.out, spec, full);
+    }
+
+    /// %x and the like.
+    fn date(p: *Printer, spec: Spec, seconds: i64, nanoseconds: u32) Allocator.Error!void {
+        if (p.zone == null) p.zone = tzmod.load(p.env.gpa, p.env.io, p.env.getenv("TZ"));
+        const tm = tzmod.localtime(&p.zone.?, seconds);
+        var text: std.ArrayList(u8) = .empty;
+        if (tzmod.fitsStructTm(&tm)) {
+            try strftime.format(&text, p.arena, "%Y-%m-%d %H:%M:%S.%N %z", &tm, seconds, nanoseconds);
+        } else {
+            try text.print(p.arena, "{d}.{d:0>9}", .{ seconds, nanoseconds });
+        }
+        outString(&p.out, spec, text.items);
+    }
+
+    /// One directive about a file; `part` is 'H' or 'L' for half of a device
+    /// number, else 0.
+    fn fileDirective(p: *Printer, spec: Spec, part: u8, letter: u8, subject: Subject, st: sys.FileStat) Allocator.Error!void {
+        const out = &p.out;
+        const born_s = if (st.has_btime) st.btime_s else 0;
+        const born_ns = if (st.has_btime) st.btime_ns else 0;
+        switch (letter) {
+            'a' => outNum(out, spec, st.mode & 0o7777, 8, false),
+            'A' => {
+                var buf: [10]u8 = undefined;
+                outString(out, spec, fileinfo.modeString(st.mode, &buf));
+            },
+            'b' => outNum(out, spec, st.blocks, 10, false),
+            'B' => outNum(out, spec, 512, 10, false),
+            'C' => p.context(spec, subject),
+            'd' => outNum(out, spec, switch (part) {
+                'H' => st.dev_major,
+                'L' => st.dev_minor,
+                else => fileinfo.makedev(st.dev_major, st.dev_minor),
+            }, 10, false),
+            'D' => outNum(out, spec, fileinfo.makedev(st.dev_major, st.dev_minor), 16, false),
+            'f' => outNum(out, spec, st.mode, 16, false),
+            'F' => outString(out, spec, fileinfo.fileType(st.mode, st.size)),
+            'g' => outNum(out, spec, st.gid, 10, false),
+            'G' => outString(out, spec, p.groupName(subject, st) orelse "UNKNOWN"),
+            'h' => outNum(out, spec, st.nlink, 10, false),
+            'i' => outNum(out, spec, st.ino, 10, false),
+            'm' => try p.mountPoint(spec, subject, st),
+            'n' => outString(out, spec, subject.name),
+            'N' => try p.quotedName(spec, subject, st),
+            'o' => outNum(out, spec, st.blksize, 10, false),
+            'r' => outNum(out, spec, switch (part) {
+                'H' => st.rdev_major,
+                'L' => st.rdev_minor,
+                else => fileinfo.makedev(st.rdev_major, st.rdev_minor),
+            }, 10, false),
+            'R' => outNum(out, spec, fileinfo.makedev(st.rdev_major, st.rdev_minor), 16, false),
+            's' => outNum(out, spec, st.size, 10, false),
+            't' => outNum(out, spec, st.rdev_major, 16, false),
+            'T' => outNum(out, spec, st.rdev_minor, 16, false),
+            'u' => outNum(out, spec, st.uid, 10, false),
+            'U' => outString(out, spec, p.userName(subject, st) orelse "UNKNOWN"),
+            'w' => if (st.has_btime) try p.date(spec, st.btime_s, st.btime_ns) else outString(out, spec, "-"),
+            'W' => outSeconds(out, spec, born_s, born_ns),
+            'x' => try p.date(spec, st.atime_s, st.atime_ns),
+            'X' => outSeconds(out, spec, st.atime_s, st.atime_ns),
+            'y' => try p.date(spec, st.mtime_s, st.mtime_ns),
+            'Y' => outSeconds(out, spec, st.mtime_s, st.mtime_ns),
+            'z' => try p.date(spec, st.ctime_s, st.ctime_ns),
+            'Z' => outSeconds(out, spec, st.ctime_s, st.ctime_ns),
+            else => out.writeByte('?'),
+        }
+    }
+
+    /// One directive about a file system.
+    fn fsDirective(p: *Printer, spec: Spec, letter: u8, name: []const u8, fs: sys.StatFs) void {
+        const out = &p.out;
+        switch (letter) {
+            'a' => outNum(out, spec, fs.bavail, 10, true),
+            'b' => outNum(out, spec, fs.blocks, 10, true),
+            'c' => outNum(out, spec, fs.files, 10, false),
+            'd' => outNum(out, spec, fs.ffree, 10, true),
+            'f' => outNum(out, spec, fs.bfree, 10, true),
+            'i' => outNum(out, spec, fs.fsid, 16, false),
+            'l' => outNum(out, spec, fs.namelen, 10, true),
+            'n' => outString(out, spec, name),
+            's' => outNum(out, spec, fs.bsize, 10, false),
+            'S' => outNum(out, spec, if (fs.frsize != 0) fs.frsize else fs.bsize, 10, false),
+            't' => outNum(out, spec, fs.type, 16, false),
+            'T' => if (fileinfo.fsTypeName(fs.type)) |known| {
+                outString(out, spec, known);
+            } else {
+                var buf: [32]u8 = undefined;
+                outString(out, spec, std.fmt.bufPrint(&buf, "UNKNOWN (0x{x})", .{fs.type}) catch unreachable);
+            },
+            else => out.writeByte('?'),
+        }
+    }
+
+    /// Interpret the escape after the backslash at `format[at]`; returns where
+    /// the format goes on.
+    fn escape(p: *Printer, format: []const u8, at: usize) usize {
+        var i = at + 1;
+        if (i == format.len) {
+            p.observer.emit(.backslash_at_end);
+            p.out.writeByte('\\');
+            return i;
+        }
+        const c = format[i];
+        if (c >= '0' and c <= '7') {
+            var value: u32 = 0;
+            const end = @min(format.len, i + 3);
+            while (i < end and format[i] >= '0' and format[i] <= '7') : (i += 1) value = value * 8 + (format[i] - '0');
+            p.out.writeByte(@truncate(value));
+            return i;
+        }
+        i += 1;
+        if (c == 'x') {
+            var value: u8 = 0;
+            const start = i;
+            const end = @min(format.len, i + 2);
+            while (i < end and std.ascii.isHex(format[i])) : (i += 1) {
+                value = value * 16 + (std.fmt.charToDigit(format[i], 16) catch unreachable);
+            }
+            if (i > start) {
+                p.out.writeByte(value);
+                return i;
+            }
+        }
+        p.out.writeByte(switch (c) {
+            'a' => 7,
+            'b' => 8,
+            'e' => 27,
+            'f' => 12,
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => 11,
+            '"', '\\' => c,
+            else => unknown: {
+                p.observer.emit(.{ .unrecognized_escape = c });
+                break :unknown c;
+            },
+        });
+        return i;
+    }
+
+    const Data = union(enum) {
+        file: struct { subject: Subject, st: sys.FileStat },
+        fs: struct { name: []const u8, fs: sys.StatFs },
+    };
+
+    fn print(p: *Printer, format: []const u8, escapes: bool, data: Data) Error!void {
+        var i: usize = 0;
+        while (i < format.len) {
+            const c = format[i];
+            if (c == '\\' and escapes) {
+                i = p.escape(format, i);
+                continue;
+            }
+            if (c != '%') {
+                p.out.writeByte(c);
+                i += 1;
+                continue;
+            }
+            const start = i + 1;
+            var at = start + specLength(format[start..]);
+            if (at == format.len or format[at] == '%') {
+                // "%%" and a final "%" stand for themselves; nothing may come
+                // between the two.
+                if (at != start) {
+                    p.observer.emit(.{ .invalid_directive = format[i..@min(at + 1, format.len)] });
+                    return error.InvalidDirective;
+                }
+                p.out.writeByte('%');
+                i = at + 1;
+                continue;
+            }
+            const spec = parseFlags(format[start..at]);
+            var letter = format[at];
+            switch (data) {
+                .file => |f| {
+                    var part: u8 = 0;
+                    if ((letter == 'H' or letter == 'L') and at + 1 < format.len and
+                        (format[at + 1] == 'd' or format[at + 1] == 'r'))
+                    {
+                        part = letter;
+                        at += 1;
+                        letter = format[at];
+                    }
+                    try p.fileDirective(spec, part, letter, f.subject, f.st);
+                },
+                .fs => |f| p.fsDirective(spec, letter, f.name, f.fs),
+            }
+            i = at + 1;
+        }
+    }
+
+    /// The user's format, else one of the built-in layouts.
+    fn show(p: *Printer, data: Data, default: []const u8, terse: []const u8) Error!void {
+        const o = p.options;
+        if (o.format) |format| {
+            try p.print(format, o.printf_mode, data);
+            if (!o.printf_mode) p.out.writeByte('\n');
+        } else {
+            try p.print(if (o.terse) terse else default, false, data);
+        }
+    }
+
+    fn fileSystem(p: *Printer, name: []const u8) Error!void {
+        if (std.mem.eql(u8, name, "-")) return p.fail(.{ .stdin_in_fs_mode = name });
+        var err: sys.E = .SUCCESS;
+        const fs = sys.statfs(name, &err) orelse
+            return p.fail(.{ .cannot_statfs = .{ .name = name, .errno = err } });
+        if (p.options.json) {
+            fileinfo.writeFsJson(p.out.w, name, &fs) catch {
+                p.out.failed = true;
+            };
+            return;
+        }
+        try p.show(.{ .fs = .{ .name = name, .fs = fs } }, fs_default, fs_terse);
+    }
+
+    fn file(p: *Printer, name: []const u8) Error!void {
+        const subject: Subject = .{ .name = name, .stdin = std.mem.eql(u8, name, "-") };
+        var err: sys.E = .SUCCESS;
+        const st = if (subject.stdin)
+            sys.fstatFd(Io.File.stdin().handle, &err) orelse return p.fail(.cannot_stat_stdin)
+        else
+            sys.fileStat(name, p.options.follow, &err) orelse
+                return p.fail(.{ .cannot_stat = .{ .name = name, .errno = err } });
+        if (p.options.json) return p.fileJson(subject, st);
+        const kind = st.mode & 0o170000;
+        const device = kind == 0o020000 or kind == 0o060000;
+        try p.show(.{ .file = .{ .subject = subject, .st = st } }, if (device) device_default else file_default, file_terse);
+    }
+
+    fn fileJson(p: *Printer, subject: Subject, st: sys.FileStat) void {
+        var buf: [4096]u8 = undefined;
+        const target: ?[]const u8 = if (st.isLink()) p.readLink(subject.name, &buf) catch null else null;
+        // One query gives both on Windows.
+        const who: Names = if (comptime owners.supported)
+            p.windowsOwner(subject) orelse .{ .user = null, .group = null }
+        else
+            .{ .user = p.userName(subject, st), .group = p.groupName(subject, st) };
+        fileinfo.writeJson(p.out.w, subject.name, &st, target, who.user, who.group) catch {
+            p.out.failed = true;
+        };
+    }
+};
 
 /// Display the status of each of `names` (as GNU stat does for its operands).
 /// The writer is flushed when done.
 pub fn run(env: Env, options: Options, names: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event)) Error!Result {
-    var s: Ctx = .{
+    var arena = std.heap.ArenaAllocator.init(env.gpa);
+    defer arena.deinit();
+    var printer: Printer = .{
         .env = env,
+        .options = options,
         .out = Sink.init(writer),
         .observer = observer,
-        .zone = tzmod.load(env.gpa, env.io, env.getenv("TZ")),
+        .arena = arena.allocator(),
     };
-    defer s.zone.deinit();
-    defer if (s.db) |*d| d.deinit();
-    defer s.owner_names.deinit();
-    s.printf_mode = options.printf_mode;
-    s.follow = options.follow;
-    s.quoting = options.quoting;
-
-    const format = options.format;
-    const trailing: []const u8 = if (format != null and options.printf_mode) "" else "\n";
-    var fmt1: []const u8 = undefined;
-    var fmt2: []const u8 = undefined;
-    if (format) |f| {
-        fmt1 = f;
-        fmt2 = f;
-    } else if (options.fs_mode) {
-        fmt1 = if (options.terse) fmt_terse_fs else default_fs;
-        fmt2 = fmt1;
-    } else if (options.terse) {
-        fmt1 = fmt_terse_regular;
-        fmt2 = fmt_terse_regular;
-    } else {
-        fmt1 = default_plain;
-        fmt2 = default_device;
-    }
-    // Default formats carry their own trailing newline.
-    const has_own_nl = format == null;
-
-    var ok = true;
+    defer printer.deinit();
     for (names) |name| {
-        if (options.fs_mode) {
-            if (std.mem.eql(u8, name, "-")) {
-                s.emit(.{ .stdin_in_fs_mode = name });
-                ok = false;
-                continue;
-            }
-            var err: std.os.linux.E = .SUCCESS;
-            const sf = sys.statfs(name, &err) orelse {
-                s.emit(.{ .cannot_statfs = .{ .name = name, .errno = err } });
-                ok = false;
-                continue;
-            };
-            if (options.json) {
-                writeJsonLine(&s, name, null, &sf, null);
-                continue;
-            }
-            if (try printIt(&s, fmt1, name, null, &sf, options.follow, if (has_own_nl) "" else trailing)) ok = false;
-        } else {
-            var st: sys.FileStat = undefined;
-            var err: std.os.linux.E = .SUCCESS;
-            if (std.mem.eql(u8, name, "-")) {
-                const fst = Io.File.stdin().stat(env.io) catch {
-                    s.emit(.cannot_stat_stdin);
-                    ok = false;
-                    continue;
-                };
-                _ = fst;
-                st = sys.fileStat("/proc/self/fd/0", true, &err) orelse {
-                    s.emit(.cannot_stat_stdin);
-                    ok = false;
-                    continue;
-                };
-            } else st = sys.fileStat(name, options.follow, &err) orelse {
-                s.emit(.{ .cannot_stat = .{ .name = name, .errno = err } });
-                ok = false;
-                continue;
-            };
-            if (options.json) {
-                writeJsonLine(&s, name, &st, null, if (st.isLink()) name else null);
-                continue;
-            }
-            const is_dev = (st.mode & 0o170000) == 0o060000 or (st.mode & 0o170000) == 0o020000;
-            const fmt = if (is_dev) fmt2 else fmt1;
-            if (try printIt(&s, fmt, name, &st, null, options.follow, if (has_own_nl) "" else trailing)) ok = false;
-        }
+        // Nothing allocated for one name is needed for the next.
+        _ = arena.reset(.retain_capacity);
+        const done = if (options.fs_mode) printer.fileSystem(name) else printer.file(name);
+        done catch |e| {
+            if (e == error.OutOfMemory) observer.emit(.out_of_memory);
+            return e;
+        };
+        try printer.out.check();
     }
-    s.out.flush();
-    try s.out.check();
-    return .{ .failed = !ok };
+    printer.out.flush();
+    try printer.out.check();
+    return .{ .failed = printer.failed };
 }
 
 test "numeric directives honour width, zero padding and radix" {

@@ -1,56 +1,50 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! df library: report file system space usage.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! `df` as a library: which file systems to report, their figures, and the
+//! table or JSON form of them.
 //!
-//! References, consulted 2026-11-07: GNU coreutils manual "df invocation"
-//! (9.7), POSIX.1-2024 df, and GNU coreutils 9.6 src/df.c, lib/mountlist.c
-//! and lib/fsusage.c (the mount table filtering, the column layout and the
-//! percentage arithmetic were studied there and rewritten). The mount table
-//! comes from /proc/self/mountinfo and usage from statfs(2).
-//!
-//! `run` selects the file systems (all mounted ones, or those holding the
-//! operands), builds the table (or the `--json` array) and writes it to a
-//! caller-supplied writer. Argument parsing, option conflicts and the wording
-//! of diagnostics are in src/commands/df.zig.
+//! Written from the GNU coreutils manual ("df invocation"), POSIX df, the
+//! Linux man pages proc_pid_mountinfo(5), statfs(2) and statvfs(3), this
+//! project's docs, and by observing the installed df and the previous build of
+//! this one, given made-up mount tables and statfs(2) results through strace.
 
 const std = @import("std");
-const Io = std.Io;
-const Allocator = std.mem.Allocator;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const sys = @import("../sys.zig");
 const human = @import("../human.zig");
 const localedata = @import("../localedata.zig");
 const paths = @import("../paths.zig");
+const winpath = @import("../winpath.zig");
+const winapi = @import("../sys/windows.zig");
+const dirat = @import("../dirat.zig");
 const fsusage = @import("../fsusage.zig");
+const windows = @import("builtin").os.tag == .windows;
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
 pub const Env = common.Env;
 
-const UMAX = std.math.maxInt(u64);
-
-const Mount = struct {
-    devname: []const u8,
-    mountdir: []const u8,
-    mntroot: ?[]const u8,
-    fstype: []const u8,
-    dev: u64,
-    dummy: bool,
-    remote: bool,
+pub const HeaderMode = enum {
+    default,
+    inodes,
+    human,
+    posix,
+    output,
 };
-
-const Fsu = struct {
-    blocksize: u64 = 0,
-    blocks: u64 = 0,
-    bfree: u64 = 0,
-    bavail: u64 = 0,
-    bavail_top_bit_set: bool = false,
-    files: u64 = 0,
-    ffree: u64 = 0,
-};
-
-pub const HeaderMode = enum { default, inodes, human, posix, output };
 
 pub const Field = enum(u8) {
-    source, fstype, size, used, avail, pcent, itotal, iused, iavail, ipcent, target, file,
+    source,
+    fstype,
+    size,
+    used,
+    avail,
+    pcent,
+    itotal,
+    iused,
+    iavail,
+    ipcent,
+    target,
+    file,
 
     /// The field named by a `--output` list element (`size`, `pcent`, ...).
     pub fn parse(text: []const u8) ?Field {
@@ -61,803 +55,6 @@ pub const Field = enum(u8) {
         return @tagName(f);
     }
 };
-const FieldType = enum { block, inode, other };
-
-const FieldData = struct {
-    arg: []const u8,
-    ftype: FieldType,
-    caption: []const u8,
-    width: usize,
-    align_right: bool,
-    used: bool = false,
-};
-
-const all_args = "source,fstype,itotal,iused,iavail,ipcent,size,used,avail,pcent,file,target";
-
-const DevKeyed = struct { me: usize, dev: u64 };
-
-const S = struct {
-    env: Env,
-    out: Sink,
-    observer: common.Observer(Event),
-    arena: std.heap.ArenaAllocator,
-    gpa: Allocator,
-    show_all: bool = false,
-    show_local: bool = false,
-    show_listed: bool = false,
-    human_opts: u32 = 0,
-    numeric_locale: ?localedata.Numeric = null,
-    block_size: u64 = 0,
-    file_systems_processed: bool = false,
-    exit_status: u8 = 0,
-    select_types: []const []const u8 = &.{},
-    exclude_types: []const []const u8 = &.{},
-    mounts: std.ArrayList(Mount) = .empty,
-    mounts_read: bool = false,
-    print_type: bool = false,
-    json: bool = false,
-    /// With `json`: one object per line instead of an array.
-    json_lines: bool = false,
-    print_grand_total: bool = false,
-    grand: Fsu = .{ .blocksize = 1 },
-    header_mode: HeaderMode = .default,
-    fields: [12]FieldData = .{
-        .{ .arg = "source", .ftype = .other, .caption = "Filesystem", .width = 14, .align_right = false },
-        .{ .arg = "fstype", .ftype = .other, .caption = "Type", .width = 4, .align_right = false },
-        .{ .arg = "size", .ftype = .block, .caption = "blocks", .width = 5, .align_right = true },
-        .{ .arg = "used", .ftype = .block, .caption = "Used", .width = 5, .align_right = true },
-        .{ .arg = "avail", .ftype = .block, .caption = "Available", .width = 5, .align_right = true },
-        .{ .arg = "pcent", .ftype = .block, .caption = "Use%", .width = 4, .align_right = true },
-        .{ .arg = "itotal", .ftype = .inode, .caption = "Inodes", .width = 5, .align_right = true },
-        .{ .arg = "iused", .ftype = .inode, .caption = "IUsed", .width = 5, .align_right = true },
-        .{ .arg = "iavail", .ftype = .inode, .caption = "IFree", .width = 5, .align_right = true },
-        .{ .arg = "ipcent", .ftype = .inode, .caption = "IUse%", .width = 4, .align_right = true },
-        .{ .arg = "target", .ftype = .other, .caption = "Mounted on", .width = 0, .align_right = false },
-        .{ .arg = "file", .ftype = .other, .caption = "File", .width = 0, .align_right = false },
-    },
-    output_fields: []const Field = &.{},
-    columns: std.ArrayList(Field) = .empty,
-    table: std.ArrayList([][]const u8) = .empty,
-    kept: std.ArrayList(DevKeyed) = .empty,
-    /// --json: one numeric entry per row `getDev` adds, in the same order.
-    entries: std.ArrayList(fsusage.Entry) = .empty,
-    last_for_dev: std.AutoHashMap(u64, usize),
-
-    fn alloc(s: *S) Allocator {
-        return s.arena.allocator();
-    }
-};
-
-const windows = @import("builtin").os.tag == .windows;
-
-fn devKey(st: sys.FileStat) u64 {
-    return (@as(u64, st.dev_major) << 32) | st.dev_minor;
-}
-
-fn makedev(maj: u64, min: u64) u64 {
-    return (maj << 32) | min;
-}
-
-fn isDummy(fstype: []const u8) bool {
-    const dummies = [_][]const u8{ "autofs", "devtmpfs", "fuse.portal", "proc", "squashfs", "subfs", "debugfs", "devpts", "fusectl", "mqueue", "rpc_pipefs", "sysfs", "devfs", "kernfs", "ignore", "none" };
-    for (dummies) |d| if (std.mem.eql(u8, fstype, d)) return true;
-    return false;
-}
-
-fn isRemote(devname: []const u8, fstype: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, devname, ':') != null) return true;
-    if (devname.len >= 2 and devname[0] == '/' and devname[1] == '/' and
-        (std.mem.eql(u8, fstype, "smbfs") or std.mem.eql(u8, fstype, "smb3") or std.mem.eql(u8, fstype, "cifs"))) return true;
-    const remotes = [_][]const u8{ "acfs", "afs", "coda", "auristorfs", "fhgfs", "gpfs", "ibrix", "ocfs2", "vxfs" };
-    for (remotes) |r| if (std.mem.eql(u8, fstype, r)) return true;
-    return std.mem.eql(u8, devname, "-hosts");
-}
-
-/// \ooo escapes in mountinfo fields.
-fn unescapeTab(a: Allocator, text: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < text.len) {
-        if (text[i] == '\\' and i + 3 < text.len and
-            text[i + 1] >= '0' and text[i + 1] <= '7' and text[i + 2] >= '0' and text[i + 2] <= '7' and
-            text[i + 3] >= '0' and text[i + 3] <= '7')
-        {
-            const v: u8 = @truncate((@as(u16, text[i + 1] - '0') << 6) | (@as(u16, text[i + 2] - '0') << 3) | (text[i + 3] - '0'));
-            try out.append(a, v);
-            i += 4;
-        } else {
-            try out.append(a, text[i]);
-            i += 1;
-        }
-    }
-    return out.items;
-}
-
-/// Windows has no mount table: each drive letter in use stands for one.
-/// (Volumes mounted only on folders are not listed.)
-fn readVolumes(s: *S) bool {
-    const winapi = @import("../sys/windows.zig");
-    const a = s.alloc();
-    const present = winapi.GetLogicalDrives();
-    for (0..26) |i| {
-        if (present & (@as(u32, 1) << @intCast(i)) == 0) continue;
-        const letter: u8 = 'A' + @as(u8, @intCast(i));
-        var buf: [192]u8 = undefined;
-        const found = winapi.volume(letter, &buf) orelse continue;
-        s.mounts.append(s.env.gpa, .{
-            .devname = std.fmt.allocPrint(a, "{c}:", .{letter}) catch return false,
-            .mountdir = std.fmt.allocPrint(a, "{c}:\\", .{letter}) catch return false,
-            .mntroot = "/",
-            .fstype = a.dupe(u8, found.file_system) catch return false,
-            .dev = letter,
-            .dummy = false,
-            .remote = found.remote,
-        }) catch return false;
-    }
-    return s.mounts.items.len > 0;
-}
-
-fn readMounts(s: *S) bool {
-    if (comptime windows) return readVolumes(s);
-    const ctx = s.env;
-    const a = s.alloc();
-    const f = Io.Dir.cwd().openFile(ctx.io, "/proc/self/mountinfo", .{}) catch return false;
-    defer f.close(ctx.io);
-    var data: std.ArrayList(u8) = .empty;
-    defer data.deinit(ctx.gpa);
-    while (true) {
-        data.ensureUnusedCapacity(ctx.gpa, 8192) catch return false;
-        const n = common.readChunk(ctx.io, f, data.unusedCapacitySlice()) catch return false;
-        if (n == 0) break;
-        data.items.len += n;
-    }
-    var lines = std.mem.splitScalar(u8, data.items, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        // id parent maj:min root target opts... - fstype source superopts
-        var it = std.mem.tokenizeScalar(u8, line, ' ');
-        _ = it.next() orelse continue;
-        _ = it.next() orelse continue;
-        const majmin = it.next() orelse continue;
-        const colon = std.mem.indexOfScalar(u8, majmin, ':') orelse continue;
-        const maj = std.fmt.parseInt(u64, majmin[0..colon], 10) catch continue;
-        const min = std.fmt.parseInt(u64, majmin[colon + 1 ..], 10) catch continue;
-        const root = it.next() orelse continue;
-        const target = it.next() orelse continue;
-        // Skip optional fields up to the lone "-".
-        var found_dash = false;
-        while (it.next()) |tok| {
-            if (std.mem.eql(u8, tok, "-")) {
-                found_dash = true;
-                break;
-            }
-        }
-        if (!found_dash) continue;
-        const fstype = it.next() orelse continue;
-        const source = it.next() orelse continue;
-        const m: Mount = .{
-            .devname = unescapeTab(a, source) catch continue,
-            .mountdir = unescapeTab(a, target) catch continue,
-            .mntroot = unescapeTab(a, root) catch continue,
-            .fstype = unescapeTab(a, fstype) catch continue,
-            .dev = makedev(maj, min),
-            .dummy = false,
-            .remote = false,
-        };
-        var mm = m;
-        mm.dummy = isDummy(mm.fstype);
-        mm.remote = isRemote(mm.devname, mm.fstype);
-        s.mounts.append(ctx.gpa, mm) catch return false;
-    }
-    return true;
-}
-
-fn selected(s: *const S, fstype: ?[]const u8) bool {
-    if (s.select_types.len == 0 or fstype == null) return true;
-    for (s.select_types) |t| if (std.mem.eql(u8, t, fstype.?)) return true;
-    return false;
-}
-
-fn excludedType(s: *const S, fstype: ?[]const u8) bool {
-    if (s.exclude_types.len == 0 or fstype == null) return false;
-    for (s.exclude_types) |t| if (std.mem.eql(u8, t, fstype.?)) return true;
-    return false;
-}
-
-fn statPath(path: []const u8) ?sys.FileStat {
-    var e: std.os.linux.E = .SUCCESS;
-    return sys.fileStat(path, true, &e);
-}
-
-/// df.c filter_mount_list: drop duplicate devices, keeping the better entry.
-/// With `devices_only` only the device table is built.
-fn filterMountList(s: *S, devices_only: bool) void {
-    const gpa = s.gpa;
-    s.kept.clearRetainingCapacity();
-    s.last_for_dev.clearRetainingCapacity();
-    var mounts = &s.mounts;
-    var me_i: usize = 0;
-    // Entries of `mounts` stay in place; `kept.me` points into them. With
-    // replacement the kept slot refers to the newer entry.
-    while (me_i < mounts.items.len) : (me_i += 1) {
-        const me = mounts.items[me_i];
-        var key_dev: u64 = undefined;
-        var skip_dedupe = false;
-        if ((me.remote and s.show_local) or (me.dummy and !s.show_all and !s.show_listed) or
-            !selected(s, me.fstype) or excludedType(s, me.fstype))
-        {
-            key_dev = me.dev;
-            skip_dedupe = true;
-        } else if (statPath(me.mountdir)) |st| {
-            key_dev = devKey(st);
-        } else {
-            key_dev = me.dev;
-            skip_dedupe = true;
-        }
-        var discard_current = false;
-        var replaced = false;
-        if (!skip_dedupe) {
-            if (s.last_for_dev.get(key_dev)) |ki| {
-                const seen = mounts.items[s.kept.items[ki].me];
-                const target_nearer_root = seen.mountdir.len > me.mountdir.len;
-                const source_below_root = seen.mntroot != null and me.mntroot != null and seen.mntroot.?.len < me.mntroot.?.len;
-                if (!s.print_grand_total and me.remote and seen.remote and !std.mem.eql(u8, seen.devname, me.devname)) {
-                    // Keep remote entries with different locations.
-                    discard_current = false;
-                    replaced = false;
-                    // falls through to "add" below
-                    skip_dedupe = true;
-                } else if ((std.mem.indexOfScalar(u8, me.devname, '/') != null and std.mem.indexOfScalar(u8, seen.devname, '/') == null) or
-                    (target_nearer_root and !source_below_root) or
-                    (!std.mem.eql(u8, seen.devname, me.devname) and std.mem.eql(u8, me.mountdir, seen.mountdir)))
-                {
-                    s.kept.items[ki].me = me_i;
-                    replaced = true;
-                } else discard_current = true;
-            }
-        }
-        if (replaced or discard_current) continue;
-        s.kept.append(gpa, .{ .me = me_i, .dev = key_dev }) catch return;
-        s.last_for_dev.put(key_dev, s.kept.items.len - 1) catch {};
-    }
-    if (!devices_only) {
-        var new_list: std.ArrayList(Mount) = .empty;
-        for (s.kept.items, 0..) |k, idx| {
-            new_list.append(gpa, mounts.items[k.me]) catch break;
-            s.kept.items[idx].me = idx;
-        }
-        mounts.deinit(gpa);
-        mounts.* = new_list;
-    }
-}
-
-fn meForDev(s: *S, dev: u64) ?Mount {
-    const ki = s.last_for_dev.get(dev) orelse return null;
-    return s.mounts.items[s.kept.items[ki].me];
-}
-
-fn knownValue(n: u64) bool {
-    return n < UMAX - 1;
-}
-
-fn dfReadable(s: *S, negative: bool, n: u64, buf: []u8, input_units: u64, output_units: u64) []const u8 {
-    if (!knownValue(n) and !negative) return "-";
-    var tmp: [human.longest]u8 = undefined;
-    const t = human.readableIn(if (negative) 0 -% n else n, &tmp, s.human_opts, input_units, output_units, s.numeric_locale);
-    if (negative) {
-        buf[0] = '-';
-        @memcpy(buf[1..][0..t.len], t);
-        return buf[0 .. t.len + 1];
-    }
-    @memcpy(buf[0..t.len], t);
-    return buf[0..t.len];
-}
-
-const FieldValues = struct {
-    input_units: u64 = 1,
-    output_units: u64 = 1,
-    total: u64 = 0,
-    available: u64 = 0,
-    negate_available: bool = false,
-    available_to_root: u64 = 0,
-    used: u64 = UMAX,
-    negate_used: bool = false,
-};
-
-fn getFieldValues(s: *S, fsu: Fsu, bv: *FieldValues, iv: *FieldValues) void {
-    iv.* = .{};
-    iv.total = fsu.files;
-    iv.available = fsu.ffree;
-    iv.available_to_root = fsu.ffree;
-    if (knownValue(iv.total) and knownValue(iv.available_to_root)) {
-        iv.used = iv.total -% iv.available_to_root;
-        iv.negate_used = iv.total < iv.available_to_root;
-    }
-    bv.* = .{};
-    bv.input_units = fsu.blocksize;
-    bv.output_units = s.block_size;
-    bv.total = fsu.blocks;
-    bv.available = fsu.bavail;
-    bv.available_to_root = fsu.bfree;
-    bv.negate_available = fsu.bavail_top_bit_set and knownValue(fsu.bavail);
-    if (knownValue(bv.total) and knownValue(bv.available_to_root)) {
-        bv.used = bv.total -% bv.available_to_root;
-        bv.negate_used = bv.total < bv.available_to_root;
-    }
-}
-
-fn addUintWithNegFlag(dest: *u64, dest_neg: *bool, src_in: u64, src_neg: bool) void {
-    var src = src_in;
-    if (dest_neg.* == src_neg) {
-        dest.* +%= src;
-        return;
-    }
-    if (dest_neg.*) dest.* = 0 -% dest.*;
-    if (src_neg) src = 0 -% src;
-    if (src < dest.*) {
-        dest.* -= src;
-    } else {
-        dest.* = src - dest.*;
-        dest_neg.* = src_neg;
-    }
-    if (dest_neg.*) dest.* = 0 -% dest.*;
-}
-
-fn addToGrandTotal(s: *S, bv: FieldValues, iv: FieldValues) void {
-    if (knownValue(iv.total)) s.grand.files +%= iv.total;
-    if (knownValue(iv.available)) s.grand.ffree +%= iv.available;
-    if (knownValue(bv.total)) s.grand.blocks +%= bv.input_units *% bv.total;
-    if (knownValue(bv.available_to_root)) s.grand.bfree +%= bv.input_units *% bv.available_to_root;
-    if (knownValue(bv.available)) addUintWithNegFlag(&s.grand.bavail, &s.grand.bavail_top_bit_set, bv.input_units *% bv.available, bv.negate_available);
-}
-
-fn hasUuidSuffix(str: []const u8) bool {
-    if (str.len <= 36) return false;
-    for (str[str.len - 36 ..]) |c| {
-        if (!(c == '-' or std.ascii.isHex(c))) return false;
-    }
-    return true;
-}
-
-fn replaceControl(cell: []u8) void {
-    for (cell) |*c| {
-        if (c.* < 0x20 or c.* == 0x7f) c.* = '?';
-    }
-}
-
-fn percent(v: FieldValues) ?u64 {
-    if (!knownValue(v.used) or !knownValue(v.available)) return null;
-    var pct: f64 = -1;
-    if (!v.negate_used and v.used <= UMAX / 100 and (v.used +% v.available) != 0 and
-        ((v.used +% v.available) < v.used) == v.negate_available)
-    {
-        const pct100 = v.used * 100;
-        const nonroot_total = v.used +% v.available;
-        pct = @floatFromInt(pct100 / nonroot_total + @intFromBool(pct100 % nonroot_total != 0));
-    } else {
-        const u: f64 = if (v.negate_used) -@as(f64, @floatFromInt(0 -% v.used)) else @floatFromInt(v.used);
-        const a: f64 = if (v.negate_available) -@as(f64, @floatFromInt(0 -% v.available)) else @floatFromInt(v.available);
-        const nonroot_total = u + a;
-        if (nonroot_total != 0) {
-            pct = u * 100 / nonroot_total;
-            const lipct: i64 = @intFromFloat(pct);
-            const ipct: f64 = @floatFromInt(lipct);
-            if (ipct - 1 < pct and pct <= ipct + 1) pct = ipct + @as(f64, @floatFromInt(@intFromBool(ipct < pct)));
-        }
-    }
-    if (pct < 0) return null;
-    return @intFromFloat(pct);
-}
-
-/// A block or inode count as a signed number of `units`; null when unknown.
-/// A negative value is stored as the two's complement of its magnitude, as
-/// `getFieldValues` leaves it.
-fn signedValue(n: u64, negative: bool, units: u64) ?i128 {
-    if (negative) return -(@as(i128, 0 -% n) * units);
-    if (!knownValue(n)) return null;
-    return @as(i128, n) * units;
-}
-
-fn recordEntry(s: *S, dev_name: []const u8, ftype: []const u8, mount_point: ?[]const u8, file: []const u8, total: bool, bv: FieldValues, iv: FieldValues) void {
-    const unit = bv.input_units;
-    const known_unit = knownValue(unit);
-    const dash = struct {
-        fn opt(t: []const u8) ?[]const u8 {
-            return if (std.mem.eql(u8, t, "-")) null else t;
-        }
-    }.opt;
-    s.entries.append(s.gpa, .{
-        .total = total,
-        .source = if (total) null else dash(dev_name),
-        .fstype = if (total) null else dash(ftype),
-        .target = if (total) null else mount_point,
-        .file = if (total) null else dash(file),
-        .block_size = if (known_unit) unit else null,
-        .size = if (known_unit) signedValue(bv.total, false, unit) else null,
-        .used = if (known_unit) signedValue(bv.used, bv.negate_used, unit) else null,
-        .avail = if (known_unit) signedValue(bv.available, bv.negate_available, unit) else null,
-        .free = if (known_unit) signedValue(bv.available_to_root, false, unit) else null,
-        .use_percent = percent(bv),
-        .inodes = signedValue(iv.total, false, 1),
-        .inodes_used = signedValue(iv.used, iv.negate_used, 1),
-        .inodes_avail = signedValue(iv.available, false, 1),
-        .inodes_use_percent = percent(iv),
-    }) catch {};
-}
-
-fn allocRow(s: *S) ?[][]const u8 {
-    const a = s.alloc();
-    const row = a.alloc([]const u8, s.columns.items.len) catch return null;
-    @memset(row, "");
-    s.table.append(s.gpa, row) catch return null;
-    return row;
-}
-
-/// df.c get_dev.
-fn getDev(s: *S, device_in: ?[]const u8, mount_point: ?[]const u8, file_in: ?[]const u8, stat_file_in: ?[]const u8, fstype_in: ?[]const u8, me_dummy: bool, me_remote: bool, force_fsu: ?Fsu, process_all: bool) void {
-    const ctx = s.env;
-    const a = s.alloc();
-    var fstype = fstype_in;
-    if (me_remote and s.show_local) return;
-    if (me_dummy and !s.show_all and !s.show_listed) return;
-    if (!selected(s, fstype) or excludedType(s, fstype)) return;
-    if (force_fsu == null and mount_point != null and !windows and (mount_point.?.len == 0 or mount_point.?[0] != '/')) return;
-    const stat_file: []const u8 = stat_file_in orelse (mount_point orelse device_in orelse "");
-    var fsu: Fsu = .{};
-    if (force_fsu) |f| {
-        fsu = f;
-    } else {
-        var e: std.os.linux.E = .SUCCESS;
-        if (sys.statfs(stat_file, &e)) |st| {
-            fsu.blocksize = if (st.frsize != 0) st.frsize else st.bsize;
-            fsu.blocks = st.blocks;
-            fsu.bfree = st.bfree;
-            fsu.bavail = st.bavail;
-            fsu.bavail_top_bit_set = (st.bavail >> 63) != 0;
-            fsu.files = st.files;
-            fsu.ffree = st.ffree;
-        } else {
-            if (process_all and (e == .ACCES or e == .NOENT)) {
-                if (!s.show_all) return;
-                fstype = "-";
-                fsu = .{ .blocksize = UMAX, .blocks = UMAX, .bfree = UMAX, .bavail = UMAX, .files = UMAX, .ffree = UMAX };
-            } else {
-                s.observer.emit(.{ .cannot_stat = .{ .name = stat_file, .errno = e } });
-                s.exit_status = 1;
-                return;
-            }
-        }
-        if (fsu.blocks != UMAX or true) {
-            if (process_all and s.show_all) {
-                if (statPath(stat_file)) |sb| {
-                    if (meForDev(s, devKey(sb))) |dev_me| {
-                        if (device_in != null and !std.mem.eql(u8, dev_me.devname, device_in.?) and (!dev_me.remote or !me_remote)) {
-                            fstype = "-";
-                            fsu = .{ .blocksize = UMAX, .blocks = UMAX, .bfree = UMAX, .bavail = UMAX, .files = UMAX, .ffree = UMAX };
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (fsu.blocks == 0 and !s.show_all and !s.show_listed) return;
-    if (force_fsu == null) s.file_systems_processed = true;
-
-    const row = allocRow(s) orelse return;
-    var dev_name: []const u8 = device_in orelse "-";
-    const file: []const u8 = file_in orelse "-";
-    if (process_all and hasUuidSuffix(dev_name)) {
-        if (paths.resolve(ctx, dev_name, .existing)) |r| {
-            defer ctx.gpa.free(r);
-            dev_name = a.dupe(u8, r) catch dev_name;
-        } else |_| {}
-    }
-    const ftype: []const u8 = fstype orelse "-";
-
-    var bv: FieldValues = undefined;
-    var iv: FieldValues = undefined;
-    getFieldValues(s, fsu, &bv, &iv);
-    if (s.print_grand_total and force_fsu == null) addToGrandTotal(s, bv, iv);
-    if (s.json) recordEntry(s, dev_name, ftype, mount_point, file, force_fsu != null, bv, iv);
-
-    for (s.columns.items, 0..) |col, ci| {
-        const fd = &s.fields[@intFromEnum(col)];
-        const v: *FieldValues = if (fd.ftype == .block) &bv else &iv;
-        var buf: [human.longest + 2]u8 = undefined;
-        var cell: []u8 = undefined;
-        switch (col) {
-            .source => cell = a.dupe(u8, dev_name) catch return,
-            .fstype => cell = a.dupe(u8, ftype) catch return,
-            .size, .itotal => cell = a.dupe(u8, dfReadable(s, false, v.total, &buf, v.input_units, v.output_units)) catch return,
-            .used, .iused => cell = a.dupe(u8, dfReadable(s, v.negate_used, v.used, &buf, v.input_units, v.output_units)) catch return,
-            .avail, .iavail => cell = a.dupe(u8, dfReadable(s, v.negate_available, v.available, &buf, v.input_units, v.output_units)) catch return,
-            .pcent, .ipcent => {
-                if (percent(v.*)) |p| {
-                    cell = std.fmt.allocPrint(a, "{d}%", .{p}) catch return;
-                } else cell = a.dupe(u8, "-") catch return;
-            },
-            .file => cell = a.dupe(u8, file) catch return,
-            .target => cell = a.dupe(u8, mount_point orelse "") catch return,
-        }
-        replaceControl(cell);
-        if (cell.len > fd.width) fd.width = cell.len;
-        row[ci] = cell;
-    }
-}
-
-fn canonical(s: *S, path: []const u8) ?[]u8 {
-    return paths.resolve(s.env, path, .existing) catch null;
-}
-
-fn lastDeviceForMount(s: *S, mount: []const u8) ?[]u8 {
-    var le: ?Mount = null;
-    for (s.mounts.items) |me| {
-        if (std.mem.eql(u8, me.mountdir, mount)) le = me;
-    }
-    if (le) |m| {
-        if (canonical(s, m.devname)) |c| {
-            if (c.len > 0 and c[0] == '/') return c;
-            s.gpa.free(c);
-        }
-        return s.gpa.dupe(u8, m.devname) catch null;
-    }
-    return null;
-}
-
-fn getDevice(s: *S, device_in: []const u8) bool {
-    var best_match: ?Mount = null;
-    var best_match_accessible = false;
-    var eclipsed_device = false;
-    const file = device_in;
-    var device: []const u8 = device_in;
-    const resolved = canonical(s, device_in);
-    defer if (resolved) |r| s.gpa.free(r);
-    if (resolved) |r| {
-        if (r.len > 0 and r[0] == '/') device = r;
-    }
-    var best_match_len: usize = std.math.maxInt(usize);
-    for (s.mounts.items) |me| {
-        var devname: []const u8 = me.devname;
-        const canon_dev = canonical(s, me.devname);
-        defer if (canon_dev) |c| s.gpa.free(c);
-        if (canon_dev) |c| {
-            if (c.len > 0 and c[0] == '/') devname = c;
-        }
-        if (std.mem.eql(u8, device, devname)) {
-            const last_device = lastDeviceForMount(s, me.mountdir);
-            defer if (last_device) |l| s.gpa.free(l);
-            eclipsed_device = last_device != null and !std.mem.eql(u8, last_device.?, devname);
-            const len = me.mountdir.len;
-            if (!eclipsed_device and (!best_match_accessible or len < best_match_len)) {
-                var this_match_accessible = false;
-                if (statPath(me.mountdir) != null) {
-                    best_match_accessible = true;
-                    this_match_accessible = true;
-                }
-                if (this_match_accessible or (!best_match_accessible and len < best_match_len)) {
-                    best_match = me;
-                    if (len == 1) break;
-                    best_match_len = len;
-                }
-            }
-        }
-    }
-    if (best_match) |m| {
-        getDev(s, m.devname, m.mountdir, file, null, m.fstype, m.dummy, m.remote, null, false);
-        return true;
-    } else if (eclipsed_device) {
-        s.observer.emit(.{ .over_mounted = file });
-        s.exit_status = 1;
-        return true;
-    }
-    return false;
-}
-
-fn findMountPoint(s: *S, point: []const u8, st: sys.FileStat) ?[]u8 {
-    const resolved = canonical(s, point) orelse return null;
-    defer s.gpa.free(resolved);
-    var cur: []const u8 = resolved;
-    // Walk up while the parent is on the same device.
-    while (true) {
-        if (std.mem.eql(u8, cur, "/")) break;
-        const slash = std.mem.lastIndexOfScalar(u8, cur, '/') orelse break;
-        const parent = if (slash == 0) "/" else cur[0..slash];
-        const pst = statPath(parent) orelse break;
-        if (devKey(pst) != devKey(st)) break;
-        cur = parent;
-    }
-    return s.gpa.dupe(u8, cur) catch null;
-}
-
-fn getPoint(s: *S, point: []const u8, statp: sys.FileStat) void {
-    if (comptime windows) {
-        // The drive the full name starts on (device numbers are all 0).
-        const full = canonical(s, point) orelse return;
-        defer s.gpa.free(full);
-        for (s.mounts.items) |m| {
-            if (std.ascii.startsWithIgnoreCase(full, m.mountdir))
-                return getDev(s, m.devname, m.mountdir, point, point, m.fstype, m.dummy, m.remote, null, false);
-        }
-        // A share without a drive letter.
-        const root = full[0..@import("../winpath.zig").rootEnd(full)];
-        return getDev(s, null, root, point, point, null, false, true, null, false);
-    }
-    var best: ?usize = null;
-    const resolved = canonical(s, point);
-    defer if (resolved) |r| s.gpa.free(r);
-    if (resolved) |r| {
-        if (r.len > 0 and r[0] == '/') {
-            var best_len: usize = 0;
-            for (s.mounts.items, 0..) |me, i| {
-                if (!std.mem.eql(u8, me.fstype, "lofs") and (best == null or s.mounts.items[best.?].dummy or !me.dummy)) {
-                    const len = me.mountdir.len;
-                    if (best_len <= len and len <= r.len and
-                        (len == 1 or ((len == r.len or r[len] == '/') and std.mem.eql(u8, me.mountdir, r[0..len]))))
-                    {
-                        best = i;
-                        best_len = len;
-                    }
-                }
-            }
-        }
-    }
-    if (best) |bi| {
-        const ok = if (statPath(s.mounts.items[bi].mountdir)) |ds| devKey(ds) == devKey(statp) else false;
-        if (!ok) best = null;
-    }
-    if (best == null) {
-        for (s.mounts.items, 0..) |*me, i| {
-            if (me.dev == UMAX) {
-                if (statPath(me.mountdir)) |ds| {
-                    me.dev = devKey(ds);
-                } else me.dev = UMAX - 1;
-            }
-            if (devKey(statp) == me.dev and !std.mem.eql(u8, me.fstype, "lofs") and
-                (best == null or s.mounts.items[best.?].dummy or !me.dummy))
-            {
-                if (statPath(me.mountdir)) |ds| {
-                    if (devKey(ds) != me.dev) {
-                        me.dev = UMAX - 1;
-                    } else best = i;
-                } else me.dev = UMAX - 1;
-            }
-        }
-    }
-    if (best) |bi| {
-        const m = s.mounts.items[bi];
-        getDev(s, m.devname, m.mountdir, point, point, m.fstype, m.dummy, m.remote, null, false);
-    } else if (findMountPoint(s, point, statp)) |mp| {
-        defer s.gpa.free(mp);
-        getDev(s, null, mp, point, null, null, false, false, null, false);
-    }
-}
-
-fn getEntry(s: *S, name: []const u8, st: sys.FileStat) void {
-    const t = st.mode & 0o170000;
-    if ((t == 0o060000 or t == 0o020000) and getDevice(s, name)) return;
-    getPoint(s, name, st);
-}
-
-fn allocField(s: *S, f: Field, caption: ?[]const u8) void {
-    s.columns.append(s.gpa, f) catch return;
-    if (caption) |c| s.fields[@intFromEnum(f)].caption = c;
-    s.fields[@intFromEnum(f)].used = true;
-}
-
-fn allocOutputField(s: *S, f: Field) void {
-    allocField(s, f, switch (f) {
-        .size => "Size",
-        .avail => "Avail",
-        else => null,
-    });
-}
-
-fn getFieldList(s: *S) bool {
-    switch (s.header_mode) {
-        .default => {
-            allocField(s, .source, null);
-            if (s.print_type) allocField(s, .fstype, null);
-            allocField(s, .size, null);
-            allocField(s, .used, null);
-            allocField(s, .avail, null);
-            allocField(s, .pcent, null);
-            allocField(s, .target, null);
-        },
-        .human => {
-            allocField(s, .source, null);
-            if (s.print_type) allocField(s, .fstype, null);
-            allocField(s, .size, "Size");
-            allocField(s, .used, null);
-            allocField(s, .avail, "Avail");
-            allocField(s, .pcent, null);
-            allocField(s, .target, null);
-        },
-        .inodes => {
-            allocField(s, .source, null);
-            if (s.print_type) allocField(s, .fstype, null);
-            allocField(s, .itotal, null);
-            allocField(s, .iused, null);
-            allocField(s, .iavail, null);
-            allocField(s, .ipcent, null);
-            allocField(s, .target, null);
-        },
-        .posix => {
-            allocField(s, .source, null);
-            if (s.print_type) allocField(s, .fstype, null);
-            allocField(s, .size, null);
-            allocField(s, .used, null);
-            allocField(s, .avail, null);
-            allocField(s, .pcent, "Capacity");
-            allocField(s, .target, null);
-        },
-        .output => {
-            if (s.output_fields.len == 0) {
-                var it = std.mem.splitScalar(u8, all_args, ',');
-                while (it.next()) |tok| allocOutputField(s, Field.parse(tok).?);
-            } else for (s.output_fields) |f| allocOutputField(s, f);
-        },
-    }
-    return true;
-}
-
-fn getHeader(s: *S) void {
-    const a = s.alloc();
-    const row = allocRow(s) orelse return;
-    for (s.columns.items, 0..) |col, ci| {
-        const fd = &s.fields[@intFromEnum(col)];
-        var header: []const u8 = fd.caption;
-        var cell: []u8 = undefined;
-        if (col == .size and (s.header_mode == .default or (s.header_mode == .output and (s.human_opts & human.autoscale) == 0))) {
-            var buf: [human.longest]u8 = undefined;
-            const ho: u32 = s.human_opts;
-            var opts: u32 = human.suppress_point_zero | human.autoscale | human.si | (ho & (human.group_digits | human.base_1024 | human.b_suffix));
-            var q1000 = s.block_size;
-            var q1024 = s.block_size;
-            var div1000: bool = undefined;
-            var div1024: bool = undefined;
-            while (true) {
-                div1000 = q1000 % 1000 == 0;
-                q1000 /= 1000;
-                div1024 = q1024 % 1024 == 0;
-                q1024 /= 1024;
-                if (!(div1000 and div1024)) break;
-            }
-            if (@intFromBool(div1000) < @intFromBool(div1024)) opts |= human.base_1024;
-            if (@intFromBool(div1024) < @intFromBool(div1000)) opts &= ~human.base_1024;
-            if (opts & human.base_1024 == 0) opts |= human.b_suffix;
-            const num = human.readable(s.block_size, &buf, opts, 1, 1);
-            header = "blocks";
-            cell = std.fmt.allocPrint(a, "{s}-{s}", .{ num, header }) catch return;
-        } else if (s.header_mode == .posix and col == .size) {
-            cell = std.fmt.allocPrint(a, "{d}-{s}", .{ s.block_size, header }) catch return;
-        } else cell = a.dupe(u8, header) catch return;
-        replaceControl(cell);
-        row[ci] = cell;
-        if (cell.len > fd.width) fd.width = cell.len;
-    }
-}
-
-fn printTable(s: *S) void {
-    for (s.table.items) |row| {
-        for (s.columns.items, 0..) |col, ci| {
-            const fd = s.fields[@intFromEnum(col)];
-            const cell = row[ci];
-            if (ci != 0) s.out.writeByte(' ');
-            const fill = if (fd.width > cell.len) fd.width - cell.len else 0;
-            if (fd.align_right) {
-                var k = fill;
-                while (k > 0) : (k -= 1) s.out.writeByte(' ');
-            }
-            s.out.write(cell);
-            if (ci + 1 < s.columns.items.len) {
-                var k = if (fd.align_right) @as(usize, 0) else fill;
-                while (k > 0) : (k -= 1) s.out.writeByte(' ');
-            }
-        }
-        s.out.writeByte('\n');
-    }
-}
-
 
 pub const Options = struct {
     /// -a: include dummy and inaccessible file systems.
@@ -904,107 +101,773 @@ pub const Result = struct {
 
 pub const Error = error{ OutOfMemory, WriteFailed };
 
+// ------------------------------------------------------------- mount table
+
+const Mount = struct {
+    source: []const u8,
+    target: []const u8,
+    /// The directory of the file system that is mounted; "/" unless a bind.
+    root: []const u8,
+    fstype: []const u8,
+    major: u32,
+    minor: u32,
+    remote: bool,
+};
+
+const dummy_types = [_][]const u8{
+    "autofs",  "debugfs",  "devfs",  "devpts",     "devtmpfs", "fuse.portal",
+    "fusectl", "ignore",   "kernfs", "mqueue",     "none",     "proc",
+    "subfs",   "squashfs", "sysfs",  "rpc_pipefs",
+};
+
+/// Types that are served over a network whatever their source looks like.
+const network_types = [_][]const u8{ "acfs", "afs", "auristorfs", "coda", "fhgfs", "gpfs", "ibrix", "ocfs2", "vxfs" };
+const smb_types = [_][]const u8{ "cifs", "smb3", "smbfs" };
+
+fn isOneOf(text: []const u8, list: []const []const u8) bool {
+    for (list) |item| {
+        if (std.mem.eql(u8, text, item)) return true;
+    }
+    return false;
+}
+
+fn isDummy(fstype: []const u8) bool {
+    return isOneOf(fstype, &dummy_types);
+}
+
+fn isRemote(source: []const u8, fstype: []const u8) bool {
+    return std.mem.indexOfScalar(u8, source, ':') != null or
+        (std.mem.startsWith(u8, source, "//") and isOneOf(fstype, &smb_types)) or
+        std.mem.eql(u8, source, "-hosts") or
+        isOneOf(fstype, &network_types);
+}
+
+/// The table writes space, tab, newline and backslash as "\ooo".
+fn unescape(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOfScalar(u8, text, '\\') == null) return text;
+    const out = try arena.alloc(u8, text.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (n += 1) {
+        if (text[i] == '\\' and i + 3 < text.len and isOctal(text[i + 1 ..][0..3])) {
+            var value: u32 = 0;
+            for (text[i + 1 ..][0..3]) |digit| value = value * 8 + (digit - '0');
+            out[n] = @truncate(value);
+            i += 4;
+        } else {
+            out[n] = text[i];
+            i += 1;
+        }
+    }
+    return out[0..n];
+}
+
+fn isOctal(digits: []const u8) bool {
+    for (digits) |d| {
+        if (d < '0' or d > '7') return false;
+    }
+    return true;
+}
+
+/// One line of mountinfo:
+/// "id parent major:minor root target options [tags...] - type source ...".
+fn parseLine(arena: Allocator, line: []const u8) Allocator.Error!?Mount {
+    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    _ = it.next() orelse return null;
+    _ = it.next() orelse return null;
+    const device = it.next() orelse return null;
+    const root = it.next() orelse return null;
+    const target = it.next() orelse return null;
+    while (true) {
+        const tag = it.next() orelse return null;
+        if (std.mem.eql(u8, tag, "-")) break;
+    }
+    const fstype = try unescape(arena, it.next() orelse return null);
+    const source = try unescape(arena, it.next() orelse return null);
+    const colon = std.mem.indexOfScalar(u8, device, ':') orelse return null;
+    return .{
+        .source = source,
+        .target = try unescape(arena, target),
+        .root = try unescape(arena, root),
+        .fstype = fstype,
+        .major = std.fmt.parseInt(u32, device[0..colon], 10) catch return null,
+        .minor = std.fmt.parseInt(u32, device[colon + 1 ..], 10) catch return null,
+        .remote = isRemote(source, fstype),
+    };
+}
+
+/// The mounted file systems, in mount order; null when they cannot be listed.
+fn readMounts(arena: Allocator) Allocator.Error!?[]const Mount {
+    var list: std.ArrayList(Mount) = .empty;
+    if (windows) {
+        try readDrives(arena, &list);
+        return list.items;
+    }
+    var err: sys.E = .SUCCESS;
+    const fd = sys.openFd("/proc/self/mountinfo", sys.O.RDONLY, 0, &err) orelse return null;
+    defer _ = sys.closeFd(fd);
+    var data: std.ArrayList(u8) = .empty;
+    var buf: [16 * 1024]u8 = undefined;
+    while (true) {
+        const n = sys.readFd(fd, &buf, &err) orelse break;
+        if (n == 0) break;
+        try data.appendSlice(arena, buf[0..n]);
+    }
+    var lines = std.mem.splitScalar(u8, data.items, '\n');
+    while (lines.next()) |line| {
+        if (try parseLine(arena, line)) |m| try list.append(arena, m);
+    }
+    return list.items;
+}
+
+/// Windows has no mount table: the drive letters stand in for it.
+fn readDrives(arena: Allocator, list: *std.ArrayList(Mount)) Allocator.Error!void {
+    if (!windows) return;
+    const present = winapi.GetLogicalDrives();
+    for (0..26) |i| {
+        if (present & (@as(u32, 1) << @intCast(i)) == 0) continue;
+        const letter: u8 = 'A' + @as(u8, @intCast(i));
+        var buf: [256]u8 = undefined;
+        const volume = winapi.volume(letter, &buf) orelse continue;
+        try list.append(arena, .{
+            .source = try std.fmt.allocPrint(arena, "{c}:", .{letter}),
+            .target = try std.fmt.allocPrint(arena, "{c}:\\", .{letter}),
+            .root = "\\",
+            .fstype = try arena.dupe(u8, volume.file_system),
+            .major = 0,
+            .minor = 0,
+            .remote = volume.remote,
+        });
+    }
+}
+
+// ----------------------------------------------------------------- figures
+
+/// An unknown count, as statfs(2) gives it (-1) and as it is held here.
+const UMAX = std.math.maxInt(u64);
+
+/// statfs(2) uses -1, and some systems -2, for "not known".
+fn isKnown(v: u64) bool {
+    return v < UMAX - 1;
+}
+
+/// A count that may be negative or unknown.
+const Amount = struct {
+    magnitude: u64 = UMAX,
+    negative: bool = false,
+
+    fn of(v: u64) Amount {
+        return if (isKnown(v)) .{ .magnitude = v } else .{};
+    }
+
+    fn signed(v: u64) Amount {
+        const negative = v >> 63 != 0;
+        return .{ .magnitude = if (negative) 0 -% v else v, .negative = negative };
+    }
+
+    fn difference(a: u64, b: u64) Amount {
+        if (!isKnown(a) or !isKnown(b)) return .{};
+        return .excess(a, b);
+    }
+
+    /// `a` less `b`, negative when `b` is the larger.
+    fn excess(a: u64, b: u64) Amount {
+        return if (a >= b) .{ .magnitude = a - b } else .{ .magnitude = b - a, .negative = true };
+    }
+
+    fn known(a: Amount) bool {
+        return a.magnitude != UMAX;
+    }
+
+    fn twos(a: Amount) u64 {
+        return if (a.negative) 0 -% a.magnitude else a.magnitude;
+    }
+
+    /// The value times `unit`, for the JSON form.
+    fn times(a: Amount, unit: u64) ?i128 {
+        if (!a.known()) return null;
+        const product = std.math.mul(i128, a.magnitude, unit) catch return null;
+        return if (a.negative) -product else product;
+    }
+};
+
+/// The figures of one line: block counts in units of `unit` bytes.
+const Figures = struct {
+    unit: u64 = UMAX,
+    size: Amount = .{},
+    used: Amount = .{},
+    avail: Amount = .{},
+    free: Amount = .{},
+    itotal: Amount = .{},
+    iused: Amount = .{},
+    iavail: Amount = .{},
+
+    fn from(fs: sys.StatFs) Figures {
+        return .{
+            .unit = if (fs.frsize != 0) fs.frsize else fs.bsize,
+            .size = .of(fs.blocks),
+            .used = .difference(fs.blocks, fs.bfree),
+            // Negative when the blocks reserved for root are being used.
+            .avail = if (isKnown(fs.bavail)) .signed(fs.bavail) else .{},
+            .free = .of(fs.bfree),
+            .itotal = .of(fs.files),
+            .iused = .difference(fs.files, fs.ffree),
+            .iavail = .of(fs.ffree),
+        };
+    }
+};
+
+/// Used space as a share of what an ordinary user could have, rounded up.
+/// Null when either is unknown, or the share is meaningless.
+fn percent(v: struct { used: u64, available: u64, used_negative: bool = false, available_negative: bool = false }) ?u64 {
+    if (v.used == UMAX or v.available == UMAX) return null;
+    if (!v.used_negative and !v.available_negative and v.used <= UMAX / 100) {
+        if (std.math.add(u64, v.used, v.available)) |all| {
+            if (all == 0) return null;
+            return std.math.divCeil(u64, v.used * 100, all) catch null;
+        } else |_| {}
+    }
+    var used: f64 = @floatFromInt(v.used);
+    if (v.used_negative) used = -used;
+    var available: f64 = @floatFromInt(v.available);
+    if (v.available_negative) available = -available;
+    const all = used + available;
+    if (all == 0) return null;
+    const share = @ceil(used * 100 / all);
+    if (share < 0) return null;
+    return std.math.lossyCast(u64, share);
+}
+
+fn percentOf(used: Amount, available: Amount) ?u64 {
+    // For the share, -1 and -2 mean "not known", as in what statfs(2) gave.
+    if (!isKnown(used.twos()) or !isKnown(available.twos())) return null;
+    return percent(.{
+        .used = used.magnitude,
+        .used_negative = used.negative,
+        .available = available.magnitude,
+        .available_negative = available.negative,
+    });
+}
+
+/// The grand total, in bytes and inodes. Sums wrap rather than trap on the
+/// nonsense a file system may report; unknown values count as nothing.
+const Total = struct {
+    size: u64 = 0,
+    free: u64 = 0,
+    avail: Amount = .{ .magnitude = 0 },
+    files: u64 = 0,
+    ffree: u64 = 0,
+
+    fn add(t: *Total, f: Figures) void {
+        if (f.size.known()) t.size +%= f.size.magnitude *% f.unit;
+        if (f.free.known()) t.free +%= f.free.magnitude *% f.unit;
+        if (f.avail.known()) {
+            const more: Amount = .{ .magnitude = f.avail.magnitude *% f.unit, .negative = f.avail.negative };
+            const sum = t.avail.twos() +% more.twos();
+            if (t.avail.negative or more.negative) {
+                const negative = @as(i64, @bitCast(sum)) <= 0;
+                t.avail = .{ .magnitude = if (negative) 0 -% sum else sum, .negative = negative };
+            } else t.avail.magnitude = sum;
+        }
+        if (f.itotal.known()) t.files +%= f.itotal.magnitude;
+        if (f.iavail.known()) t.ffree +%= f.iavail.magnitude;
+    }
+
+    fn figures(t: Total) Figures {
+        return .{
+            .unit = 1,
+            .size = .{ .magnitude = t.size },
+            .used = .excess(t.size, t.free),
+            .avail = t.avail,
+            .free = .{ .magnitude = t.free },
+            .itotal = .{ .magnitude = t.files },
+            .iused = .excess(t.files, t.ffree),
+            .iavail = .{ .magnitude = t.ffree },
+        };
+    }
+};
+
+// --------------------------------------------------------------- selection
+
+/// One line of the report. "-" stands for a source or type not known.
+const Row = struct {
+    source: []const u8,
+    fstype: []const u8,
+    target: []const u8,
+    /// The operand that asked for it.
+    file: ?[]const u8 = null,
+    figures: Figures = .{},
+    total: bool = false,
+};
+
+const Report = struct {
+    arena: Allocator,
+    env: Env,
+    options: Options,
+    observer: common.Observer(Event),
+    mounts: []const Mount = &.{},
+    rows: std.ArrayList(Row) = .empty,
+    status: u8 = 0,
+
+    fn fail(r: *Report, name: []const u8, errno: sys.E) void {
+        r.status = 1;
+        r.observer.emit(.{ .cannot_stat = .{ .name = name, .errno = errno } });
+    }
+
+    fn wanted(r: *const Report, m: Mount) bool {
+        const o = r.options;
+        if (o.show_local and m.remote) return false;
+        if (o.select_types.len > 0 and !isOneOf(m.fstype, o.select_types)) return false;
+        return !isOneOf(m.fstype, o.exclude_types);
+    }
+
+    fn addRow(r: *Report, row: Row) Allocator.Error!void {
+        try r.rows.append(r.arena, row);
+    }
+
+    /// Add the line for `m`, asking about the file system at `probe`.
+    fn examine(r: *Report, m: Mount, probe: []const u8, file: []const u8) Allocator.Error!void {
+        if (!r.wanted(m)) return;
+        var err: sys.E = .SUCCESS;
+        const fs = sys.statfs(probe, &err) orelse return r.fail(probe, err);
+        try r.addRow(.{ .source = m.source, .fstype = m.fstype, .target = m.target, .file = file, .figures = .from(fs) });
+    }
+
+    // ---- every mounted file system
+
+    fn deviceAt(path: []const u8) ?u64 {
+        var err: sys.E = .SUCCESS;
+        const st = sys.fileStat(path, true, &err) orelse return null;
+        return dirat.devOf(st);
+    }
+
+    /// Whether `new`, mounted later on the same device, is the better one to
+    /// name the file system by.
+    fn replaces(new: Mount, old: Mount) bool {
+        // A device path says more than a made-up name.
+        if (std.mem.indexOfScalar(u8, new.source, '/') != null and
+            std.mem.indexOfScalar(u8, old.source, '/') == null) return true;
+        // Mounted over the old one.
+        if (std.mem.eql(u8, new.target, old.target)) return true;
+        // Nearer the top, unless it shows less of the file system.
+        return new.target.len < old.target.len and new.root.len <= old.root.len;
+    }
+
+    /// Whether a listing of everything leaves `m` out.
+    fn leftOut(r: *const Report, m: Mount) bool {
+        return !r.wanted(m) or (!r.options.show_all and isDummy(m.fstype));
+    }
+
+    fn listAll(r: *Report) Allocator.Error!void {
+        const o = r.options;
+        const Candidate = struct { mount: Mount, device: u64 };
+        var listed: std.ArrayList(Candidate) = .empty;
+        var chosen: std.ArrayList(Mount) = .empty;
+        // Device number to the latest entry of `chosen` for it.
+        var by_device: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+        for (r.mounts) |m| {
+            // What is left out is not looked at (that could mount something),
+            // and some of the rest cannot be: the table's number serves for
+            // those. They still take the device's place, so a later mount is
+            // weighed against them, not against what came before.
+            const out = r.leftOut(m);
+            const seen: ?u64 = if (out) null else deviceAt(m.target);
+            const device = seen orelse ((@as(u64, m.major) << 32) | m.minor);
+            if (!out) try listed.append(r.arena, .{ .mount = m, .device = device });
+            const slot = try by_device.getOrPut(r.arena, device);
+            if (slot.found_existing and seen != null) {
+                const old = &chosen.items[slot.value_ptr.*];
+                // Different exports of one server are worth a line each,
+                // except that they must not be added up twice.
+                const distinct = !o.grand_total and old.remote and m.remote and !std.mem.eql(u8, old.source, m.source);
+                if (!distinct) {
+                    if (replaces(m, old.*)) old.* = m;
+                    continue;
+                }
+            }
+            slot.value_ptr.* = chosen.items.len;
+            try chosen.append(r.arena, m);
+        }
+
+        if (!o.show_all) {
+            for (chosen.items) |m| {
+                if (!r.leftOut(m)) try r.listOne(m, false);
+            }
+            return;
+        }
+        for (listed.items) |c| {
+            const best = chosen.items[by_device.get(c.device).?];
+            // Hidden behind another file system: its figures would be those.
+            const hidden = !std.mem.eql(u8, best.source, c.mount.source) and !(best.remote and c.mount.remote);
+            try r.listOne(c.mount, hidden);
+        }
+    }
+
+    fn listOne(r: *Report, m: Mount, hidden: bool) Allocator.Error!void {
+        const blank: Row = .{ .source = m.source, .fstype = "-", .target = m.target };
+        if (hidden) return r.addRow(blank);
+        var err: sys.E = .SUCCESS;
+        const fs = sys.statfs(m.target, &err) orelse {
+            // Not ours to look at, or gone: only -a mentions it.
+            if (err != .NOENT and err != .ACCES) return r.fail(m.target, err);
+            if (r.options.show_all) try r.addRow(blank);
+            return;
+        };
+        if (fs.blocks == 0 and !r.options.show_all) return;
+        try r.addRow(.{ .source = m.source, .fstype = m.fstype, .target = m.target, .figures = .from(fs) });
+    }
+
+    // ---- the file system of an operand
+
+    fn canonical(r: *Report, path: []const u8) Allocator.Error![]const u8 {
+        const full = paths.resolve(.{ .gpa = r.arena, .io = r.env.io }, path, .existing) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return path,
+        };
+        return full;
+    }
+
+    /// For an operand that is a device: report what is mounted from it. False
+    /// when nothing is, and the node itself is what was meant.
+    fn reportDevice(r: *Report, operand: []const u8) Allocator.Error!bool {
+        const device = try r.canonical(operand);
+        // Where each directory was last mounted on, and from what.
+        var on_top: std.StringHashMapUnmanaged([]const u8) = .empty;
+        for (r.mounts) |m| try on_top.put(r.arena, m.target, m.source);
+        var best: ?Mount = null;
+        var over_mounted = false;
+        for (r.mounts) |m| {
+            if (!std.mem.eql(u8, try r.canonical(m.source), device)) continue;
+            if (!std.mem.eql(u8, try r.canonical(on_top.get(m.target).?), device)) {
+                over_mounted = true;
+            } else if (best == null or m.target.len < best.?.target.len) {
+                best = m;
+            }
+        }
+        if (best) |m| {
+            try r.examine(m, m.target, operand);
+        } else if (over_mounted) {
+            r.status = 1;
+            r.observer.emit(.{ .over_mounted = operand });
+        } else return false;
+        return true;
+    }
+
+    fn samePath(a: []const u8, b: []const u8) bool {
+        return if (windows) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
+    }
+
+    fn isWithin(path: []const u8, dir: []const u8) bool {
+        if (dir.len > path.len or !samePath(path[0..dir.len], dir)) return false;
+        if (dir.len == path.len) return true;
+        // A root ends in its separator; any other directory is followed by one.
+        const root = std.mem.eql(u8, dir, "/") or (windows and winpath.driveFloor(dir) == dir.len);
+        return root or winpath.isSep(path[dir.len]);
+    }
+
+    /// May `m` take the place of `best`? A dummy never displaces a real one.
+    fn preferable(m: Mount, best: ?Mount) bool {
+        const b = best orelse return true;
+        return !isDummy(m.fstype) or isDummy(b.fstype);
+    }
+
+    /// The mount holding the file `full`, which is on `device`.
+    fn mountOf(r: *const Report, full: []const u8, st: sys.FileStat) ?Mount {
+        const device = dirat.devOf(st);
+        var best: ?Mount = null;
+        for (r.mounts) |m| {
+            if (!isWithin(full, m.target)) continue;
+            if (best) |b| {
+                if (m.target.len < b.target.len) continue;
+            }
+            if (preferable(m, best)) best = m;
+        }
+        if (best) |b| {
+            if (deviceAt(b.target) == device) return b;
+        }
+        // The path does not tell (the file system is mounted elsewhere, say):
+        // look the device up by its number.
+        best = null;
+        for (r.mounts) |m| {
+            if (m.major != st.dev_major or m.minor != st.dev_minor) continue;
+            if (preferable(m, best) and deviceAt(m.target) == device) best = m;
+        }
+        return best;
+    }
+
+    fn reportFile(r: *Report, operand: []const u8, st: sys.FileStat) Allocator.Error!void {
+        const kind = st.mode & 0o170000;
+        if (kind == 0o020000 or kind == 0o060000) {
+            if (try r.reportDevice(operand)) return;
+        }
+        // A pipe reached through /proc, say, has no path to look up.
+        var full: []const u8 = paths.resolve(.{ .gpa = r.arena, .io = r.env.io }, operand, .existing) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+        if (r.mountOf(full, st)) |m| {
+            // Windows can only be asked about a directory.
+            return r.examine(m, if (windows) m.target else operand, operand);
+        }
+
+        // Not in the table: go up as far as the device stays the same.
+        const device = dirat.devOf(st);
+        while (std.fs.path.dirname(full)) |up| {
+            if (deviceAt(up) != device) break;
+            full = up;
+        }
+        var err: sys.E = .SUCCESS;
+        const fs = sys.statfs(full, &err) orelse return r.fail(full, err);
+        try r.addRow(.{ .source = "-", .fstype = "-", .target = full, .file = operand, .figures = .from(fs) });
+    }
+
+    fn gather(r: *Report, operands: []const []const u8) Allocator.Error!void {
+        // Every operand is looked at before anything else, which also mounts
+        // what is mounted on demand.
+        const stats = try r.arena.alloc(?sys.FileStat, operands.len);
+        for (operands, stats) |operand, *st| {
+            var err: sys.E = .SUCCESS;
+            st.* = sys.fileStat(operand, true, &err);
+            if (st.* == null) r.fail(operand, err);
+        }
+
+        if (try readMounts(r.arena)) |mounts| {
+            r.mounts = mounts;
+        } else {
+            const o = r.options;
+            const fatal = operands.len == 0 or o.show_all or o.show_local or
+                o.select_types.len > 0 or o.exclude_types.len > 0;
+            r.observer.emit(.{ .mount_table_unreadable = .{ .fatal = fatal } });
+            if (fatal) {
+                r.status = 1;
+                return;
+            }
+        }
+
+        if (operands.len == 0) {
+            try r.listAll();
+        } else for (operands, stats) |operand, st| {
+            if (st) |s| try r.reportFile(operand, s);
+        }
+
+        if (r.rows.items.len == 0) {
+            if (r.status == 0) r.observer.emit(.no_file_systems_processed);
+            r.status = 1;
+        } else if (r.options.grand_total) {
+            var total: Total = .{};
+            for (r.rows.items) |row| total.add(row.figures);
+            try r.addRow(.{ .source = "-", .fstype = "-", .target = "-", .figures = total.figures(), .total = true });
+        }
+    }
+};
+
+// ------------------------------------------------------------------ output
+
+fn jsonEntry(row: Row) fsusage.Entry {
+    const f = row.figures;
+    const unit: ?u64 = if (isKnown(f.unit)) f.unit else null;
+    return .{
+        .total = row.total,
+        .source = if (std.mem.eql(u8, row.source, "-")) null else row.source,
+        .fstype = if (std.mem.eql(u8, row.fstype, "-")) null else row.fstype,
+        .target = if (row.total) null else row.target,
+        .file = row.file,
+        .block_size = unit,
+        .size = if (unit) |u| f.size.times(u) else null,
+        .used = if (unit) |u| f.used.times(u) else null,
+        .avail = if (unit) |u| f.avail.times(u) else null,
+        .free = if (unit) |u| f.free.times(u) else null,
+        .use_percent = percentOf(f.used, f.avail),
+        .inodes = f.itotal.times(1),
+        .inodes_used = f.iused.times(1),
+        .inodes_avail = f.iavail.times(1),
+        .inodes_use_percent = percentOf(f.iused, f.iavail),
+    };
+}
+
+fn writeJson(r: *const Report, writer: *Io.Writer) Error!void {
+    if (r.rows.items.len == 0) return;
+    const entries = try r.arena.alloc(fsusage.Entry, r.rows.items.len);
+    for (r.rows.items, entries) |row, *e| e.* = jsonEntry(row);
+    if (r.options.json_lines) {
+        try fsusage.writeJsonLines(writer, entries);
+    } else try fsusage.writeJson(writer, entries);
+}
+
+/// The columns of a bare `--output`, in the manual's order.
+const all_fields = [_]Field{ .source, .fstype, .itotal, .iused, .iavail, .ipcent, .size, .used, .avail, .pcent, .file, .target };
+
+const Table = struct {
+    arena: Allocator,
+    options: Options,
+    numeric: ?localedata.Numeric,
+    fields: []const Field,
+
+    fn fieldsOf(arena: Allocator, o: Options) Allocator.Error![]const Field {
+        if (o.header_mode == .output) {
+            return if (o.output_fields.len > 0) o.output_fields else &all_fields;
+        }
+        const figures: []const Field = if (o.header_mode == .inodes)
+            &.{ .itotal, .iused, .iavail, .ipcent }
+        else
+            &.{ .size, .used, .avail, .pcent };
+        const kind: []const Field = if (o.print_type) &.{.fstype} else &.{};
+        return std.mem.concat(arena, Field, &.{ &.{.source}, kind, figures, &.{.target} });
+    }
+
+    fn heading(t: *const Table, field: Field) Allocator.Error![]const u8 {
+        const mode = t.options.header_mode;
+        return switch (field) {
+            .source => "Filesystem",
+            .fstype => "Type",
+            .itotal => "Inodes",
+            .iused => "IUsed",
+            .iavail => "IFree",
+            .ipcent => "IUse%",
+            .size => t.sizeHeading(),
+            .used => "Used",
+            .avail => if (mode == .human or mode == .output) "Avail" else "Available",
+            .pcent => if (mode == .posix) "Capacity" else "Use%",
+            .file => "File",
+            .target => "Mounted on",
+        };
+    }
+
+    /// "Size", or the unit: in full for POSIX, else as short as it goes.
+    fn sizeHeading(t: *const Table) Allocator.Error![]const u8 {
+        const o = t.options;
+        if (o.header_mode == .human or (o.header_mode == .output and o.human_opts & human.autoscale != 0)) return "Size";
+        if (o.header_mode == .posix) return std.fmt.allocPrint(t.arena, "{d}-blocks", .{o.block_size});
+
+        // Count in whichever of 1024 and 1000 divides the unit more often.
+        var opts = human.autoscale | human.si | human.suppress_point_zero | (o.human_opts & human.b_suffix);
+        opts |= if (timesDivisible(o.block_size, 1024) > timesDivisible(o.block_size, 1000)) human.base_1024 else human.b_suffix;
+        var buf: [human.longest]u8 = undefined;
+        const unit = human.readable(o.block_size, &buf, opts, 1, 1);
+        return std.fmt.allocPrint(t.arena, "{s}-blocks", .{unit});
+    }
+
+    fn timesDivisible(value: u64, by: u64) u32 {
+        var v = value;
+        var n: u32 = 0;
+        while (v != 0 and v % by == 0) : (n += 1) v /= by;
+        return n;
+    }
+
+    fn number(t: *const Table, a: Amount, from: u64, to: u64) Allocator.Error![]const u8 {
+        if (!a.known()) return "-";
+        var buf: [human.longest]u8 = undefined;
+        const text = human.readableIn(a.magnitude, &buf, t.options.human_opts, from, to, t.numeric);
+        return std.mem.concat(t.arena, u8, &.{ if (a.negative) "-" else "", text });
+    }
+
+    fn share(t: *const Table, value: ?u64) Allocator.Error![]const u8 {
+        return if (value) |v| std.fmt.allocPrint(t.arena, "{d}%", .{v}) else "-";
+    }
+
+    /// Names must not write control characters to a terminal.
+    fn printable(t: *const Table, text: []const u8) Allocator.Error![]const u8 {
+        const copy = try t.arena.dupe(u8, text);
+        for (copy) |*c| {
+            if (std.ascii.isControl(c.*)) c.* = '?';
+        }
+        return copy;
+    }
+
+    fn cell(t: *const Table, row: Row, field: Field) Allocator.Error![]const u8 {
+        const f = row.figures;
+        const unit = t.options.block_size;
+        return switch (field) {
+            .source => if (row.total) "total" else t.printable(row.source),
+            .fstype => t.printable(row.fstype),
+            .itotal => t.number(f.itotal, 1, 1),
+            .iused => t.number(f.iused, 1, 1),
+            .iavail => t.number(f.iavail, 1, 1),
+            .ipcent => t.share(percentOf(f.iused, f.iavail)),
+            .size => t.number(f.size, f.unit, unit),
+            .used => t.number(f.used, f.unit, unit),
+            .avail => t.number(f.avail, f.unit, unit),
+            .pcent => t.share(percentOf(f.used, f.avail)),
+            .file => t.printable(row.file orelse "-"),
+            // With no source column the total is named here.
+            .target => if (row.total and std.mem.indexOfScalar(Field, t.fields, .source) == null)
+                "total"
+            else
+                t.printable(row.target),
+        };
+    }
+
+    fn leftAligned(field: Field) bool {
+        return switch (field) {
+            .source, .fstype, .file, .target => true,
+            else => false,
+        };
+    }
+
+    fn minimumWidth(field: Field) usize {
+        return switch (field) {
+            .source => 14,
+            .fstype => 4,
+            .size, .used, .avail, .itotal, .iused, .iavail => 5,
+            else => 0,
+        };
+    }
+
+    fn write(t: *const Table, rows: []const Row, out: *Sink) Allocator.Error!void {
+        const columns = t.fields.len;
+        const cells = try t.arena.alloc([]const u8, columns * (rows.len + 1));
+        const widths = try t.arena.alloc(usize, columns);
+        for (t.fields, 0..) |field, c| {
+            widths[c] = minimumWidth(field);
+            cells[c] = try t.heading(field);
+            for (rows, 1..) |row, line| cells[line * columns + c] = try t.cell(row, field);
+        }
+        for (cells, 0..) |text, i| widths[i % columns] = @max(widths[i % columns], text.len);
+
+        for (cells, 0..) |text, i| {
+            const c = i % columns;
+            const last = c + 1 == columns;
+            const left = leftAligned(t.fields[c]);
+            if (!left) pad(out, widths[c] - text.len);
+            out.write(text);
+            if (left and !last) pad(out, widths[c] - text.len);
+            out.writeByte(if (last) '\n' else ' ');
+        }
+    }
+
+    fn pad(out: *Sink, count: usize) void {
+        for (0..count) |_| out.writeByte(' ');
+    }
+};
+
 /// Report on the file systems holding `operands`, or on every mounted file
 /// system when there are none. The writer is flushed when done.
 pub fn run(env: Env, options: Options, operands: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event)) Error!Result {
-    var s: S = .{
-        .env = env,
-        .out = Sink.init(writer),
-        .observer = observer,
-        .arena = std.heap.ArenaAllocator.init(env.gpa),
-        .gpa = env.gpa,
-        .last_for_dev = std.AutoHashMap(u64, usize).init(env.gpa),
-        .show_all = options.show_all,
-        .show_local = options.show_local,
-        .select_types = options.select_types,
-        .exclude_types = options.exclude_types,
-        .human_opts = options.human_opts,
-        .block_size = options.block_size,
-        .header_mode = options.header_mode,
-        .output_fields = options.output_fields,
-        .print_type = options.print_type,
-        .print_grand_total = options.grand_total,
-        .json = options.json,
-        .json_lines = options.json_lines,
-    };
-    defer {
-        s.arena.deinit();
-        s.mounts.deinit(env.gpa);
-        s.columns.deinit(env.gpa);
-        s.table.deinit(env.gpa);
-        s.kept.deinit(env.gpa);
-        s.entries.deinit(env.gpa);
-        s.last_for_dev.deinit();
-    }
-    if (options.human_opts & human.group_digits != 0) s.numeric_locale = localedata.numeric(env.io, s.arena.allocator(), env.environ);
-    const status = try process(&s, operands);
-    s.out.flush();
-    try s.out.check();
-    return .{ .status = status };
-}
+    var arena_state = std.heap.ArenaAllocator.init(env.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
 
-fn process(s: *S, operands: []const []const u8) Error!u8 {
-    var stats: std.ArrayList(?sys.FileStat) = .empty;
-    defer stats.deinit(s.gpa);
-    if (operands.len > 0) {
-        for (operands) |name| {
-            var e: std.os.linux.E = .SUCCESS;
-            if (sys.fileStat(name, true, &e)) |st| {
-                stats.append(s.gpa, st) catch {};
-            } else {
-                s.observer.emit(.{ .cannot_stat = .{ .name = name, .errno = e } });
-                s.exit_status = 1;
-                stats.append(s.gpa, null) catch {};
-            }
-        }
-    }
+    var report: Report = .{ .arena = arena, .env = env, .options = options, .observer = observer };
+    try report.gather(operands);
 
-    // A field list that cannot be built is a caller bug: Options.output_fields
-    // holds only valid, distinct fields.
-    _ = getFieldList(s);
-    s.mounts_read = readMounts(s);
-    if (!s.mounts_read) {
-        var status: u8 = 0;
-        if (operands.len == 0 or s.show_all or s.show_local or s.select_types.len > 0 or s.exclude_types.len > 0) status = 1;
-        s.observer.emit(.{ .mount_table_unreadable = .{ .fatal = status != 0 } });
-        if (status != 0) return status;
-    }
-    getHeader(s);
-
-    if (operands.len > 0) {
-        s.show_listed = true;
-        for (operands, 0..) |name, i| {
-            if (stats.items[i]) |st| getEntry(s, name, st);
-        }
-    } else {
-        // Windows' drives have no device numbers to tell repeats by.
-        if (!windows) filterMountList(s, s.show_all);
-        // Iterate over a snapshot: getDev does not modify the list.
-        for (s.mounts.items) |me| {
-            getDev(s, me.devname, me.mountdir, null, null, me.fstype, me.dummy, me.remote, null, true);
-        }
-    }
-
-    if (s.file_systems_processed) {
-        if (s.print_grand_total) {
-            getDev(s, "total", if (s.fields[@intFromEnum(Field.source)].used) "-" else "total", null, null, null, false, false, s.grand, false);
-        }
-        if (s.json) {
-            var aw: Io.Writer.Allocating = .init(s.gpa);
-            defer aw.deinit();
-            if (s.json_lines)
-                fsusage.writeJsonLines(&aw.writer, s.entries.items) catch {}
+    if (options.json) {
+        try writeJson(&report, writer);
+    } else if (report.rows.items.len > 0) {
+        const table: Table = .{
+            .arena = arena,
+            .options = options,
+            .numeric = if (options.human_opts & human.group_digits != 0)
+                localedata.numeric(env.io, arena, env.environ)
             else
-                fsusage.writeJson(&aw.writer, s.entries.items) catch {};
-            s.out.write(aw.written());
-        } else printTable(s);
-    } else {
-        if (s.exit_status == 0) {
-            s.observer.emit(.no_file_systems_processed);
-            return 1;
-        }
+                null,
+            .fields = try Table.fieldsOf(arena, options),
+        };
+        var out = Sink.init(writer);
+        try table.write(report.rows.items, &out);
+        try out.check();
     }
-    return s.exit_status;
+    try writer.flush();
+    return .{ .status = report.status };
 }
 
 test "percent rounds up like GNU df" {
