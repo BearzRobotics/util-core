@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "command": "df",
+  "identify": [
+    "--json[=lines]"
+  ],
+  "json_args": [
+    "--json=lines"
+  ],
+  "columns": [
+    "target",
+    "source",
+    "fstype",
+    "size",
+    "used",
+    "avail",
+    "use_percent"
+  ],
+  "types": {
+    "size": "bytes",
+    "used": "bytes",
+    "avail": "bytes",
+    "free": "bytes",
+    "use_percent": "percent"
+  }
+}

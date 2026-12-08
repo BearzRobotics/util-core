@@ -33,6 +33,9 @@ const Mode = enum {
     all,
 };
 
+/// The commands with a file in data/structured.
+const described = [_][]const u8{ "b2sum", "cksum", "cp", "date", "df", "dir", "du", "find", "ls", "md5sum", "mv", "printenv", "rm", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shred", "stat", "touch", "vdir", "wc" };
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -94,6 +97,16 @@ pub fn build(b: *std.Build) void {
         exe.root_module.addImport("regex", regex_mod);
         exe.root_module.addImport("yaml", yaml_mod);
         b.installArtifact(exe);
+    }
+
+    // What a command's JSON looks like, for shells that pass records around
+    // (data/structured/README.md).
+    for (selected) |name| {
+        for (described) |known| {
+            if (!std.mem.eql(u8, name, known)) continue;
+            const src = b.fmt("data/structured/{s}.json", .{name});
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path(src), .{ .custom = "share/structured" }, b.fmt("{s}.json", .{name})).step);
+        }
     }
 
     // Manual pages (Markdown, rendered by dkman and dkde-help; see docs/manpages/README.md).

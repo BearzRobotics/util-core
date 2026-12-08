@@ -33,7 +33,8 @@ the next release, move dkman to it.
       util-unix decision 0004
 - [x] JSON: `path` key on every file record; `path_bytes` for non-UTF-8 names
 - [x] JSON: `--json=lines` for listings
-- [ ] JSON: description files per command (format in the dksh plan)
+- [x] JSON: description files per command (util-core `data/structured/`;
+      util-unix still to do)
 - [x] JSON: `--json-in` on commands that take file names (util-core; still
       to do: chmod, chown, chgrp in util-unix)
 - [ ] release, then dkman

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "command": "printenv",
+  "identify": [
+    "--json"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "shape": "map"
+}

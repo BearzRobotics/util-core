@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "command": "ls",
+  "identify": [
+    "--json[=lines]"
+  ],
+  "json_args": [
+    "--json=lines"
+  ],
+  "path_key": "path",
+  "columns": [
+    "name",
+    "type",
+    "size",
+    "mtime",
+    "user",
+    "group",
+    "mode_string"
+  ],
+  "types": {
+    "size": "bytes",
+    "mtime": "epoch_seconds",
+    "atime": "epoch_seconds",
+    "ctime": "epoch_seconds",
+    "birth": "epoch_seconds"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "command": "find",
+  "identify": [
+    "-json"
+  ],
+  "json_args": [
+    "-json"
+  ],
+  "json_args_at": "end",
+  "path_key": "path",
+  "columns": [
+    "path",
+    "type",
+    "size",
+    "mtime"
+  ],
+  "types": {
+    "size": "bytes",
+    "mtime": "epoch_seconds",
+    "atime": "epoch_seconds",
+    "ctime": "epoch_seconds",
+    "birth": "epoch_seconds"
+  }
+}

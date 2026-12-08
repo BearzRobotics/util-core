@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "command": "wc",
+  "identify": [
+    "--json",
+    "--json-in"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "json_in_args": [
+    "--json-in"
+  ],
+  "path_key": "path",
+  "columns": [
+    "file",
+    "lines",
+    "words",
+    "bytes"
+  ],
+  "types": {
+    "bytes": "bytes"
+  }
+}

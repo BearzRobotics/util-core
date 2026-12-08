@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "command": "date",
+  "identify": [
+    "--json"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "columns": [
+    "iso8601",
+    "weekday",
+    "zone"
+  ],
+  "types": {
+    "epoch": "epoch_seconds"
+  }
+}

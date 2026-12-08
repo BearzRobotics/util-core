@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Description files in `share/structured/` say how to get JSON from a command
+  and give it back, for shells that pass records around.
 - `--json-in` (not in GNU) on `rm`, `cp`, `mv`, `stat`, `du`, `wc`, `touch`,
   `shred` and the checksum tools takes the files from JSON records on standard
   input: `find . -name '*.o' -json | rm --json-in`. Input is never read as
