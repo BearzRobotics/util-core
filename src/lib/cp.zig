@@ -345,3 +345,8 @@ fn diagnose(c: *copy.Copier, comptime fmt: []const u8, args: anytype) bool {
     c.emit(.{ .diag = text });
     return false;
 }
+
+/// `s` without trailing slashes, a root kept as it is.
+pub fn stripTrailingSlashes(s: []const u8) []const u8 {
+    return winpath.trimKeepingRoot(s);
+}

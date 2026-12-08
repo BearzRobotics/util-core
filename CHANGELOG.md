@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `find -regex` and `locate -r` no longer use more memory for every name they
+  test, and `find` no longer crashes on very long expressions.
 - `df --json` no longer prints freed memory as the `target` of a file whose
   file system is not in the mount table.
 - **Data loss fixed:** when closing a copied file failed (a delayed write error,

@@ -1,28 +1,14 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! updatedb library: build the file-name database used by locate.
-//! Reference: GNU findutils 4.10 (locate/updatedb.sh and frcode.c). The shell
-//! pipeline `find | sort -z | frcode` is done in process: the tree is walked
-//! in readdir order, pruned by path and file-system type, sorted bytewise and
-//! front-coded.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! updatedb: search the file system and write a locate database.
 //!
-//! Where the script runs find through `su` for --localuser and --netuser,
-//! the walk here (shell expansion of the search paths included) is done with
-//! that user's effective ids and groups, so that only names the user could
-//! find enter the database, which anyone may read. The calling thread alone
-//! changes identity, and it changes back before the database is written. If
-//! the identity cannot be assumed, nothing is written.
-//!
-//! The options are the values the script's variables and `--option=value`
-//! flags carry (strings split on white space, with shell pathname expansion
-//! of the path lists, as the script does). `run` writes the database to
-//! `Options.output` (through a temporary `<output>.n`, then renames it);
-//! problems are reported through the Observer and become `Result.status`.
-//! `buildDatabase` returns the encoded database without touching the output.
+//! Written from the GNU findutils manual (the updatedb invocation and the
+//! database formats), locatedb(5), docs/compatibility/updatedb.md and by
+//! observing the behaviour of the previous util-core build.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const numparse = @import("../numparse.zig");
 const rx = @import("../regexutil.zig");
-const LX = std.os.linux;
 const common = @import("common.zig");
 const fu = @import("fu_common.zig");
 const sys = @import("../sys.zig");
@@ -30,58 +16,84 @@ const userdb = @import("../userdb.zig");
 const dirat = @import("../dirat.zig");
 const regex = @import("regex");
 const fnmatch = @import("../fnmatch.zig");
+const winpath = @import("../winpath.zig");
+const Allocator = std.mem.Allocator;
 
 pub const Env = common.Env;
 
 pub const default_prunepaths = "/afs /amd /proc /sfs /tmp /usr/tmp /var/tmp";
+
 pub const default_prunefs = "9P NFS afs autofs cifs coda devfs devpts ftpfs fuse.s3fs iso9660 mfs ncpfs nfs nfs4 proc shfs smbfs sysfs";
+
 pub const default_output = "/usr/local/var/locatedb";
 
-pub const Format = enum { locate02, slocate };
+pub const Format = enum {
+    locate02,
+
+    slocate,
+};
 
 pub const Options = struct {
     /// Options for the file walk: -xdev -mount -depth -d -maxdepth N
     /// -mindepth N (and the ones that change nothing).
     findoptions: []const u8 = "",
+
     /// Space-separated directories to index (shell globs are expanded).
     searchpaths: []const u8 = "/",
+
     netpaths: []const u8 = "",
+
     prunepaths: []const u8 = default_prunepaths,
+
     prunefs: []const u8 = default_prunefs,
+
     /// Walk `searchpaths` as this user; empty: as the caller.
     localuser: []const u8 = "",
+
     /// Walk `netpaths` as this user when the caller is root (the script's
     /// default); it cannot be empty then.
     netuser: []const u8 = "daemon",
+
     output: []const u8 = default_output,
+
     /// The walk runs relative to this directory for relative search paths.
     changecwd: []const u8 = "/",
+
     format: Format = .locate02,
 };
 
 pub const Event = union(enum) {
     /// A problem while walking: stat or readdir of `path` failed.
     find_error: struct { path: []const u8, text: []const u8 },
+
     /// A -maxdepth/-mindepth value that is not a number; ends the walk.
     find_bad_number: struct { option: []const u8, value: []const u8 },
+
     /// The pruned paths do not make a regular expression; nothing is walked,
     /// as when GNU's find rejects it, so nothing that should be pruned can
     /// get into the database.
     find_bad_regex: struct { pattern: []const u8, text: []const u8 },
+
     /// The walk cannot be done as `user`; fatal (status 1, nothing written).
     user_failed: struct { user: []const u8, text: []const u8 },
+
     /// A -findoptions word that is not understood; ends the walk.
     find_unknown_predicate: []const u8,
+
     /// A pruned path that ends in a slash; fatal (status 1, nothing written).
     prune_trailing_slash: []const u8,
+
     /// The temporary database could not be created or completely written;
     /// fatal (status 1). The old database is left as it was.
     create_failed: struct { tmp: []const u8, text: []const u8 },
+
     /// The finished database could not be moved into place; fatal (status 1).
     move_failed: struct { from: []const u8, to: []const u8, text: []const u8 },
+
     /// Nothing to write: "new database would be empty" (status stays 0).
     empty_database,
 };
+
 pub const Observer = common.Observer(Event);
 
 pub const Result = struct {
@@ -89,429 +101,472 @@ pub const Result = struct {
     status: u8 = 0,
 };
 
-const Error = error{OutOfMemory};
-
-const U = struct {
-    env: Env,
-    /// Per-run arena.
-    gpa: std.mem.Allocator,
-    observer: Observer,
-    paths: std.ArrayList([]u8) = .empty,
-    prune_fs: std.ArrayList([]const u8) = .empty,
-    prune_re: ?*regex.Regex = null,
-    mounts: ?fu.Mounts = null,
-    xdev: bool = false,
-    depth_first: bool = false,
-    maxdepth: i64 = -1,
-    mindepth: i64 = 0,
-};
-
-fn devKey(s: sys.FileStat) u64 {
-    return (@as(u64, s.dev_major) << 32) | s.dev_minor;
-}
-
-fn fsType(u: *U, dev: u64) Error![]const u8 {
-    if (u.mounts == null) u.mounts = try fu.Mounts.load(u.gpa);
-    return u.mounts.?.fsType(dev);
-}
-
-fn pruned(u: *U, display: []const u8, s: sys.FileStat) Error!bool {
-    if (u.prune_fs.items.len > 0) {
-        const t = try fsType(u, devKey(s));
-        for (u.prune_fs.items) |p| {
-            if (std.mem.eql(u8, p, t)) return true;
-        }
-    }
-    if (s.isDir()) {
-        if (u.prune_re) |re| {
-            var sr = try rx.searcher(re, u.gpa);
-            defer sr.deinit();
-            // A name that cannot be matched (a matching limit) is left out
-            // rather than published.
-            const found = sr.find(display, 0) catch return true;
-            if (found != null) return true;
-        }
-    }
-    return false;
-}
-
-/// Record the file `name` in the open directory `parent` (a search path is
-/// named by its path, from the current directory) and what is below it.
-/// `display` is how the database names it. The walk is descriptor-relative
-/// (dirat.zig): a symbolic link put where a directory was is never followed,
-/// so names from elsewhere cannot end up under this one.
-fn walk(u: *U, display: []const u8, parent: ?*dirat.Level, name: []const u8, depth: i64, root_dev: u64) Error!void {
-    var err: LX.E = .SUCCESS;
-    const s = sys.fileStatAt(dirat.fdOf(parent), name, false, &err) orelse return findError(u, display, err);
-    if (try pruned(u, display, s)) return;
-    const is_dir = s.isDir();
-    var descend = is_dir and (u.maxdepth < 0 or depth < u.maxdepth);
-    if (u.xdev and is_dir and depth > 0 and devKey(s) != root_dev) descend = false;
-    if (!u.depth_first and depth >= u.mindepth) try addPath(u, display);
-    if (descend) try walkContents(u, display, parent, name, s, depth, root_dev);
-    // The directory this file is in may have been lost while below it.
-    if (parent) |p| if (!p.open) return;
-    if (u.depth_first and depth >= u.mindepth) try addPath(u, display);
-}
-
-fn findError(u: *U, path: []const u8, errno: LX.E) void {
-    u.observer.emit(.{ .find_error = .{ .path = path, .text = sys.errnoText(errno) } });
-}
-
-fn walkContents(u: *U, display: []const u8, parent: ?*dirat.Level, name: []const u8, seen: sys.FileStat, depth: i64, root_dev: u64) Error!void {
-    var level: dirat.Level = undefined;
-    // With -xdev the directory opened must also be on the device examined.
-    if (dirat.enter(&level, parent, name, .{ .expect = seen, .same_device = u.xdev })) |e| return findError(u, display, e);
-    defer if (dirat.leave(&level)) |e| findError(u, display, e);
-    var err: LX.E = .SUCCESS;
-    const entries = sys.readDirNamesFd(u.env.gpa, level.fd, &err) orelse return findError(u, display, err);
-    defer sys.freeDirEntries(u.env.gpa, entries);
-    const base = if (display.len > 1 and display[display.len - 1] == '/') display[0 .. display.len - 1] else display;
-    for (entries) |x| {
-        if (!level.open) break;
-        const cd = if (std.mem.eql(u8, base, "/")) try std.fmt.allocPrint(u.gpa, "/{s}", .{x.name}) else try std.fmt.allocPrint(u.gpa, "{s}/{s}", .{ base, x.name });
-        defer u.gpa.free(cd);
-        try walk(u, cd, &level, x.name, depth + 1, root_dev);
-    }
-}
-
-fn addPath(u: *U, display: []const u8) Error!void {
-    try u.paths.append(u.gpa, try u.gpa.dupe(u8, display));
-}
-
-fn lessThan(_: void, a: []u8, b: []u8) bool {
-    return std.mem.lessThan(u8, a, b);
-}
-
 /// Front-code the (already sorted) names as frcode does.
 pub fn encode(gpa: std.mem.Allocator, paths: []const []const u8, out: *std.ArrayList(u8), format: Format) error{OutOfMemory}!void {
-    const slocate = format == .slocate;
-    if (slocate) {
-        try out.appendSlice(gpa, "1\x00");
-    } else try out.appendSlice(gpa, "\x00LOCATE02\x00");
-    var old: []const u8 = "";
-    var oldcount: i64 = 0;
-    var first = true;
-    for (paths) |path| {
-        var count: usize = 0;
-        while (count < old.len and count < path.len and old[count] == path[count]) count += 1;
-        var diff: i64 = @as(i64, @intCast(count)) - oldcount;
-        var cnt: i64 = @intCast(count);
-        if (diff > 32767 or diff < -32768) {
-            cnt = 0;
-            diff = -oldcount;
-        }
-        oldcount = cnt;
-        if (slocate and first) {
-            // no count for the first name
-        } else if (diff < -127 or diff > 127) {
-            try out.append(gpa, 0x80);
-            const v: i16 = @intCast(diff);
-            const uv: u16 = @bitCast(v);
-            try out.append(gpa, @intCast(uv >> 8));
-            try out.append(gpa, @intCast(uv & 0xff));
+    // slocate: security level 1, and the first name carries no count.
+    try out.appendSlice(gpa, if (format == .slocate) "1\x00" else "\x00LOCATE02\x00");
+    var previous: []const u8 = "";
+    var shared: i32 = 0;
+    for (paths, 0..) |path, index| {
+        if (format == .slocate and index == 0) {
+            try out.appendSlice(gpa, path);
         } else {
-            const v: i8 = @intCast(diff);
-            try out.append(gpa, @bitCast(v));
+            // Counts are 16-bit, so no longer prefix is ever shared.
+            const limit = @min(previous.len, path.len, std.math.maxInt(i16));
+            var n: usize = 0;
+            while (n < limit and previous[n] == path[n]) n += 1;
+            const difference = @as(i32, @intCast(n)) - shared;
+            shared = @intCast(n);
+            if (difference >= -127 and difference <= 127) {
+                try out.append(gpa, @bitCast(@as(i8, @intCast(difference))));
+            } else {
+                var wide: [3]u8 = .{ 0x80, 0, 0 };
+                std.mem.writeInt(i16, wide[1..], @intCast(difference), .big);
+                try out.appendSlice(gpa, &wide);
+            }
+            try out.appendSlice(gpa, path[n..]);
         }
-        first = false;
-        try out.appendSlice(gpa, path[@intCast(cnt)..]);
         try out.append(gpa, 0);
-        old = path;
+        previous = path;
     }
 }
 
-/// Shell pathname expansion of one unquoted word, as the updatedb script gets
-/// it for $SEARCHPATHS, $NETPATHS and $PRUNEPATHS.
-fn globExpand(u: *U, word: []const u8, out: *std.ArrayList([]const u8)) Error!void {
-    if (std.mem.indexOfAny(u8, word, "*?[") == null) {
-        try out.append(u.gpa, word);
-        return;
-    }
-    var cur: std.ArrayList([]const u8) = .empty;
-    const absolute = word.len > 0 and word[0] == '/';
-    try cur.append(u.gpa, if (absolute) "/" else "");
-    var comps = std.mem.tokenizeScalar(u8, word, '/');
-    while (comps.next()) |comp| {
-        var next: std.ArrayList([]const u8) = .empty;
-        const meta = std.mem.indexOfAny(u8, comp, "*?[") != null;
-        for (cur.items) |base| {
-            if (!meta) {
-                const joined = try std.fmt.allocPrint(u.gpa, "{s}{s}{s}", .{ base, if (base.len == 0 or base[base.len - 1] == '/') "" else "/", comp });
-                var e: LX.E = .SUCCESS;
-                if (sys.fileStat(joined, false, &e) != null) try next.append(u.gpa, joined);
-                continue;
-            }
-            var err: LX.E = .SUCCESS;
-            const dir = if (base.len == 0) "." else base;
-            const rd = sys.readDirRaw(u.gpa, dir, &err) orelse continue;
-            var names: std.ArrayList([]u8) = .empty;
-            for (rd) |x| {
-                if (std.mem.eql(u8, x.name, ".") or std.mem.eql(u8, x.name, "..")) {
-                    u.gpa.free(x.name);
-                    continue;
-                }
-                if (x.name[0] == '.' and comp[0] != '.') {
-                    u.gpa.free(x.name);
-                    continue;
-                }
-                if (fnmatch.match(comp, x.name, .{})) try names.append(u.gpa, x.name) else u.gpa.free(x.name);
-            }
-            u.gpa.free(rd);
-            std.mem.sort([]u8, names.items, {}, lessThan);
-            for (names.items) |nm| {
-                const joined = try std.fmt.allocPrint(u.gpa, "{s}{s}{s}", .{ base, if (base.len == 0 or base[base.len - 1] == '/') "" else "/", nm });
-                try next.append(u.gpa, joined);
-            }
-        }
-        cur = next;
-    }
-    if (cur.items.len == 0) {
-        try out.append(u.gpa, word);
-    } else for (cur.items) |c| try out.append(u.gpa, c);
-}
-
-fn walkRoot(u: *U, sp: []const u8, changeto: []const u8) Error!void {
-    // the script runs find after `cd $changeto`
-    const fs_path = if (sp.len > 0 and sp[0] == '/')
-        sp
-    else
-        try std.fmt.allocPrint(u.gpa, "{s}/{s}", .{ if (std.mem.eql(u8, changeto, "/")) "" else changeto, sp });
-    var err: LX.E = .SUCCESS;
-    var root_dev: u64 = 0;
-    if (sys.fileStat(fs_path, false, &err)) |s| root_dev = devKey(s);
-    try walk(u, sp, null, fs_path, 0, root_dev);
-}
-
-/// Who a walk runs as, when that is not the caller.
-const Walker = struct { name: []const u8, uid: u32, gid: u32, groups: []const u32 };
-
-/// The identity to walk as for the user `name`; `.walker` is null when that
-/// is who we are. Null on a failure, which has been reported.
-fn lookupWalker(u: *U, name: []const u8) Error!?struct { walker: ?Walker } {
-    var db = userdb.Db.load(u.gpa, u.env.io);
-    defer db.deinit();
-    const user = db.userByName(name) orelse {
-        u.observer.emit(.{ .user_failed = .{ .user = name, .text = "no such user" } });
-        return null;
-    };
-    const me = sys.identity();
-    if (user.uid == me.euid) return .{ .walker = null };
-    if (me.euid != 0) {
-        u.observer.emit(.{ .user_failed = .{ .user = name, .text = "only root can search as another user" } });
-        return null;
-    }
-    const groups = try db.groupsOf(u.gpa, name, user.gid);
-    return .{ .walker = .{ .name = name, .uid = user.uid, .gid = user.gid, .groups = groups } };
-}
-
-/// Expand the shell patterns of the word list `list` and walk each path, as
-/// `walker` if given. False when the identity could not be taken or given
-/// back (reported); the database must then not be written.
-fn walkPaths(u: *U, list: []const u8, changecwd: []const u8, walker: ?Walker) Error!bool {
-    const who = walker orelse {
-        try walkList(u, list, changecwd);
-        return true;
-    };
-    const me = sys.identity();
-    const my_groups = sys.supplementaryGroups(try u.gpa.alloc(u32, 65536));
-    // The groups and group id first: changing them takes root's user id.
-    var failure = sys.setThreadGroups(who.groups) orelse sys.setThreadEffectiveGid(who.gid) orelse sys.setThreadEffectiveUid(who.uid);
-    var walked: Error!void = {};
-    if (failure == null) walked = walkList(u, list, changecwd);
-    // And in the opposite order on the way back, whatever happened.
-    const back_uid = sys.setThreadEffectiveUid(me.euid);
-    const back_gid = sys.setThreadEffectiveGid(me.egid);
-    const back_groups = sys.setThreadGroups(my_groups);
-    if (failure == null) failure = back_uid orelse back_gid orelse back_groups;
-    try walked;
-    if (failure) |e| {
-        u.observer.emit(.{ .user_failed = .{ .user = who.name, .text = sys.errnoText(e) } });
-        return false;
-    }
-    return true;
-}
-
-fn walkList(u: *U, list: []const u8, changecwd: []const u8) Error!void {
-    var paths: std.ArrayList([]const u8) = .empty;
-    var words = std.mem.tokenizeAny(u8, list, " \t\n");
-    while (words.next()) |w| try globExpand(u, w, &paths);
-    for (paths.items) |sp| try walkRoot(u, sp, changecwd);
-}
-
-fn hasWords(list: []const u8) bool {
-    return std.mem.indexOfNone(u8, list, " \t\n") != null;
-}
-
-/// Walk the search paths and front-code the sorted names. Returns the
-/// database bytes (allocated from `env.gpa`; the caller frees), or null when
-/// the options are unusable (an event has been emitted and `status` is set).
-pub fn buildDatabase(env: Env, options: Options, observer: Observer, status: *u8) Error!?[]u8 {
-    return build(env, options, observer, status, null);
-}
-
-/// `buildDatabase`; `stale_tmp` is removed after the options are validated
-/// and before the walk, the order the script has.
-fn build(env: Env, options: Options, observer: Observer, status: *u8, stale_tmp: ?[]const u8) Error!?[]u8 {
-    var arena = std.heap.ArenaAllocator.init(env.gpa);
+/// Walk the search paths and front-code the sorted names. Returns the database
+/// bytes (allocated from `env.gpa`; the caller frees), or null when the options
+/// are unusable (an event has been emitted and `status` is set).
+pub fn buildDatabase(env: Env, options: Options, observer: Observer, status: *u8) error{OutOfMemory}!?[]u8 {
+    var arena: std.heap.ArenaAllocator = .init(env.gpa);
     defer arena.deinit();
-    var u = U{ .env = env, .gpa = arena.allocator(), .observer = observer };
-    const gpa = u.gpa;
-
-    // pruned paths must not end in a slash
-    var pwords: std.ArrayList([]const u8) = .empty;
-    var pgl: std.ArrayList([]const u8) = .empty;
-    var pit0 = std.mem.tokenizeAny(u8, options.prunepaths, " \t\n");
-    while (pit0.next()) |w| try globExpand(&u, w, &pgl);
-    // the shell's `echo $PRUNEPATHS` output is split on whitespace again
-    for (pgl.items) |g| {
-        var rs = std.mem.tokenizeAny(u8, g, " \t\n");
-        while (rs.next()) |w| try pwords.append(gpa, w);
-    }
-    var pre_src: std.ArrayList(u8) = .empty;
-    var npaths: usize = 0;
-    for (pwords.items) |pp| {
-        if (pp.len > 2 and pp[0] == '/' and pp[pp.len - 1] == '/') {
-            observer.emit(.{ .prune_trailing_slash = pp });
+    var search = Search.prepare(env, arena.allocator(), options, observer) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Fatal => {
             status.* = 1;
             return null;
-        }
-        if (npaths > 0) try pre_src.appendSlice(gpa, "\\|");
-        try pre_src.print(gpa, "\\(^{s}$\\)", .{pp});
-        npaths += 1;
+        },
+    };
+    defer search.deinit();
+    return search.collect() catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Fatal => {
+            status.* = 1;
+            return null;
+        },
+    };
+}
+
+/// Search and replace the database `options.output`.
+pub fn run(env: Env, options: Options, observer: Observer) error{OutOfMemory}!Result {
+    var arena: std.heap.ArenaAllocator = .init(env.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var search = Search.prepare(env, a, options, observer) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Fatal => return .{ .status = 1 },
+    };
+    defer search.deinit();
+
+    // Messages speak of FILE.n, and one left from before is removed.
+    const staging = try std.fmt.allocPrint(a, "{s}.n", .{options.output});
+    _ = sys.unlinkAt(sys.cwdFd(), staging, false);
+
+    const data = search.collect() catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Fatal => return .{ .status = 1 },
+    };
+    defer env.gpa.free(data);
+    return .{ .status = try replace(env, a, options.output, staging, data, observer) };
+}
+
+/// Write `data` to a new file of an unguessable name, so that nothing planted
+/// in the directory is followed, and rename it over `output`.
+fn replace(env: Env, a: Allocator, output: []const u8, staging: []const u8, data: []const u8, observer: Observer) error{OutOfMemory}!u8 {
+    var err: sys.E = .SUCCESS;
+    var tmp: []const u8 = "";
+    var fd: sys.Handle = sys.invalid_handle;
+    var tries: usize = 0;
+    while (tries < 16) : (tries += 1) {
+        var random: u32 = 0;
+        env.io.random(std.mem.asBytes(&random));
+        tmp = try std.fmt.allocPrint(a, "{s}.{x:0>8}", .{ staging, random });
+        fd = sys.openFd(tmp, sys.O.WRONLY | sys.O.CREAT | sys.O.EXCL, 0o600, &err) orelse {
+            if (err == .EXIST) continue;
+            break;
+        };
+        break;
     }
-    // An error ends the walk but, as in the script, where it comes from find,
-    // the (empty) database is still written and the status is 0.
-    var find_failed = false;
-    if (npaths > 0) {
-        var failure: fu.RegexFailure = undefined;
-        u.prune_re = fu.compileRegex(gpa, pre_src.items, .emacs, false, true, &failure) catch |e| switch (e) {
+    if (fd == sys.invalid_handle) {
+        observer.emit(.{ .create_failed = .{ .tmp = staging, .text = sys.errnoText(err) } });
+        return 1;
+    }
+    var failure = sys.writeAllFd(fd, data);
+    if (failure == null) failure = sys.fchmodFd(fd, 0o644);
+    if (sys.closeFd(fd)) |e| {
+        if (failure == null) failure = e;
+    }
+    if (failure) |e| {
+        _ = sys.unlinkAt(sys.cwdFd(), tmp, false);
+        observer.emit(.{ .create_failed = .{ .tmp = staging, .text = sys.errnoText(e) } });
+        return 1;
+    }
+    if (sys.renamePath(tmp, output, 0)) |e| {
+        _ = sys.unlinkAt(sys.cwdFd(), tmp, false);
+        observer.emit(.{ .move_failed = .{ .from = staging, .to = output, .text = sys.errnoText(e) } });
+        return 1;
+    }
+    return 0;
+}
+
+const blanks = " \t\n";
+
+const Account = struct {
+    name: []const u8,
+    uid: u32,
+    gid: u32,
+    groups: []const u32,
+};
+
+const WalkOptions = struct {
+    xdev: bool = false,
+    ignore_race: bool = false,
+    mindepth: i64 = 0,
+    maxdepth: i64 = -1,
+};
+
+/// A directory being searched. Heap-allocated: `level` must not move.
+const Frame = struct {
+    level: dirat.Level,
+    entries: []sys.RawEntry = &.{},
+    index: usize = 0,
+    failure: ?sys.E = null,
+    path_len: usize,
+    depth: i64,
+};
+
+const Search = struct {
+    env: Env,
+    arena: Allocator,
+    options: Options,
+    observer: Observer,
+    walk: WalkOptions = .{},
+    /// The options or the pruned paths were rejected.
+    broken: bool = false,
+    prune: ?regex.Searcher = null,
+    local: ?Account = null,
+    remote: ?Account = null,
+    mounts: fu.Mounts = .{ .list = &.{} },
+    found: std.ArrayList([]const u8) = .empty,
+    path: std.ArrayList(u8) = .empty,
+    stack: std.ArrayList(*Frame) = .empty,
+    root_dev: u64 = 0,
+
+    /// Everything that is checked before anything is touched.
+    fn prepare(env: Env, arena: Allocator, options: Options, observer: Observer) error{ OutOfMemory, Fatal }!Search {
+        var s: Search = .{ .env = env, .arena = arena, .options = options, .observer = observer };
+        errdefer s.deinit();
+        try s.compilePrune();
+        s.parseFindOptions();
+        if (hasWords(options.searchpaths) and options.localuser.len > 0) s.local = try s.account(options.localuser);
+        if (hasWords(options.netpaths) and builtin.os.tag != .windows and sys.identity().euid == 0) s.remote = try s.account(options.netuser);
+        return s;
+    }
+
+    fn deinit(s: *Search) void {
+        const gpa = s.env.gpa;
+        if (s.prune) |*p| p.deinit();
+        s.prune = null;
+        while (s.stack.pop()) |frame| {
+            _ = dirat.leave(&frame.level);
+            sys.freeDirEntries(gpa, frame.entries);
+            gpa.destroy(frame);
+        }
+        s.stack.deinit(gpa);
+        s.path.deinit(gpa);
+    }
+
+    /// The pruned paths become one regular expression, `\(^A$\)\|\(^B$\)`,
+    /// as the manual's description of PRUNEPATHS as a regex implies.
+    fn compilePrune(s: *Search) error{ OutOfMemory, Fatal }!void {
+        var pattern: std.ArrayList(u8) = .empty;
+        var words: Words = .{ .search = s, .list = std.mem.tokenizeAny(u8, s.options.prunepaths, blanks) };
+        while (try words.next()) |w| {
+            if (w.len > 2 and w[0] == '/' and w[w.len - 1] == '/') {
+                s.observer.emit(.{ .prune_trailing_slash = w });
+                return error.Fatal;
+            }
+            // A blank inside a matched name separates two expressions too.
+            var parts = std.mem.tokenizeAny(u8, w, blanks);
+            while (parts.next()) |part| {
+                if (pattern.items.len > 0) try pattern.appendSlice(s.arena, "\\|");
+                try pattern.print(s.arena, "\\(^{s}$\\)", .{part});
+            }
+        }
+        if (pattern.items.len == 0) return;
+        var failure: fu.RegexFailure = .{ .text = "" };
+        const re = fu.compileRegex(s.arena, pattern.items, .emacs, false, true, &failure) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.BadRegex => blk: {
-                observer.emit(.{ .find_bad_regex = .{ .pattern = pre_src.items, .text = failure.text } });
-                find_failed = true;
-                break :blk null;
+            error.BadRegex => {
+                s.observer.emit(.{ .find_bad_regex = .{ .pattern = pattern.items, .text = failure.text } });
+                s.broken = true;
+                return;
             },
         };
+        s.prune = try rx.searcher(re, s.env.gpa);
     }
-    var fit = std.mem.tokenizeAny(u8, options.prunefs, " \t\n");
-    while (fit.next()) |f| try u.prune_fs.append(gpa, f);
-    // find options we understand
-    var oit = std.mem.tokenizeAny(u8, options.findoptions, " \t\n");
-    while (oit.next()) |o| {
-        const m = std.mem.eql;
-        if (m(u8, o, "-xdev") or m(u8, o, "-mount")) u.xdev = true else if (m(u8, o, "-depth") or m(u8, o, "-d")) u.depth_first = true else if (m(u8, o, "-noleaf") or m(u8, o, "-ignore_readdir_race") or m(u8, o, "-noignore_readdir_race") or m(u8, o, "-nowarn") or m(u8, o, "-warn")) {} else if (m(u8, o, "-maxdepth") or m(u8, o, "-mindepth")) {
-            const v = oit.next() orelse "(";
-            const n = numparse.parseInt(i64, v, 10) catch {
-                observer.emit(.{ .find_bad_number = .{ .option = o, .value = v } });
-                find_failed = true;
-                break;
-            };
-            if (m(u8, o, "-maxdepth")) u.maxdepth = n else u.mindepth = n;
+
+    fn parseFindOptions(s: *Search) void {
+        var words = std.mem.tokenizeAny(u8, s.options.findoptions, blanks);
+        const eq = std.mem.eql;
+        while (words.next()) |w| {
+            if (eq(u8, w, "-xdev") or eq(u8, w, "-mount")) {
+                s.walk.xdev = true;
+            } else if (eq(u8, w, "-ignore_readdir_race")) {
+                s.walk.ignore_race = true;
+            } else if (eq(u8, w, "-noignore_readdir_race")) {
+                s.walk.ignore_race = false;
+            } else if (eq(u8, w, "-maxdepth") or eq(u8, w, "-mindepth")) {
+                // With no value left, the word reported is the "(" that would
+                // follow the options on a find command line.
+                const value = words.next() orelse "(";
+                const n = numparse.parseInt(i64, value, 10) catch {
+                    s.observer.emit(.{ .find_bad_number = .{ .option = w, .value = value } });
+                    s.broken = true;
+                    return;
+                };
+                if (w[2] == 'a') s.walk.maxdepth = n else s.walk.mindepth = n;
+            } else if (!(eq(u8, w, "-depth") or eq(u8, w, "-d") or eq(u8, w, "-noleaf") or eq(u8, w, "-warn") or eq(u8, w, "-nowarn"))) {
+                // -depth changes the order only, and the names get sorted.
+                s.observer.emit(.{ .find_unknown_predicate = w });
+                s.broken = true;
+                return;
+            }
+        }
+    }
+
+    fn userFailed(s: *Search, user: []const u8, text: []const u8) error{Fatal} {
+        s.observer.emit(.{ .user_failed = .{ .user = user, .text = text } });
+        return error.Fatal;
+    }
+
+    /// Who to search as; null when it is the caller anyway.
+    fn account(s: *Search, name: []const u8) error{ OutOfMemory, Fatal }!?Account {
+        var db = userdb.Db.load(s.env.gpa, s.env.io);
+        defer db.deinit();
+        const user = db.userByName(name) orelse return s.userFailed(name, "no such user");
+        const me = sys.identity();
+        if (user.uid == me.euid) return null;
+        if (me.euid != 0) return s.userFailed(name, "only root can search as another user");
+        return .{
+            .name = name,
+            .uid = user.uid,
+            .gid = user.gid,
+            .groups = try db.groupsOf(s.arena, user.name, user.gid),
+        };
+    }
+
+    /// Search `paths` with the effective ids and groups of `who`. Linux
+    /// changes them for the calling thread only.
+    fn searchAs(s: *Search, who: ?Account, paths: []const u8) error{ OutOfMemory, Fatal }!void {
+        const account_ = who orelse return s.searchList(paths);
+        const me = sys.identity();
+        var buf: [65536]u32 = undefined;
+        const groups = sys.supplementaryGroups(&buf);
+        var failure = sys.setThreadGroups(account_.groups);
+        if (failure == null) failure = sys.setThreadEffectiveGid(account_.gid);
+        if (failure == null) failure = sys.setThreadEffectiveUid(account_.uid);
+        const searched = if (failure == null) s.searchList(paths) else {};
+        // The database is written with the caller's own rights again.
+        const uid = sys.setThreadEffectiveUid(me.euid);
+        const gid = sys.setThreadEffectiveGid(me.egid);
+        const restored = sys.setThreadGroups(groups);
+        if (failure orelse uid orelse gid orelse restored) |e| return s.userFailed(account_.name, sys.errnoText(e));
+        return searched;
+    }
+
+    fn collect(s: *Search) error{ OutOfMemory, Fatal }![]u8 {
+        const gpa = s.env.gpa;
+        if (!s.broken) {
+            s.mounts = try fu.Mounts.load(s.arena);
+            try s.searchAs(s.local, s.options.searchpaths);
+            try s.searchAs(s.remote, s.options.netpaths);
+        }
+        std.mem.sortUnstable([]const u8, s.found.items, {}, lessThan);
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        try encode(gpa, s.found.items, &out, s.options.format);
+        return out.toOwnedSlice(gpa);
+    }
+
+    fn searchList(s: *Search, paths: []const u8) error{OutOfMemory}!void {
+        var words: Words = .{ .search = s, .list = std.mem.tokenizeAny(u8, paths, blanks) };
+        while (try words.next()) |w| try s.searchFrom(w);
+    }
+
+    /// Where `path`, as written in the options, is to be found: relative
+    /// names start from `changecwd`. Null when that is empty.
+    fn locate(s: *Search, path: []const u8) error{OutOfMemory}!?[]const u8 {
+        if (path.len > 0 and std.fs.path.isAbsolute(path)) return path;
+        const base = s.options.changecwd;
+        if (base.len == 0 or path.len == 0) return null;
+        const slash: []const u8 = if (winpath.isSep(base[base.len - 1])) "" else "/";
+        return try std.mem.concat(s.arena, u8, &.{ base, slash, path });
+    }
+
+    /// Pathname expansion as a shell does it for an unquoted word, from the
+    /// current directory (not `changecwd`, which only the walk uses).
+    fn expand(s: *Search, word: []const u8) error{OutOfMemory}![]const []const u8 {
+        const a = s.arena;
+        var found: std.ArrayList([]const u8) = .empty;
+        try found.append(a, if (word[0] == '/') "/" else "");
+        var components = std.mem.tokenizeScalar(u8, word, '/');
+        while (components.next()) |component| {
+            var next: std.ArrayList([]const u8) = .empty;
+            const pattern = std.mem.indexOfAny(u8, component, "*?[") != null;
+            for (found.items) |prefix| {
+                const slash: []const u8 = if (prefix.len == 0 or prefix[prefix.len - 1] == '/') "" else "/";
+                if (!pattern) {
+                    try next.append(a, try std.mem.concat(a, u8, &.{ prefix, slash, component }));
+                    continue;
+                }
+                const dir = if (prefix.len == 0) "." else prefix;
+                var err: sys.E = .SUCCESS;
+                const fd = sys.openFd(dir, sys.O.RDONLY | sys.O.DIRECTORY | sys.O.NONBLOCK, 0, &err) orelse continue;
+                defer _ = sys.closeFd(fd);
+                const entries = sys.readDirNamesFd(s.env.gpa, fd, &err) orelse continue;
+                defer sys.freeDirEntries(s.env.gpa, entries);
+                for (entries) |entry| {
+                    // A leading period is only matched by one written out.
+                    if (entry.name[0] == '.' and component[0] != '.') continue;
+                    if (!fnmatch.match(component, entry.name, .{})) continue;
+                    try next.append(a, try std.mem.concat(a, u8, &.{ prefix, slash, entry.name }));
+                }
+            }
+            found = next;
+        }
+        var kept: usize = 0;
+        for (found.items) |path| {
+            var err: sys.E = .SUCCESS;
+            if (sys.fileStat(path, false, &err) == null) continue;
+            found.items[kept] = path;
+            kept += 1;
+        }
+        std.mem.sortUnstable([]const u8, found.items[0..kept], {}, lessThan);
+        return found.items[0..kept];
+    }
+
+    fn walkError(s: *Search, path: []const u8, e: sys.E, depth: i64) void {
+        // A starting point that is not there is no race.
+        if (s.walk.ignore_race and e == .NOENT and depth > 0) return;
+        s.observer.emit(.{ .find_error = .{ .path = path, .text = sys.errnoText(e) } });
+    }
+
+    fn searchFrom(s: *Search, start: []const u8) error{OutOfMemory}!void {
+        const gpa = s.env.gpa;
+        const full = try s.locate(start) orelse return s.walkError(start, .NOENT, 0);
+        s.path.clearRetainingCapacity();
+        try s.path.appendSlice(gpa, start);
+        try s.record(null, full, 0);
+        while (s.stack.items.len > 0) {
+            const frame = s.stack.items[s.stack.items.len - 1];
+            if (frame.index < frame.entries.len) {
+                const name = frame.entries[frame.index].name;
+                frame.index += 1;
+                const root_only = frame.depth == 0 and std.mem.allEqual(u8, start, '/');
+                s.path.shrinkRetainingCapacity(if (root_only) 1 else frame.path_len);
+                if (!winpath.isSep(s.path.items[s.path.items.len - 1])) try s.path.append(gpa, '/');
+                try s.path.appendSlice(gpa, name);
+                try s.record(&frame.level, name, frame.depth + 1);
+                continue;
+            }
+            _ = s.stack.pop();
+            defer gpa.destroy(frame);
+            sys.freeDirEntries(gpa, frame.entries);
+            // Children have overwritten the path below it.
+            if (frame.depth == 0) {
+                s.path.clearRetainingCapacity();
+                try s.path.appendSlice(gpa, start);
+            } else s.path.shrinkRetainingCapacity(frame.path_len);
+            if (frame.failure) |e| s.walkError(s.path.items, e, frame.depth);
+            if (dirat.leave(&frame.level)) |e| {
+                if (s.stack.items.len > 0) {
+                    const above = s.stack.items[s.stack.items.len - 1];
+                    above.index = above.entries.len;
+                    s.walkError(s.path.items[0..above.path_len], e, above.depth);
+                }
+            }
+        }
+    }
+
+    /// Record the entry whose path is in `path`, named `name` in `parent`,
+    /// and open it if it is a directory to be searched.
+    fn record(s: *Search, parent: ?*dirat.Level, name: []const u8, depth: i64) error{OutOfMemory}!void {
+        const gpa = s.env.gpa;
+        var err: sys.E = .SUCCESS;
+        const st = sys.fileStatAt(dirat.fdOf(parent), name, false, &err) orelse return s.walkError(s.path.items, err, depth);
+        if (depth == 0) s.root_dev = dirat.devOf(st);
+        if (s.prunedFs(st)) return;
+        const is_dir = st.isDir();
+        if (is_dir) if (s.prune) |*prune| {
+            // A name the matcher gives up on is left out, to be safe.
+            const matched = prune.find(s.path.items, 0) catch return;
+            if (matched != null) return;
+        };
+        if (depth >= s.walk.mindepth) try s.found.append(s.arena, try s.arena.dupe(u8, s.path.items));
+        if (!is_dir or (s.walk.maxdepth >= 0 and depth >= s.walk.maxdepth)) return;
+        if (s.walk.xdev and dirat.devOf(st) != s.root_dev) return;
+
+        try s.stack.ensureUnusedCapacity(gpa, 1);
+        const frame = try gpa.create(Frame);
+        frame.* = .{ .level = undefined, .path_len = s.path.items.len, .depth = depth };
+        if (dirat.enter(&frame.level, parent, name, .{ .expect = st, .same_device = s.walk.xdev })) |e| {
+            gpa.destroy(frame);
+            // Not subject to -ignore_readdir_race: the directory was there.
+            s.observer.emit(.{ .find_error = .{ .path = s.path.items, .text = sys.errnoText(e) } });
+            return;
+        }
+        if (sys.readDirNamesPartialFd(gpa, frame.level.fd, &err)) |listing| {
+            frame.entries = listing.entries;
+            frame.failure = listing.failure;
         } else {
-            observer.emit(.{ .find_unknown_predicate = o });
-            find_failed = true;
-            break;
+            frame.failure = err;
         }
+        s.stack.appendAssumeCapacity(frame);
     }
 
-    // Both identities are settled before anything is touched.
-    var local: ?Walker = null;
-    if (options.localuser.len > 0 and hasWords(options.searchpaths)) {
-        const found = try lookupWalker(&u, options.localuser) orelse {
-            status.* = 1;
-            return null;
-        };
-        local = found.walker;
-    }
-    var net: ?Walker = null;
-    if (hasWords(options.netpaths) and sys.identity().euid == 0) {
-        const found = try lookupWalker(&u, options.netuser) orelse {
-            status.* = 1;
-            return null;
-        };
-        net = found.walker;
-    }
-
-    if (stale_tmp) |t| _ = sys.unlinkPath(t, false);
-
-    if (!find_failed) {
-        // Read as ourselves: another user may not be able to.
-        if (u.prune_fs.items.len > 0) u.mounts = try fu.Mounts.load(u.gpa);
-        if (!try walkPaths(&u, options.searchpaths, options.changecwd, local) or
-            !try walkPaths(&u, options.netpaths, options.changecwd, net))
-        {
-            status.* = 1;
-            return null;
+    fn prunedFs(s: *Search, st: sys.FileStat) bool {
+        const kind = s.mounts.fsType(dirat.devOf(st));
+        var words = std.mem.tokenizeAny(u8, s.options.prunefs, blanks);
+        while (words.next()) |w| {
+            if (std.mem.eql(u8, w, kind)) return true;
         }
+        return false;
     }
+};
 
-    std.mem.sort([]u8, u.paths.items, {}, lessThan);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(env.gpa);
-    const names: []const []const u8 = @ptrCast(u.paths.items);
-    try encode(env.gpa, names, &out, options.format);
-    return try out.toOwnedSlice(env.gpa);
+/// The words of a path list, patterns expanded; one that matches nothing
+/// stays as written.
+const Words = struct {
+    search: *Search,
+    list: std.mem.TokenIterator(u8, .any),
+    matches: []const []const u8 = &.{},
+
+    fn next(w: *Words) error{OutOfMemory}!?[]const u8 {
+        if (w.matches.len == 0) {
+            const word = w.list.next() orelse return null;
+            if (std.mem.indexOfAny(u8, word, "*?[") == null) return word;
+            w.matches = try w.search.expand(word);
+            if (w.matches.len == 0) return word;
+        }
+        defer w.matches = w.matches[1..];
+        return w.matches[0];
+    }
+};
+
+fn hasWords(list: []const u8) bool {
+    return std.mem.indexOfNone(u8, list, blanks) != null;
 }
 
-/// Build the database and install it at `options.output`.
-pub fn run(env: Env, options: Options, observer: Observer) Error!Result {
-    const tmp_name = try std.fmt.allocPrint(env.gpa, "{s}.n", .{options.output});
-    defer env.gpa.free(tmp_name);
-    var status: u8 = 0;
-    const data = (try build(env, options, observer, &status, tmp_name)) orelse return .{ .status = status };
-    defer env.gpa.free(data);
-
-    var err: LX.E = .SUCCESS;
-    var name_buf: std.ArrayList(u8) = .empty;
-    defer name_buf.deinit(env.gpa);
-    const new = (try createNew(env, tmp_name, &name_buf, &err)) orelse {
-        observer.emit(.{ .create_failed = .{ .tmp = tmp_name, .text = sys.errnoText(err) } });
-        return .{ .status = 1 };
-    };
-    const write_error = sys.writeAllFd(new.fd, data);
-    // Readable by all, as the script's `chmod 644`; set through the
-    // descriptor, so it cannot reach any other file.
-    if (write_error == null) _ = sys.fchmodFd(new.fd, 0o644);
-    // Some file systems report a failed write only here.
-    const close_error = sys.closeFd(new.fd);
-    if (write_error orelse close_error) |e| {
-        _ = sys.unlinkPath(new.name, false);
-        observer.emit(.{ .create_failed = .{ .tmp = tmp_name, .text = sys.errnoText(e) } });
-        return .{ .status = 1 };
-    }
-    // `test -s`: a header alone still makes a non-empty file
-    if (data.len > 0) {
-        if (sys.renamePath(new.name, options.output, 0)) |e| {
-            _ = sys.unlinkPath(new.name, false);
-            observer.emit(.{ .move_failed = .{ .from = tmp_name, .to = options.output, .text = sys.errnoText(e) } });
-            return .{ .status = 1 };
-        }
-    } else {
-        observer.emit(.empty_database);
-        _ = sys.unlinkPath(new.name, false);
-    }
-    return .{ .status = 0 };
-}
-
-const NewFile = struct { fd: sys.Handle, name: []const u8 };
-
-/// Create the file the database is written to before it takes the output's
-/// place: `<tmp_name>.XXXXXXXX`, new and ours alone. The script's fixed
-/// `<output>.n` could be a link planted during the walk, or the file another
-/// run is still writing. `name_buf` holds the name.
-fn createNew(env: Env, tmp_name: []const u8, name_buf: *std.ArrayList(u8), err: *LX.E) Error!?NewFile {
-    var attempts: usize = 0;
-    while (true) : (attempts += 1) {
-        var random: u32 = undefined;
-        env.io.random(std.mem.asBytes(&random));
-        name_buf.clearRetainingCapacity();
-        try name_buf.print(env.gpa, "{s}.{x:0>8}", .{ tmp_name, random });
-        if (sys.openFd(name_buf.items, sys.O.WRONLY | sys.O.CREAT | sys.O.EXCL, 0o600, err)) |fd| {
-            return .{ .fd = fd, .name = name_buf.items };
-        }
-        if (err.* != .EXIST or attempts == 100) return null;
-    }
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 test "encode front-codes sorted names" {
@@ -528,4 +583,11 @@ test "encode slocate header and first name" {
     defer out.deinit(gpa);
     try encode(gpa, &.{"/a"}, &out, .slocate);
     try std.testing.expectEqualSlices(u8, "1\x00/a\x00", out.items);
+}
+
+test "buildDatabase reports unusable options through status" {
+    var status: u8 = 0;
+    const data = try buildDatabase(.{ .io = std.testing.io, .gpa = std.testing.allocator }, .{ .output = "unused", .prunepaths = "/tmp/" }, .{}, &status);
+    try std.testing.expectEqual(null, data);
+    try std.testing.expectEqual(1, status);
 }
