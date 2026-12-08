@@ -16,7 +16,7 @@ pub const getopt = @import("getopt.zig");
 pub const tz = @import("tz.zig");
 /// GNU-compatible strftime (C locale).
 pub const strftime = @import("strftime.zig");
-/// Port of GNU's date-string parser.
+/// Parser of GNU-style date strings (`date -d`).
 pub const datetime = @import("datetime.zig");
 /// Exact C-style floating-point formatting.
 pub const fmt_float = @import("fmt_float.zig");

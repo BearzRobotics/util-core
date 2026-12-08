@@ -25,7 +25,7 @@ Module `util_core.date` (`src/lib/date.zig`); the executable `src/commands/date.
 
 ## Supported behaviour
 
-- The input grammar of GNU parse-datetime.y (dates, times, zones, relative items, weekdays, ordinals, `ago`) is reproduced, including its quirks (e.g. `12:34:56 +1 month` takes +1 as a zone offset) and mktime-based validation of nonexistent local times.
+- The input formats of the manual's "Date input formats" (dates, times, zones, relative items, weekdays, ordinals, `ago`) are read as GNU reads them, including quirks (e.g. `12:34:56 +1 month` takes +1 as a zone offset) and mktime-based validation of nonexistent local times.
 - Zones: TZ unset = /etc/localtime, empty = UTC, names from /usr/share/zoneinfo (TZif v1-4 plus the POSIX rule footer), or a POSIX TZ string.
 
 ## Extensions

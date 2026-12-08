@@ -44,6 +44,12 @@ the next release, move dkman to it.
 - `csplit`: a standard output write error is lost (status 0) when `/re/ {*}`
   runs out of matches; GNU reports it. Running out of memory while reading
   exits 1 with no message. `-b %#.3o` gives `0001`, GNU `001`.
+- Date strings, where we differ from GNU: `2 jan +99` gives a negative year; a
+  `T` after `YYYY-MM-DD` with no number is taken as zone T; with the local
+  zone's own abbreviation, skipped and repeated times are judged the other way;
+  `XYZ DST` passes in a zone without daylight time;
+  `2147485547-12-31 1 day` is accepted; `2011-12-31 12:00 yesterday` in
+  Pacific/Apia stays on the 31st; `TZ="../zoneinfo/..."` gives UTC (tz.zig).
 - The `locale` quoting style prints ASCII quotes in UTF-8 locales; GNU prints
   curly ones.
 
