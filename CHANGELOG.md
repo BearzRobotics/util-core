@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `grep`: `--max-columns-preview` no longer crashes on some lines; `--json`
+  keeps the terminator of before-context lines; `-P` rejects unbalanced
+  parentheses, as GNU does; `-w` with a large word list and `-o`, colour or
+  counting is no longer very slow.
 - Library: `ls.Options` no longer has the `align_variable_outer_quotes` and
   `normalized` fields, which `normalize` set for itself.
 - `find -regex` and `locate -r` no longer use more memory for every name they

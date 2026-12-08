@@ -184,7 +184,7 @@ pub const FieldsProblem = struct {
     /// The offending text, for `too_large` and `invalid_value`.
     text: []const u8 = "",
 
-    pub const Kind = enum { out_of_memory, invalid_range, from_one, decreasing, too_large, invalid_value, missing_list };
+    pub const Kind = enum { invalid_range, from_one, decreasing, too_large, invalid_value, missing_list, out_of_memory };
 };
 
 fn rangeBefore(_: void, a: Range, b: Range) bool {

@@ -1,28 +1,17 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! grep library: print lines that match patterns. Reference: GNU grep 3.12
-//! (grep.c). Patterns are compiled to the Perl dialect of regex-zig through
-//! src/posixre.zig (BRE, ERE, fixed strings) or passed as is (-P).
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! grep: pattern lists, line selection and the report.
 //!
-//! Two entry points (decision 0004):
-//!   - `Matcher.compile` turns a newline-separated pattern list into a
-//!     compiled `Matcher` usable on any buffer (`isMatch`, `find`);
-//!   - `run` walks inputs (files, directories, standard input) with a
-//!     `Matcher` and writes grep's output to an `Io.Writer`.
-//!
-//! Extensions (docs/compatibility/grep.md): none beyond what GNU grep
-//! accepts; -P is regex-zig's Perl dialect, not PCRE2.
-//!
-//! Boundary notes: files and directories are opened and read through `sys.zig`
-//! file descriptors (decision 0002); an `Input` with an open `Io.File` (such as
-//! standard input) is read through that file's descriptor.
+//! Written from POSIX, the GNU grep manual and man page, ripgrep's published
+//! JSON message format, the project's docs and tests, the interfaces of its
+//! helper modules and of the regex package, and the observed behaviour of the
+//! installed grep and of the previous build.
 
 const std = @import("std");
 const winpath = @import("../winpath.zig");
-const Io = std.Io;
-const LX = std.os.linux;
 const common = @import("common.zig");
 const posixre = @import("../posixre.zig");
 const regex = @import("regex");
+const rx = @import("../regexutil.zig");
 const sys = @import("../sys.zig");
 const dirat = @import("../dirat.zig");
 const unicode = @import("../unicode.zig");
@@ -32,18 +21,53 @@ const scan = @import("grep_scan.zig");
 const checks = @import("grep_checks.zig");
 const vec = @import("../bytes.zig");
 const msearch = @import("../multisearch.zig");
+const Io = std.Io;
+const LX = std.os.linux;
+const Allocator = std.mem.Allocator;
+const flate = std.compress.flate;
+const zstd = std.compress.zstd;
+const xz = std.compress.xz;
 
 pub const Env = common.Env;
+
 pub const Input = common.Input;
 
 /// Pattern syntax: -G, -E, -F, -P.
-pub const Syntax = enum { basic, extended, fixed, perl };
-pub const Binary = enum { binary, text, without_match };
-pub const Dirs = enum { read, recurse, skip };
-pub const Devs = enum { read_cmdline, read, skip };
-pub const ListFiles = enum { none, matching, nonmatching };
+pub const Syntax = enum {
+    basic,
+    extended,
+    fixed,
+    perl,
+};
 
-pub const Span = struct { start: usize, end: usize };
+pub const Binary = enum {
+    binary,
+    text,
+    without_match,
+};
+
+pub const Dirs = enum {
+    read,
+    recurse,
+    skip,
+};
+
+pub const Devs = enum {
+    read_cmdline,
+    read,
+    skip,
+};
+
+pub const ListFiles = enum {
+    none,
+    matching,
+    nonmatching,
+};
+
+pub const Span = struct {
+    start: usize,
+    end: usize,
+};
 
 /// SGR colour capabilities (GREP_COLORS).
 pub const Colors = struct {
@@ -63,31 +87,67 @@ pub const Colors = struct {
     /// `observer` as `.deprecated_grep_color`.
     pub fn fromEnv(env: Env, observer: Observer) Colors {
         var c: Colors = .{};
-        applyColors(&c, env, observer);
+        if (env.getenv("GREP_COLOR")) |v| if (v.len > 0) {
+            observer.emit(.{ .deprecated_grep_color = v });
+            c.ms = v;
+            c.mc = v;
+        };
+        var it = std.mem.splitScalar(u8, env.getenv("GREP_COLORS") orelse "", ':');
+        while (it.next()) |item| {
+            const eq = std.mem.indexOfScalar(u8, item, '=');
+            const name = item[0 .. eq orelse item.len];
+            if (std.mem.eql(u8, name, "rv")) c.rv = true;
+            if (std.mem.eql(u8, name, "ne")) c.ne = true;
+            const value = item[(eq orelse continue) + 1 ..];
+            if (std.mem.eql(u8, name, "mt")) {
+                c.ms = value;
+                c.mc = value;
+            }
+            inline for (.{ "ms", "mc", "sl", "cx", "ln", "bn", "se" }) |f| {
+                if (std.mem.eql(u8, name, f)) @field(c, f) = value;
+            }
+            if (std.mem.eql(u8, name, "fn")) c.fn_ = value;
+        }
         return c;
     }
 };
 
-pub const Glob = struct { pat: []const u8, include: bool };
+pub const Glob = struct {
+    pat: []const u8,
+    include: bool,
+};
 
 /// How recursion treats symbolic links (FreeBSD -O, -p, -S).
 pub const Symlinks = enum {
     /// GNU: -r follows command-line links only and skips links met while
     /// walking; -R (`deref_recursive`) follows all.
     gnu,
+
     /// -O: directory links are followed only on the command line; links to
     /// files met while walking are read.
     cmdline,
+
     /// -p: directory links are never followed; links to files are read.
     none,
 };
 
 /// `--sort` / `--sortr` keys.
-pub const SortKey = enum { none, path, modified, accessed, created, size };
+pub const SortKey = enum {
+    none,
+    path,
+    modified,
+    accessed,
+    created,
+    size,
+};
 
 /// One term of a boolean query (--and, --not, --andnot): patterns separated
 /// by newlines, ORed with each other.
-pub const BoolTerm = struct { keys: []const u8, negate: bool = false, and_next: bool = false };
+pub const BoolTerm = struct {
+    keys: []const u8,
+    negate: bool = false,
+    and_next: bool = false,
+};
 
 pub const Options = struct {
     syntax: Syntax = .basic,
@@ -130,8 +190,6 @@ pub const Options = struct {
     /// The directory walk started from an implicit "." (no operands with -r):
     /// names are printed without the "./" prefix.
     implicit_dot: bool = false,
-
-    // ---- extensions (decision 0006); every default is GNU behaviour.
     /// --smart-case: ignore case when no pattern has an uppercase letter.
     smart_case: bool = false,
     /// --json: ripgrep's JSON Lines messages instead of text. Nothing else is
@@ -173,15 +231,14 @@ pub const Options = struct {
     /// `no_keys` is true when -e/-f were given but supplied no pattern at all
     /// (-f /dev/null), which is different from one empty pattern (-e '').
     pub fn prepare(o: *Options, keys_len: usize, no_keys: bool) bool {
-        var keycc = keys_len;
         if (no_keys) {
-            // no keys at all (-f /dev/null): match nothing
+            // The empty list is searched as the empty pattern, negated.
             o.invert = !o.invert;
-            o.line = false;
             o.word = false;
-            keycc = 0;
+            o.line = false;
         }
-        return (o.max_count == 0 or (keycc == 0 and o.invert and !o.line and !o.word)) and o.list != .nonmatching;
+        const nothing = o.invert and keys_len == 0 and !o.word and !o.line;
+        return o.list != .nonmatching and (o.max_count == 0 or nothing);
     }
 };
 
@@ -189,35 +246,51 @@ pub const Options = struct {
 pub const Event = union(enum) {
     /// `name` could not be opened, read or listed.
     read_error: struct { name: []const u8, errno: LX.E },
+
     is_directory: []const u8,
+
     input_is_output: []const u8,
+
     /// A directory that is also one of those being searched (a symbolic link
     /// leads back up); it is not entered again.
     directory_loop: []const u8,
+
     /// Matches were found in a file with binary data and not printed.
     binary_matches: []const u8,
+
     /// "warning: X at start of expression" (a '{' is reported as '{').
     leading_operator: u8,
+
     /// GREP_COLOR is set (deprecated); the payload is its value.
     deprecated_grep_color: []const u8,
+
     /// --decompress met a format it cannot read (bzip2); the file is searched
     /// as is.
     unsupported_compression: struct { name: []const u8, format: []const u8 },
+
     /// --decompress: the compressed data is damaged.
     decompress_failed: []const u8,
+
     /// --decompress: what follows the compressed data is not more of it and
     /// was not searched.
     decompress_trailing: []const u8,
+
     /// --ignore-vcs: the ignore file `file` of the directory `dir` was not
     /// used; its patterns hide nothing.
     ignore_file_skipped: struct { dir: []const u8, file: []const u8, reason: IgnoreSkip },
+
     /// A regex search gave up on a line (backtracking or stack limit). GNU
     /// -P reports this as an error; the line counts as not matching.
     search_limit: struct { name: []const u8, line: u64 },
 };
+
 pub const Observer = common.Observer(Event);
 
-pub const IgnoreSkip = enum { symbolic_link, not_regular, too_large };
+pub const IgnoreSkip = enum {
+    symbolic_link,
+    not_regular,
+    too_large,
+};
 
 /// The largest ignore file that is read. Such files come with the tree being
 /// searched and are held in memory while it is walked.
@@ -236,45 +309,380 @@ pub const CompileError = struct {
     pub const Kind = enum {
         /// Invalid regular expression syntax; use `posixre.diagnoseGrep`.
         syntax,
+
         /// "[:space:]" outside a bracket expression.
         bare_class,
+
         /// -P pattern regex-zig rejects (`detail` says why).
         invalid_perl,
+
         /// Malformed --bool query; `offset` is where parsing stopped.
         bool_syntax,
     };
 };
 
 pub fn localeIsUtf8(env: Env) bool {
-    for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |k| {
-        const v = env.getenv(k) orelse continue;
+    for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+        const v = env.getenv(name) orelse continue;
         if (v.len == 0) continue;
         return std.ascii.findIgnoreCase(v, "utf-8") != null or std.ascii.findIgnoreCase(v, "utf8") != null;
     }
     return false;
 }
 
-/// Pattern count from which `Matcher` builds the combined search set.
-const set_threshold = 4;
-const set_limits: regex.Limits = blk: {
-    var l = posixre.big_limits;
-    l.max_dfa_cache = 256 << 20;
-    break :blk l;
+// ------------------------------------------------------------------- words
+
+fn asciiWord(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+fn unicodeWord(cp: u32) bool {
+    if (cp < 0x80) return asciiWord(@intCast(cp));
+    const ranges = unicode.classRanges(.alnum);
+    var lo: usize = 0;
+    var hi: usize = ranges.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (cp < ranges[mid][0]) hi = mid else if (cp > ranges[mid][1]) lo = mid + 1 else return true;
+    }
+    return false;
+}
+
+/// Whether the character that ends at `at` is a word constituent.
+fn wordBefore(line: []const u8, at: usize, utf8: bool) bool {
+    if (at == 0) return false;
+    if (!utf8 or line[at - 1] < 0x80) return asciiWord(line[at - 1]);
+    var s = at - 1;
+    while (s > 0 and at - s < 4 and line[s] & 0xC0 == 0x80) s -= 1;
+    const d = unicode.decode(line, s);
+    return d.valid and s + d.len == at and unicodeWord(d.cp);
+}
+
+fn wordAfter(line: []const u8, at: usize, utf8: bool) bool {
+    if (at >= line.len) return false;
+    if (!utf8 or line[at] < 0x80) return asciiWord(line[at]);
+    const d = unicode.decode(line, at);
+    return d.valid and unicodeWord(d.cp);
+}
+
+// ----------------------------------------------------------- literal tables
+
+const FoldContext = struct {
+    fold: bool,
+
+    pub fn hash(c: FoldContext, s: []const u8) u64 {
+        var h: u64 = 0xcbf29ce484222325;
+        for (s) |b| h = (h ^ (if (c.fold) std.ascii.toLower(b) else b)) *% 0x100000001b3;
+        return h;
+    }
+
+    pub fn eql(c: FoldContext, a: []const u8, b: []const u8) bool {
+        return if (c.fold) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
+    }
 };
 
-/// Cache cap of the combined DFA for fewer than `set_threshold` patterns.
-const small_set_limits: regex.Limits = blk: {
-    var l = posixre.big_limits;
-    l.max_dfa_cache = 16 << 20;
-    break :blk l;
+/// A set of strings, for deciding -w and -x and for finding where one of many
+/// fixed strings matches.
+const Table = struct {
+    /// One bit for each pair of bytes. (Reached through the pointer, so that
+    /// testing a bit never copies the set.)
+    const Pairs = [(1 << 16) / 64]u64;
+
+    map: std.HashMapUnmanaged([]const u8, void, FoldContext, 80) = .empty,
+    /// The distinct lengths, longest first.
+    lens: []usize = &.{},
+    /// Which bytes, and pairs of bytes, can begin a string.
+    first: [256]bool = @splat(false),
+    pairs: ?*Pairs = null,
+    fold: bool = false,
+
+    fn build(arena: Allocator, strings: []const []const u8, fold: bool) Allocator.Error!Table {
+        var t: Table = .{ .fold = fold };
+        var lens: std.ArrayList(usize) = .empty;
+        var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
+        t.pairs = try arena.create(Pairs);
+        t.pairs.?.* = @splat(0);
+        for (strings) |s| {
+            if (s.len == 0) continue;
+            try t.map.putContext(arena, s, {}, .{ .fold = fold });
+            if (!(try seen.getOrPut(arena, s.len)).found_existing) try lens.append(arena, s.len);
+            for (variants(s[0], fold)) |a| {
+                t.first[a] = true;
+                if (s.len == 1) {
+                    for (0..256) |b| t.addPair(a, @intCast(b));
+                } else for (variants(s[1], fold)) |b| t.addPair(a, b);
+            }
+        }
+        std.mem.sort(usize, lens.items, {}, std.sort.desc(usize));
+        t.lens = lens.items;
+        return t;
+    }
+
+    fn addPair(t: *Table, a: u8, b: u8) void {
+        const i = @as(usize, a) << 8 | b;
+        t.pairs.?[i / 64] |= @as(u64, 1) << @intCast(i % 64);
+    }
+
+    fn variants(c: u8, fold: bool) [2]u8 {
+        return if (fold) .{ std.ascii.toLower(c), std.ascii.toUpper(c) } else .{ c, c };
+    }
+
+    fn contains(t: *const Table, s: []const u8) bool {
+        return t.map.containsContext(s, .{ .fold = t.fold });
+    }
+
+    /// The leftmost, then longest, string of the table in `line` at or after
+    /// `from` that `mode` accepts.
+    fn find(t: *const Table, line: []const u8, from: usize, mode: msearch.Mode, utf8: bool) ?Span {
+        if (mode == .line) {
+            return if (from == 0 and line.len > 0 and t.contains(line)) .{ .start = 0, .end = line.len } else null;
+        }
+        const pairs: *const Pairs = t.pairs orelse return null;
+        var p = from;
+        while (p < line.len) : (p += 1) {
+            if (p + 1 < line.len) {
+                const i = @as(usize, line[p]) << 8 | line[p + 1];
+                if (pairs[i / 64] & (@as(u64, 1) << @intCast(i % 64)) == 0) continue;
+            } else if (!t.first[line[p]]) continue;
+            if (mode == .word and wordBefore(line, p, utf8)) continue;
+            for (t.lens) |n| {
+                if (n > line.len - p or !t.contains(line[p..][0..n])) continue;
+                if (mode == .word and wordAfter(line, p + n, utf8)) continue;
+                return .{ .start = p, .end = p + n };
+            }
+        }
+        return null;
+    }
 };
 
+// ------------------------------------------------------------- compilation
+
+/// A translated pattern that has not been compiled yet. The wrapping is added
+/// only then: in a UTF-8 locale that of -w is long.
+const Staged = struct {
+    pattern: []const u8,
+    /// The translation without the -w / -x wrapping.
+    body: []const u8,
+    flags: posixre.Flags = .{},
+};
+
+/// One compiled pattern with its search state.
 const Pat = struct {
     re: regex.Regex,
-    longest: ?*posixre.Longest,
-    fin: posixre.Finder,
-    mb: bool,
+    longest: ?posixre.Longest = null,
+    finder: posixre.Finder,
+    /// The byte-wise fallback of -P was not needed.
+    native: bool = false,
+
+    fn destroy(p: *Pat, gpa: Allocator) void {
+        p.finder.deinit();
+        if (p.longest) |*l| l.deinit(gpa);
+        p.re.deinit(gpa);
+        gpa.destroy(p);
+    }
 };
+
+const dot_all = "(?s)";
+const c_not_before = "(?<![0-9A-Za-z_])";
+const c_not_after = "(?![0-9A-Za-z_])";
+/// "Not after a word character" for the package's UTF-8 mode, where each
+/// alternative of a look-behind must have one width in bytes.
+const native_word_behind = "[0-9A-Za-z_]|[^\\W\\x00-\\x7f\\x{800}-\\x{10ffff}]|[^\\W\\x00-\\x{7ff}\\x{10000}-\\x{10ffff}]|[^\\W\\x00-\\x{ffff}]";
+/// Case folding would give some of its ASCII letters partners of another
+/// width, so under -i it is switched off inside the look-behind.
+const exact_case = "(?-i)";
+const multibyte_char = "[\\xc2-\\xdf][\\x80-\\xbf]|[\\xe0-\\xef][\\x80-\\xbf][\\x80-\\xbf]|[\\xf0-\\xf4][\\x80-\\xbf][\\x80-\\xbf][\\x80-\\xbf]";
+
+const Wrap = struct {
+    before: []const u8 = "",
+    after: []const u8 = "",
+};
+
+fn wrapping(arena: Allocator, o: Options) Allocator.Error!Wrap {
+    if (o.line) return .{ .before = "\\A(?:", .after = ")\\z" };
+    if (!o.word) return .{};
+    if (!o.utf8) return .{ .before = c_not_before ++ "(?:", .after = ")" ++ c_not_after };
+    var set: unicode.Set = .{};
+    try set.addAll(arena, unicode.classRanges(.alnum));
+    try set.add(arena, '_', '_');
+    var before: std.ArrayList(u8) = .empty;
+    try before.appendSlice(arena, unicode.not_inside_char ++ "(?<!");
+    try unicode.appendSetFlat(arena, &before, &set);
+    try before.appendSlice(arena, ")(?:");
+    var after: std.ArrayList(u8) = .empty;
+    try after.appendSlice(arena, ")(?!");
+    try unicode.appendSetRegex(arena, &after, &set);
+    try after.append(arena, ')');
+    return .{ .before = before.items, .after = after.items };
+}
+
+/// Where the bracket expression opened at `i` ends (past its `]`), in a Perl
+/// pattern; the length of `p` when it is not closed.
+fn classEnd(p: []const u8, i: usize) usize {
+    var j = i + 1;
+    if (j < p.len and p[j] == '^') j += 1;
+    if (j < p.len and p[j] == ']') j += 1;
+    while (j < p.len) {
+        if (p[j] == '\\') {
+            j += 2;
+        } else if (p[j] == '[' and j + 1 < p.len and p[j + 1] == ':') {
+            j = if (std.mem.indexOfPos(u8, p, j + 2, ":]")) |k| k + 2 else j + 1;
+        } else if (p[j] == ']') {
+            return j + 1;
+        } else j += 1;
+    }
+    return p.len;
+}
+
+/// Past the `\E` that ends the quoting begun by the `\Q` at `i`.
+fn quoteEnd(p: []const u8, i: usize) usize {
+    return if (std.mem.indexOfPos(u8, p, i + 2, "\\E")) |k| k + 2 else p.len;
+}
+
+/// A -P pattern for the package's UTF-8 mode. Its classes are Unicode-aware,
+/// but `\d` stays ASCII, and a look-behind for `\w` needs a fixed width.
+fn perlNative(arena: Allocator, p: []const u8, icase: bool) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    var in_class_until: usize = 0;
+    while (i < p.len) {
+        const in_class = i < in_class_until;
+        const rest = p[i..];
+        if (rest[0] == '\\' and rest.len > 1) {
+            switch (rest[1]) {
+                'd' => try out.appendSlice(arena, if (in_class) "0-9" else "[0-9]"),
+                'D' => try out.appendSlice(arena, if (in_class) "\\x00-\\x2f\\x3a-\\x{10ffff}" else "[^0-9]"),
+                'Q' => if (!in_class) {
+                    const end = quoteEnd(p, i);
+                    try out.appendSlice(arena, p[i..end]);
+                    i = end;
+                    continue;
+                } else try out.appendSlice(arena, rest[0..2]),
+                else => try out.appendSlice(arena, rest[0..2]),
+            }
+            i += 2;
+            continue;
+        }
+        if (!in_class) {
+            if (rest[0] == '[') in_class_until = classEnd(p, i);
+            if (std.mem.startsWith(u8, rest, "(?<=\\w)") or std.mem.startsWith(u8, rest, "(?<!\\w)")) {
+                try out.appendSlice(arena, rest[0..4]);
+                if (icase) try out.appendSlice(arena, exact_case);
+                try out.appendSlice(arena, native_word_behind);
+                try out.append(arena, ')');
+                i += 7;
+                continue;
+            }
+        }
+        try out.append(arena, rest[0]);
+        i += 1;
+    }
+    return out.items;
+}
+
+/// A -P pattern matched byte by byte in a UTF-8 locale: `.` and negated
+/// classes still take a whole character.
+fn perlBytes(arena: Allocator, p: []const u8) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < p.len) {
+        if (p[i] == '\\' and i + 1 < p.len) {
+            const end = if (p[i + 1] == 'Q') quoteEnd(p, i) else i + 2;
+            try out.appendSlice(arena, p[i..end]);
+            i = end;
+        } else if (p[i] == '.') {
+            try out.appendSlice(arena, unicode.any_char);
+            i += 1;
+        } else if (p[i] == '[') {
+            const end = classEnd(p, i);
+            const class = p[i..end];
+            if (class.len > 2 and class[1] == '^' and class[class.len - 1] == ']') {
+                try out.appendSlice(arena, "(?:");
+                try out.appendSlice(arena, class[0 .. class.len - 1]);
+                try out.appendSlice(arena, "\\x80-\\xff]|" ++ multibyte_char ++ ")");
+            } else try out.appendSlice(arena, class);
+            i = end;
+        } else {
+            try out.append(arena, p[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+/// A fixed string as a Perl pattern.
+fn fixedSource(arena: Allocator, p: []const u8, o: Options) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < p.len) {
+        const c = p[i];
+        if (c >= 0x80 and o.utf8 and o.icase) {
+            const d = unicode.decode(p, i);
+            if (d.valid) {
+                try posixre.utf8Literal(arena, &out, d.cp, true);
+                i += d.len;
+                continue;
+            }
+        }
+        if (asciiWord(c)) {
+            try out.append(arena, c);
+        } else if (c > ' ' and c < 0x7f) {
+            try out.appendSlice(arena, &.{ '\\', c });
+        } else {
+            const hex = "0123456789abcdef";
+            try out.appendSlice(arena, &.{ '\\', 'x', hex[c >> 4], hex[c & 15] });
+        }
+        i += 1;
+    }
+    return out.items;
+}
+
+/// The pattern means exactly its own bytes (ASCII case aside).
+fn isPlain(p: []const u8, o: Options) bool {
+    if (o.icase and o.utf8) for (p) |c| if (c >= 0x80) return false;
+    const special = switch (o.syntax) {
+        .fixed => return true,
+        .basic => ".[*^$\\",
+        .extended => ".[*^$\\+?(){}|",
+        .perl => return false,
+    };
+    return std.mem.indexOfAny(u8, p, special) == null;
+}
+
+fn hasBackref(body: []const u8) bool {
+    var i: usize = 0;
+    while (i + 1 < body.len) : (i += 1) {
+        if (body[i] != '\\') continue;
+        if (body[i + 1] >= '1' and body[i + 1] <= '9') return true;
+        i += 1;
+    }
+    return false;
+}
+
+/// --smart-case: whether any pattern asks for case by having a capital.
+fn hasUpper(keys: []const u8, o: Options) bool {
+    var i: usize = 0;
+    while (i < keys.len) {
+        if (keys[i] == '\\' and o.syntax != .fixed) {
+            // \W, \S and friends are operators, not letters.
+            i += 2;
+            continue;
+        }
+        if (keys[i] < 0x80 or !o.utf8) {
+            if (std.ascii.isUpper(keys[i])) return true;
+            i += 1;
+        } else {
+            const d = unicode.decode(keys, i);
+            if (d.valid and unicode.toLower(d.cp) != d.cp) return true;
+            i += d.len;
+        }
+    }
+    return false;
+}
+
+/// A table this large still builds quickly; beyond it the regex does the work.
+const max_ac_bytes = 96 << 20;
+const max_ac_strings = 1 << 20;
 
 /// A compiled pattern list. Safe to use on many buffers; not thread-safe
 /// (searchers keep scratch state).
@@ -329,376 +737,688 @@ pub const Matcher = struct {
     /// line without a regex (under `ac_mode` for -w / -x).
     ac_exact: bool = false,
     ac_mode: msearch.Mode = .any,
+    /// Owns the strings of a compiled pattern list.
+    arena: ?*std.heap.ArenaAllocator = null,
+    /// `pre_needle` alone decides a line (with `lit_mode`).
+    lit_decides: bool = false,
+    table: Table = .{},
+    /// Every pattern is a fixed string, so match positions come from
+    /// `table` too.
+    literal_only: bool = false,
+    wrap: Wrap = .{},
+    /// How a doubtful pre-filter has been doing: hits, and bytes passed over.
+    scan_hits: u32 = 0,
+    scan_passed: u64 = 0,
 
     pub const Error = error{ OutOfMemory, BadPattern };
 
     /// Compile `keys` (patterns separated by '\n') under `options` (syntax,
     /// icase, word, line, utf8). On `error.BadPattern`, `diag` says why.
     pub fn compile(gpa: std.mem.Allocator, options: Options, keys: []const u8, observer: Observer, diag: *CompileError) Error!Matcher {
-        var opts = options;
-        if (opts.smart_case and !opts.icase and !hasUpper(keys, opts.syntax)) opts.icase = true;
-        var m: Matcher = .{ .gpa = gpa, .utf8 = opts.utf8, .options = opts };
+        var m: Matcher = .{ .gpa = gpa, .options = options, .utf8 = options.utf8 };
         errdefer m.deinit();
-        var it = std.mem.splitScalar(u8, keys, '\n');
-        while (it.next()) |pt| try m.stage(opts, pt, observer, diag);
-        m.buildSet(opts);
-        if (m.set == null) try m.realize(diag);
-        m.buildPre(opts);
+        if (options.smart_case and !hasUpper(keys, options)) m.options.icase = true;
+        const holder = try gpa.create(std.heap.ArenaAllocator);
+        holder.* = .init(gpa);
+        m.arena = holder;
+        m.wrap = try wrapping(holder.allocator(), m.options);
+        try m.translate(keys, observer, diag);
+        // Fixed strings cannot be wrong, so they are compiled only when a
+        // group is wanted.
+        if (m.plainLiterals()) {
+            try m.useLiterals();
+        } else {
+            try m.build(diag);
+            try m.prefilter();
+        }
         return m;
+    }
+
+    fn translate(m: *Matcher, keys: []const u8, observer: Observer, diag: *CompileError) Error!void {
+        const arena = m.arena.?.allocator();
+        const o = m.options;
+        var it = std.mem.splitScalar(u8, keys, '\n');
+        while (it.next()) |pattern| {
+            var st: Staged = .{ .pattern = pattern, .body = pattern };
+            switch (o.syntax) {
+                .basic, .extended => {
+                    const ere = o.syntax == .extended;
+                    diag.* = .{ .pattern = pattern, .extended = ere };
+                    st.body = try posixre.translateFlags(arena, pattern, ere, .{ .utf8 = o.utf8, .icase = o.icase, .lenient_brace = true }, &st.flags);
+                    if (posixre.bareClass(pattern)) {
+                        diag.kind = .bare_class;
+                        return error.BadPattern;
+                    }
+                    if (st.flags.leading_op != 0) observer.emit(.{ .leading_operator = st.flags.leading_op });
+                },
+                .fixed => st.body = try fixedSource(arena, pattern, o),
+                .perl => if (o.utf8) {
+                    st.body = try perlNative(arena, pattern, o.icase);
+                },
+            }
+            try m.staged.append(arena, st);
+        }
+    }
+
+    /// Compile what `translate` staged: together when there are many, which
+    /// is both faster to search and to build.
+    fn build(m: *Matcher, diag: *CompileError) Error!void {
+        const o = m.options;
+        if (m.staged.items.len >= 4 and o.syntax != .perl and try m.buildSet()) return;
+        for (m.staged.items) |st| try m.addPat(st, diag);
+    }
+
+    fn buildSet(m: *Matcher) Allocator.Error!bool {
+        const arena = m.arena.?.allocator();
+        for (m.staged.items) |st| if (hasBackref(st.body)) return false;
+        const wrap = m.wrap;
+        var src: std.ArrayList(u8) = .empty;
+        try src.appendSlice(arena, dot_all);
+        try src.appendSlice(arena, wrap.before);
+        for (m.staged.items, 0..) |st, i| {
+            try src.appendSlice(arena, if (i == 0) "(?:" else "|(?:");
+            try src.appendSlice(arena, st.body);
+            try src.append(arena, ')');
+        }
+        try src.appendSlice(arena, wrap.after);
+        var limits = posixre.big_limits;
+        limits.max_pattern_len = @max(limits.max_pattern_len, src.items.len);
+        var re = regex.Regex.compile(m.gpa, src.items, .{ .ignore_case = m.options.icase, .limits = limits }, null) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // One by one, the pattern at fault is found.
+            else => return false,
+        };
+        errdefer re.deinit(m.gpa);
+        const kept = try m.gpa.create(regex.Regex);
+        errdefer m.gpa.destroy(kept);
+        kept.* = re;
+        m.set_sr = try rx.searcher(kept, m.gpa);
+        m.set = kept;
+        return true;
+    }
+
+    fn addPat(m: *Matcher, st: Staged, diag: *CompileError) Error!void {
+        const gpa = m.gpa;
+        const o = m.options;
+        const perl = o.syntax == .perl;
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        const temp = scratch.allocator();
+        const source = try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, st.body, m.wrap.after });
+        var d: regex.Diagnostic = .{};
+        var native = false;
+        var re: regex.Regex = compiled: {
+            if (!perl or !o.utf8) break :compiled regex.Regex.compile(gpa, source, .{ .ignore_case = o.icase, .limits = posixre.big_limits }, &d);
+            // In UTF-8 mode if the package can, byte by byte if not.
+            const as_text = if (o.word and !o.line)
+                try std.mem.concat(temp, u8, &.{ dot_all, "(?<!", if (o.icase) exact_case else "", native_word_behind, ")(?:", st.body, ")(?!\\w)" })
+            else
+                source;
+            if (regex.Regex.compile(gpa, as_text, .{ .ignore_case = o.icase, .utf8 = true, .limits = posixre.big_limits }, null)) |r| {
+                native = true;
+                break :compiled r;
+            } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+            const bytewise = try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, try perlBytes(temp, st.pattern), m.wrap.after });
+            break :compiled regex.Regex.compile(gpa, bytewise, .{ .ignore_case = o.icase, .limits = posixre.big_limits }, &d);
+        } catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                diag.* = .{ .pattern = st.pattern, .extended = o.syntax == .extended };
+                if (perl) {
+                    diag.kind = .invalid_perl;
+                    diag.detail = d.message;
+                    diag.offset = d.pos -| dot_all.len;
+                }
+                return error.BadPattern;
+            },
+        };
+        errdefer re.deinit(gpa);
+        var longest: ?posixre.Longest = null;
+        // -w and -x look at what follows the match, where cutting the text
+        // short would change the answer.
+        if ((o.syntax == .basic or o.syntax == .extended) and !o.word and !o.line)
+            longest = try posixre.Longest.compile(gpa, .{ .pattern = st.pattern, .ere = o.syntax == .extended, .body = st.body, .prefix = dot_all, .flags = st.flags, .ignore_case = o.icase, .utf8 = o.utf8 });
+        errdefer if (longest) |*l| l.deinit(gpa);
+        const p = try gpa.create(Pat);
+        errdefer gpa.destroy(p);
+        p.* = .{ .re = re, .longest = longest, .finder = undefined, .native = native };
+        p.finder = try posixre.Finder.initParts(gpa, &p.re, if (p.longest) |*l| l else null);
+        errdefer p.finder.deinit();
+        try m.pats.append(gpa, p);
+    }
+
+    /// Compile the patterns one by one, for positions and groups.
+    fn ensure(m: *Matcher) bool {
+        var diag: CompileError = .{};
+        while (m.pats.items.len < m.staged.items.len) m.addPat(m.staged.items[m.pats.items.len], &diag) catch return false;
+        return true;
+    }
+
+    fn plainLiterals(m: *const Matcher) bool {
+        for (m.staged.items) |st| {
+            if (st.pattern.len == 0 or !isPlain(st.pattern, m.options)) return false;
+        }
+        return true;
+    }
+
+    fn mode(m: *const Matcher) msearch.Mode {
+        return if (m.options.line) .line else if (m.options.word) .word else .any;
+    }
+
+    fn useLiterals(m: *Matcher) Allocator.Error!void {
+        const arena = m.arena.?.allocator();
+        const strings = try arena.alloc([]const u8, m.staged.items.len);
+        for (strings, m.staged.items) |*s, st| s.* = st.pattern;
+        m.literal_only = true;
+        m.table = try .build(arena, strings, m.options.icase);
+        if (strings.len == 1) {
+            try m.useLiteral(strings[0]);
+            m.lit_decides = true;
+            m.lit_mode = if (m.options.line) .line else if (m.options.word) .word else .none;
+            m.pre_exact = m.lit_mode == .none;
+            return;
+        }
+        m.ac = msearch.Ac.build(m.gpa, strings, m.options.icase, max_ac_bytes);
+        if (m.ac != null) {
+            m.pre_kind = .ac;
+            m.ac_exact = true;
+            m.ac_mode = m.mode();
+            m.pre_exact = m.ac_mode == .any;
+        } else {
+            // Too many to tabulate: the table still answers for each line.
+            m.ac_exact = true;
+            m.ac_mode = m.mode();
+        }
+    }
+
+    fn useLiteral(m: *Matcher, text: []const u8) Allocator.Error!void {
+        const arena = m.arena.?.allocator();
+        m.pre_text = try arena.dupe(u8, text);
+        m.pre_store = try arena.alloc(u8, text.len);
+        m.pre_needle = .init(m.pre_text, m.options.icase, m.pre_store);
+        m.pre_kind = .lit;
+    }
+
+    /// Work out how to pass over lines that cannot match.
+    fn prefilter(m: *Matcher) Allocator.Error!void {
+        const arena = m.arena.?.allocator();
+        const o = m.options;
+        const perl = o.syntax == .perl;
+        const eol: u8 = if (o.null_data) 0 else '\n';
+        var single_lit: []const u8 = "";
+        var scannable = true;
+        if (m.staged.items.len == 1) {
+            const st = m.staged.items[0];
+            const native = perl and m.pats.items.len == 1 and m.pats.items[0].native;
+            const info = try scan.analyze(arena, if (perl and !native) st.pattern else st.body, .{ .icase = o.icase, .utf8 = o.utf8, .native = native, .eol = eol });
+            scannable = info.scannable;
+            single_lit = info.lit;
+            const anchored = info.anchor_start or info.anchor_end;
+            // A literal that is the whole pattern needs no regex at all.
+            // For -P, words are the package's, not ours.
+            if (info.exact and info.lit.len > 0 and !(perl and (o.word or o.utf8))) {
+                if (!anchored) {
+                    try m.useLiteral(info.lit);
+                    m.lit_decides = true;
+                    m.lit_mode = if (o.line) .line else if (o.word) .word else .none;
+                    m.pre_exact = m.lit_mode == .none;
+                    return;
+                }
+                if (!o.word and !o.line and !o.null_data) {
+                    try m.useLiteral(info.lit);
+                    m.lit_decides = true;
+                    m.lit_mode = if (info.anchor_start and info.anchor_end) .both else if (info.anchor_start) .start else .end;
+                    return;
+                }
+            }
+            if (info.lit.len >= 3) return m.useLiteral(info.lit);
+        }
+        if (!perl and try m.finiteLanguage(eol)) return;
+        if (single_lit.len > 0) {
+            // One byte may turn out to be everywhere; keep the DFA in reserve.
+            if (single_lit.len == 1 and scannable) try m.bufferScan(scannable, eol);
+            return m.useLiteral(single_lit);
+        }
+        if (try m.requiredLiterals(eol)) return;
+        try m.bufferScan(scannable, eol);
+    }
+
+    /// A DFA may run over the whole buffer when nothing in the pattern looks
+    /// at line boundaries.
+    fn bufferScan(m: *Matcher, first_scannable: bool, eol: u8) Allocator.Error!void {
+        const arena = m.arena.?.allocator();
+        const o = m.options;
+        var scannable = first_scannable;
+        if (o.word or o.line or o.null_data or o.syntax == .perl) return;
+        if (m.staged.items.len > 1) {
+            for (m.staged.items) |st| {
+                const info = try scan.analyze(arena, st.body, .{ .icase = o.icase, .utf8 = o.utf8, .eol = eol });
+                scannable = scannable and info.scannable;
+            }
+        }
+        if (!scannable) return;
+        var src: std.ArrayList(u8) = .empty;
+        for (m.staged.items, 0..) |st, i| {
+            if (hasBackref(st.body)) return;
+            try src.appendSlice(arena, if (i == 0) "(?:" else "|(?:");
+            try src.appendSlice(arena, st.body);
+            try src.append(arena, ')');
+        }
+        var limits = posixre.big_limits;
+        limits.max_pattern_len = @max(limits.max_pattern_len, src.items.len);
+        var re = regex.Regex.compile(m.gpa, src.items, .{ .ignore_case = o.icase, .limits = limits }, null) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+        // Backtracking over a whole buffer would run into the limits.
+        if (!re.isLinearTime()) return re.deinit(m.gpa);
+        errdefer re.deinit(m.gpa);
+        const kept = try m.gpa.create(regex.Regex);
+        errdefer m.gpa.destroy(kept);
+        kept.* = re;
+        m.pre_sr = try rx.searcher(kept, m.gpa);
+        m.pre_re = kept;
+        m.pre_kind = .scan;
+    }
+
+    /// Patterns that only match a handful of strings are those strings.
+    fn finiteLanguage(m: *Matcher, eol: u8) Allocator.Error!bool {
+        const arena = m.arena.?.allocator();
+        const o = m.options;
+        var strings: std.ArrayList([]u8) = .empty;
+        for (m.staged.items) |st| {
+            if (!try scan.language(arena, st.body, .{ .icase = o.icase, .utf8 = o.utf8, .eol = eol }, &strings)) return false;
+            if (strings.items.len > max_ac_strings) return false;
+        }
+        if (strings.items.len == 0) return false;
+        for (strings.items) |s| if (s.len == 0) return false;
+        m.ac = msearch.Ac.build(m.gpa, strings.items, o.icase, max_ac_bytes);
+        if (m.ac == null) return false;
+        m.table = try .build(arena, strings.items, o.icase);
+        m.pre_kind = .ac;
+        m.ac_exact = true;
+        m.ac_mode = m.mode();
+        m.pre_exact = m.ac_mode == .any;
+        return true;
+    }
+
+    /// Every match holds one of a few (or many) literals.
+    fn requiredLiterals(m: *Matcher, eol: u8) Allocator.Error!bool {
+        const arena = m.arena.?.allocator();
+        const o = m.options;
+        var lits: std.ArrayList(scan.Lit) = .empty;
+        for (m.staged.items, 0..) |st, i| {
+            const native = o.syntax == .perl and i < m.pats.items.len and m.pats.items[i].native;
+            const body = if (o.syntax == .perl and !native) st.pattern else st.body;
+            if (!try scan.literals(arena, body, .{ .icase = o.icase, .utf8 = o.utf8, .native = native, .eol = eol }, &lits)) return false;
+            if (lits.items.len > max_ac_strings) return false;
+        }
+        if (lits.items.len == 0) return false;
+        for (lits.items) |l| if (l.text.len == 0) return false;
+        if (lits.items.len <= 8) {
+            for (lits.items) |l| {
+                const store = try arena.alloc(u8, l.text.len);
+                try m.pre_multi_mem.append(arena, store);
+                try m.pre_multi.append(arena, .init(l.text, o.icase, store));
+            }
+            m.pre_kind = .multi;
+            return true;
+        }
+        const strings = try arena.alloc([]const u8, lits.items.len);
+        for (strings, lits.items) |*s, l| s.* = l.text;
+        m.ac = msearch.Ac.build(m.gpa, strings, o.icase, max_ac_bytes);
+        if (m.ac == null) return false;
+        m.pre_kind = .ac;
+        return true;
     }
 
     /// Where the next line that can match starts, looking at `hay[from..]`
     /// (`hay` ends at a line boundary or at end of input). `.none`: no line
     /// there matches; `.at(i)`: the lines before the one holding byte `i`
     /// do not match; `.unknown`: no pre-filter, look at every line.
-    pub const Cand = union(enum) { none, at: usize, unknown };
+    pub const Cand = union(enum) {
+        none,
+        at: usize,
+        unknown,
+    };
 
     pub fn candidate(m: *Matcher, hay: []const u8, from: usize) Cand {
+        if (m.bool_nodes.len != 0) return .unknown;
         switch (m.pre_kind) {
             .none => return .unknown,
-            .lit => return if (m.pre_needle.find(hay, from)) |p| .{ .at = p } else .none,
+            .lit => {
+                const i = m.pre_needle.find(hay, from) orelse return .none;
+                // One byte that the regex still has to check may be in
+                // nearly every line.
+                if (!m.lit_decides and m.pre_text.len == 1) m.weigh(i - from);
+                return .{ .at = i };
+            },
+            .ac => return if (m.ac.?.firstEnd(hay, from)) |end| .{ .at = end - 1 } else .none,
             .multi => {
-                var best: ?usize = null;
-                for (m.pre_multi.items) |*nd| {
-                    // only a hit before the best one so far matters
-                    const lim = if (best) |b| @min(hay.len, b + nd.bytes.len - 1) else hay.len;
-                    if (nd.find(hay[0..lim], from)) |p| best = p;
+                // Window by window, so that a literal that is rare or absent
+                // is not searched for to the end at every hit of another.
+                var start = from;
+                var window: usize = 256;
+                while (start < hay.len) {
+                    var limit = start +| window;
+                    var best: ?usize = null;
+                    for (m.pre_multi.items) |*n| {
+                        const stop = @min(hay.len, (best orelse limit) +| n.bytes.len);
+                        if (n.find(hay[0..stop], start)) |i| {
+                            if (best == null or i < best.?) best = i;
+                        }
+                    }
+                    if (best) |i| if (i <= limit) return .{ .at = i };
+                    limit = @min(limit, hay.len);
+                    start = limit;
+                    window *|= 2;
                 }
-                return if (best) |p| .{ .at = p } else .none;
+                return .none;
             },
-            .ac => return if (m.ac.?.firstEnd(hay, from)) |e| .{ .at = e - 1 } else .none,
             .scan => {
-                const sr: *regex.Searcher = if (m.pre_use_set) &m.set_sr.? else &m.pre_sr.?;
-                const f = &(sr.fwd orelse {
+                const found = m.pre_sr.?.find(hay, from) catch return .unknown;
+                const match = found orelse return .none;
+                // A pattern that runs on into later lines would be searched
+                // for again from each of them; give up on the buffer search.
+                const eol: u8 = if (m.options.null_data) 0 else '\n';
+                const text = hay[match.start()..match.end()];
+                if (std.mem.indexOfScalar(u8, text, eol)) |k| if (k + 1 < text.len) {
                     m.pre_kind = .none;
-                    return .unknown;
-                });
-                const e = (f.findEnd(hay, from, true) catch {
-                    m.pre_kind = .none;
-                    return .unknown;
-                }) orelse return .none;
-                return .{ .at = if (e > from) e - 1 else e };
+                };
+                m.weigh(match.start() - from);
+                return .{ .at = match.start() };
             },
         }
     }
 
-    /// Up to `multi_max` required literals (each at least two bytes) cover
-    /// every pattern: search for them directly.
-    const multi_max = 8;
-
-    fn buildMulti(m: *Matcher, options: Options, ao: scan.Opts) bool {
-        const gpa = m.gpa;
-        var lits: std.ArrayList(scan.Lit) = .empty;
-        defer {
-            for (lits.items) |l| gpa.free(l.text);
-            lits.deinit(gpa);
-        }
-        for (m.staged.items) |st| {
-            const ok = scan.literals(gpa, st.body, ao, &lits) catch return false;
-            if (!ok or lits.items.len > multi_max) return false;
-        }
-        if (lits.items.len < 2) return false;
-        var all_exact = !options.word and !options.line;
-        for (lits.items) |l| {
-            if (l.text.len < 2) return false;
-            if (!l.exact) all_exact = false;
-        }
-        for (lits.items) |l| {
-            const fold = options.icase;
-            const mem = gpa.alloc(u8, l.text.len * 2) catch return false;
-            m.pre_multi_mem.append(gpa, mem) catch {
-                gpa.free(mem);
-                return false;
-            };
-            @memcpy(mem[0..l.text.len], l.text);
-            m.pre_multi.append(gpa, vec.Needle.init(mem[0..l.text.len], fold, mem[l.text.len..])) catch return false;
-        }
-        m.pre_kind = .multi;
-        m.pre_exact = all_exact;
-        return true;
-    }
-
-    /// Cap on the Aho-Corasick table.
-    const ac_max_bytes = 96 << 20;
-
-    /// Literals for an Aho-Corasick prefilter: the whole language of every
-    /// pattern when each is a small finite one (then lines are decided
-    /// without the regex), otherwise the longest required literal of each
-    /// pattern or alternative (at least two bytes).
-    fn buildAc(m: *Matcher, options: Options, ao: scan.Opts) bool {
-        const gpa = m.gpa;
-        var lits: std.ArrayList([]u8) = .empty;
-        defer {
-            for (lits.items) |l| gpa.free(l);
-            lits.deinit(gpa);
-        }
-        var exact = true;
-        for (m.staged.items) |st| {
-            if (scan.language(gpa, st.body, ao, &lits) catch return false) continue;
-            exact = false;
-            var found: std.ArrayList(scan.Lit) = .empty;
-            defer {
-                for (found.items) |l| gpa.free(l.text);
-                found.deinit(gpa);
-            }
-            const ok = scan.literals(gpa, st.body, ao, &found) catch return false;
-            if (!ok) return false;
-            for (found.items) |l| {
-                if (l.text.len < 2) return false;
-                const d = gpa.dupe(u8, l.text) catch return false;
-                lits.append(gpa, d) catch {
-                    gpa.free(d);
-                    return false;
-                };
-            }
-        }
-        if (lits.items.len < 2 and exact) return false;
-        if (lits.items.len == 0) return false;
-        const ac = msearch.Ac.build(gpa, lits.items, options.icase, ac_max_bytes) orelse return false;
-        m.ac = ac;
-        m.pre_kind = .ac;
-        m.ac_exact = exact;
-        m.ac_mode = if (options.line) .line else if (options.word) .word else .any;
-        m.pre_exact = exact and m.ac_mode == .any;
-        return true;
-    }
-
-    fn buildPre(m: *Matcher, options: Options) void {
-        if (m.staged.items.len == 0) return;
-        const gpa = m.gpa;
-        const native = m.staged.items[0].native;
-        for (m.staged.items) |st| if (st.native != native) return;
-        const ao: scan.Opts = .{ .icase = options.icase, .utf8 = options.utf8, .native = native, .eol = if (options.null_data) 0 else '\n' };
-        var all_scan = true;
-        var all_exact = !options.word and !options.line;
-        var first: scan.Info = .{};
-        defer first.deinit(gpa);
-        for (m.staged.items, 0..) |st, k| {
-            var info = scan.analyze(gpa, st.body, ao) catch return;
-            if (!info.scannable) all_scan = false;
-            if (!info.exact or info.anchor_start or info.anchor_end) all_exact = false;
-            if (k == 0) first = info else info.deinit(gpa);
-        }
-        if (m.staged.items.len == 1) {
-            const lit = first.lit;
-            const exact = first.exact and !first.anchor_start and !first.anchor_end and !options.word and !options.line;
-            const anchored = first.exact and (first.anchor_start or first.anchor_end) and !options.word and !options.line and !options.null_data;
-            const whole = ((first.exact and !first.anchor_start and !first.anchor_end) and (options.word or options.line) and !(options.word and options.line)) or anchored;
-            const use_lit = lit.len > 0 and (exact or whole or lit.len >= 2 or !(all_scan and !options.line));
-            if (use_lit) {
-                const text = gpa.dupe(u8, lit) catch return;
-                var store: []u8 = &.{};
-                if (options.icase) store = gpa.alloc(u8, text.len) catch {
-                    gpa.free(text);
-                    return;
-                };
-                m.pre_text = text;
-                m.pre_store = store;
-                m.pre_needle = vec.Needle.init(text, options.icase, store);
-                m.pre_kind = .lit;
-                m.pre_exact = exact;
-                if (whole) m.lit_mode = if (anchored)
-                    (if (first.anchor_start and first.anchor_end) .both else if (first.anchor_start) .start else .end)
-                else if (options.line) .line else .word;
-                return;
-            }
-        }
-        if (m.buildAc(options, ao)) return;
-        if (m.buildMulti(options, ao)) return;
-        if (!all_scan or options.line) return;
-        if (m.set != null) {
-            // The combined set is exactly the alternation of the bodies.
-            if (options.word) return;
-            m.pre_use_set = true;
-            m.pre_kind = .scan;
-            m.pre_exact = all_exact;
-            return;
-        }
-        var src: std.ArrayList(u8) = .empty;
-        defer src.deinit(gpa);
-        src.appendSlice(gpa, "(?s)") catch return;
-        for (m.staged.items, 0..) |st, i| {
-            if (i > 0) src.append(gpa, '|') catch return;
-            src.appendSlice(gpa, "(?:") catch return;
-            src.appendSlice(gpa, st.body) catch return;
-            src.append(gpa, ')') catch return;
-        }
-        var lim = posixre.big_limits;
-        lim.max_dfa_cache = 16 << 20;
-        const re = gpa.create(regex.Regex) catch return;
-        re.* = regex.Regex.compile(gpa, src.items, .{ .dialect = .perl, .utf8 = native, .ignore_case = options.icase, .limits = lim, .engine = .dfa }, null) catch {
-            gpa.destroy(re);
-            return;
-        };
-        m.pre_sr = re.searcher(gpa) catch {
-            re.deinit(gpa);
-            gpa.destroy(re);
-            return;
-        };
-        m.pre_re = re;
-        m.pre_kind = .scan;
-        m.pre_exact = all_exact;
+    /// Give up a pre-filter whose hits are so close together that looking
+    /// at each line is cheaper.
+    fn weigh(m: *Matcher, passed: usize) void {
+        m.scan_hits += 1;
+        m.scan_passed += passed;
+        if (m.scan_hits < 32) return;
+        if (m.scan_passed < 32 * 200) m.pre_kind = if (m.pre_kind == .lit and m.pre_sr != null) .scan else .none;
+        m.scan_hits = 0;
+        m.scan_passed = 0;
     }
 
     pub fn deinit(m: *Matcher) void {
-        if (m.ac) |*a| a.deinit();
-        m.gpa.free(m.pre_text);
-        for (m.pre_multi_mem.items) |mem| m.gpa.free(mem);
-        m.pre_multi_mem.deinit(m.gpa);
-        m.pre_multi.deinit(m.gpa);
-        m.gpa.free(m.pre_store);
-        if (m.pre_sr) |*x| x.deinit();
-        if (m.pre_re) |re| {
-            re.deinit(m.gpa);
-            m.gpa.destroy(re);
-        }
-        if (m.set_sr) |*x| x.deinit();
-        if (m.set) |st| {
-            st.deinit(m.gpa);
-            m.gpa.destroy(st);
-        }
+        const gpa = m.gpa;
         for (m.bool_subs.items) |sub| {
             sub.deinit();
-            m.gpa.destroy(sub);
+            gpa.destroy(sub);
         }
-        m.bool_subs.deinit(m.gpa);
-        m.gpa.free(m.bool_nodes);
-        for (m.staged.items) |x| {
-            m.gpa.free(x.inner);
-            m.gpa.free(x.body);
+        m.bool_subs.deinit(gpa);
+        gpa.free(m.bool_nodes);
+        for (m.pats.items) |p| p.destroy(gpa);
+        m.pats.deinit(gpa);
+        if (m.set_sr) |*s| s.deinit();
+        if (m.set) |r| {
+            r.deinit(gpa);
+            gpa.destroy(r);
         }
-        m.staged.deinit(m.gpa);
-        for (m.pats.items) |p| {
-            p.fin.deinit();
-            p.re.deinit(m.gpa);
-            if (p.longest) |l| {
-                l.deinit(m.gpa);
-                m.gpa.destroy(l);
-            }
-            m.gpa.destroy(p);
+        if (m.pre_sr) |*s| s.deinit();
+        if (m.pre_re) |r| {
+            r.deinit(gpa);
+            gpa.destroy(r);
         }
-        m.pats.deinit(m.gpa);
+        if (m.ac) |*a| a.deinit();
+        if (m.arena) |a| {
+            a.deinit();
+            gpa.destroy(a);
+        }
+        m.* = .{ .gpa = gpa };
     }
 
     /// A boolean query from --and/--not/--andnot terms: the groups (a term
     /// with `and_next` starts a new one) are ANDed, the terms inside a group
     /// are ORed.
     pub fn compileTerms(gpa: std.mem.Allocator, options: Options, terms: []const BoolTerm, observer: Observer, diag: *CompileError) Error!Matcher {
-        var b = BoolBuilder{ .m = .{ .gpa = gpa, .utf8 = options.utf8, .options = options }, .options = options, .observer = observer, .diag = diag };
-        errdefer b.m.deinit();
+        var m: Matcher = .{ .gpa = gpa, .options = options, .utf8 = options.utf8 };
+        errdefer m.deinit();
         var nodes: std.ArrayList(BoolNode) = .empty;
-        errdefer nodes.deinit(gpa);
-        b.nodes = &nodes;
+        defer nodes.deinit(gpa);
+        var all: ?usize = null;
         var group: ?usize = null;
-        var root: ?usize = null;
-        for (terms) |t| {
-            if (t.and_next and group != null) {
-                root = if (root) |r| try b.add(.{ .both = .{ r, group.? } }) else group;
+        for (terms) |term| {
+            var node = try m.addLeaf(&nodes, options, term.keys, observer, diag);
+            if (term.negate) node = try addNode(gpa, &nodes, .{ .not = node });
+            if (term.and_next) if (group) |g| {
+                all = if (all) |a| try addNode(gpa, &nodes, .{ .both = .{ a, g } }) else g;
                 group = null;
-            }
-            var leaf = try b.leaf(t.keys);
-            if (t.negate) leaf = try b.add(.{ .not = leaf });
-            group = if (group) |g| try b.add(.{ .either = .{ g, leaf } }) else leaf;
+            };
+            group = if (group) |g| try addNode(gpa, &nodes, .{ .either = .{ g, node } }) else node;
         }
-        if (group) |g| root = if (root) |r| try b.add(.{ .both = .{ r, g } }) else g;
-        b.m.bool_root = root orelse return error.BadPattern;
-        b.m.bool_nodes = try nodes.toOwnedSlice(gpa);
-        return b.m;
+        if (group) |g| all = if (all) |a| try addNode(gpa, &nodes, .{ .both = .{ a, g } }) else g;
+        m.bool_root = all orelse try m.addLeaf(&nodes, options, "", observer, diag);
+        m.bool_nodes = try nodes.toOwnedSlice(gpa);
+        return m;
     }
+
+    fn addNode(gpa: Allocator, nodes: *std.ArrayList(BoolNode), node: BoolNode) Allocator.Error!usize {
+        try nodes.append(gpa, node);
+        return nodes.items.len - 1;
+    }
+
+    fn addLeaf(m: *Matcher, nodes: *std.ArrayList(BoolNode), options: Options, keys: []const u8, observer: Observer, diag: *CompileError) Error!usize {
+        const gpa = m.gpa;
+        var sub = try compile(gpa, options, keys, observer, diag);
+        errdefer sub.deinit();
+        const kept = try gpa.create(Matcher);
+        errdefer gpa.destroy(kept);
+        kept.* = sub;
+        try m.bool_subs.append(gpa, kept);
+        // From here the list owns it; the errdefers above must not fire.
+        return addNode(gpa, nodes, .{ .leaf = m.bool_subs.items.len - 1 }) catch |e| {
+            _ = m.bool_subs.pop();
+            return e;
+        };
+    }
+
+    const QueryParser = struct {
+        m: *Matcher,
+        nodes: std.ArrayList(BoolNode) = .empty,
+        options: Options,
+        q: []const u8,
+        i: usize = 0,
+        depth: usize = 0,
+        observer: Observer,
+        diag: *CompileError,
+
+        fn fail(p: *QueryParser, at: usize) Error {
+            p.diag.* = .{ .kind = .bool_syntax, .pattern = p.q, .offset = at };
+            return error.BadPattern;
+        }
+
+        fn space(p: *QueryParser) void {
+            while (p.i < p.q.len and (p.q[p.i] == ' ' or p.q[p.i] == '\t')) p.i += 1;
+        }
+
+        /// AND, OR and NOT are words unless something can follow them.
+        fn keyword(p: *QueryParser, word: []const u8) bool {
+            const end = p.i + word.len;
+            if (end >= p.q.len or !std.mem.eql(u8, p.q[p.i..end], word)) return false;
+            if (p.q[end] != ' ' and p.q[end] != '\t' and p.q[end] != '(') return false;
+            p.i = end;
+            return true;
+        }
+
+        fn conjunction(p: *QueryParser) Error!usize {
+            var left = try p.disjunction();
+            while (true) {
+                p.space();
+                if (p.i == p.q.len or p.q[p.i] == ')') return left;
+                _ = p.keyword("AND");
+                const right = try p.disjunction();
+                left = try addNode(p.m.gpa, &p.nodes, .{ .both = .{ left, right } });
+            }
+        }
+
+        fn disjunction(p: *QueryParser) Error!usize {
+            var left = try p.unary();
+            while (true) {
+                p.space();
+                if (p.i < p.q.len and p.q[p.i] == '|') p.i += 1 else if (!p.keyword("OR")) return left;
+                const right = try p.unary();
+                left = try addNode(p.m.gpa, &p.nodes, .{ .either = .{ left, right } });
+            }
+        }
+
+        fn unary(p: *QueryParser) Error!usize {
+            p.space();
+            const q = p.q;
+            if (p.i == q.len or q[p.i] == ')' or q[p.i] == '|') return p.fail(p.i);
+            // Bounds the recursion on a made-up query.
+            if (p.depth == 1000) return p.fail(p.i);
+            p.depth += 1;
+            defer p.depth -= 1;
+            // "- " is a word; any other leading '-' negates.
+            const minus = q[p.i] == '-' and !(p.i + 1 < q.len and q[p.i + 1] == ' ');
+            if (minus) p.i += 1;
+            if (minus or p.keyword("NOT")) {
+                const inner = try p.unary();
+                return addNode(p.m.gpa, &p.nodes, .{ .not = inner });
+            }
+            if (q[p.i] == '(') {
+                p.i += 1;
+                const inner = try p.conjunction();
+                if (p.i == q.len or q[p.i] != ')') return p.fail(p.i);
+                p.i += 1;
+                return inner;
+            }
+            var options = p.options;
+            var text: []const u8 = undefined;
+            if (q[p.i] == '"') {
+                const close = std.mem.indexOfScalarPos(u8, q, p.i + 1, '"') orelse return p.fail(p.i);
+                text = q[p.i + 1 .. close];
+                options.syntax = .fixed;
+                p.i = close + 1;
+            } else {
+                const start = p.i;
+                while (p.i < q.len and std.mem.indexOfScalar(u8, " \t()|", q[p.i]) == null) p.i += 1;
+                text = q[start..p.i];
+            }
+            return p.m.addLeaf(&p.nodes, options, text, p.observer, p.diag);
+        }
+    };
 
     /// A --bool query: terms separated by spaces (AND), `|` or OR, `-` or
     /// NOT, parentheses, and "quoted" literals. A syntax error is reported
     /// as `error.BadPattern` with `diag.kind == .bool_syntax`.
     pub fn compileQuery(gpa: std.mem.Allocator, options: Options, query: []const u8, observer: Observer, diag: *CompileError) Error!Matcher {
-        var b = BoolBuilder{ .m = .{ .gpa = gpa, .utf8 = options.utf8, .options = options }, .options = options, .observer = observer, .diag = diag };
-        errdefer b.m.deinit();
-        var nodes: std.ArrayList(BoolNode) = .empty;
-        errdefer nodes.deinit(gpa);
-        b.nodes = &nodes;
-        var ps = QueryParser{ .b = &b, .src = query };
-        const root = try ps.expr();
-        ps.skipSpace();
-        if (ps.pos < query.len) return ps.fail();
-        b.m.bool_root = root;
-        b.m.bool_nodes = try nodes.toOwnedSlice(gpa);
-        return b.m;
+        var m: Matcher = .{ .gpa = gpa, .options = options, .utf8 = options.utf8 };
+        errdefer m.deinit();
+        var p: QueryParser = .{ .m = &m, .options = options, .q = query, .observer = observer, .diag = diag };
+        defer p.nodes.deinit(gpa);
+        m.bool_root = try p.conjunction();
+        if (p.i != query.len) return p.fail(p.i);
+        m.bool_nodes = try p.nodes.toOwnedSlice(gpa);
+        return m;
     }
 
-    /// Compile the individual patterns if only the combined set exists.
-    fn ensure(m: *Matcher) void {
-        if (m.pats.items.len == m.staged.items.len) return;
-        var diag: CompileError = .{};
-        m.realize(&diag) catch {};
+    fn evaluate(m: *Matcher, node: usize, line: []const u8) bool {
+        return switch (m.bool_nodes[node]) {
+            .leaf => |i| m.bool_subs.items[i].isMatch(line),
+            .not => |n| !m.evaluate(n, line),
+            .both => |n| m.evaluate(n[0], line) and m.evaluate(n[1], line),
+            .either => |n| m.evaluate(n[0], line) or m.evaluate(n[1], line),
+        };
+    }
+
+    fn better(best: ?Span, sp: Span) bool {
+        const b = best orelse return true;
+        return sp.start < b.start or (sp.start == b.start and sp.end > b.end);
+    }
+
+    /// The best match of the terms that are not negated: only those say where
+    /// in a line something was found.
+    fn findTerms(m: *Matcher, node: usize, negated: bool, line: []const u8, from: usize, best: *?Span) void {
+        switch (m.bool_nodes[node]) {
+            .leaf => |i| if (!negated) {
+                if (m.bool_subs.items[i].find(line, from)) |sp| if (better(best.*, sp)) {
+                    best.* = sp;
+                };
+            },
+            .not => |n| m.findTerms(n, !negated, line, from, best),
+            .both, .either => |n| for (n) |child| m.findTerms(child, negated, line, from, best),
+        }
+    }
+
+    fn findOne(m: *Matcher, p: *Pat, line: []const u8, from: usize) ?regex.Match {
+        return p.finder.find(line, from) catch {
+            m.limit_hits += 1;
+            return null;
+        };
     }
 
     /// Leftmost-longest match over all patterns starting at or after `from`.
     pub fn find(m: *Matcher, line: []const u8, from: usize) ?Span {
+        if (from > line.len) return null;
         var best: ?Span = null;
-        m.ensure();
-        if (m.bool_nodes.len > 0) return m.boolFind(line, from);
+        if (m.bool_nodes.len != 0) {
+            m.findTerms(m.bool_root, false, line, from, &best);
+            return best;
+        }
+        // One literal is found faster by itself than through the table.
+        if (m.lit_decides) switch (m.lit_mode) {
+            .none, .word, .line => return m.litFind(line, from),
+            .start, .end, .both => {},
+        };
+        if (m.literal_only) return m.table.find(line, from, m.mode(), m.utf8);
+        if (!m.ensure()) return null;
         for (m.pats.items) |p| {
-            const mm = (p.fin.find(line, from) catch {
-                m.noteLimit();
-                continue;
-            }) orelse continue;
-            const sp = Span{ .start = mm.start(), .end = mm.end() };
-            if (best == null or sp.start < best.?.start or (sp.start == best.?.start and sp.end > best.?.end)) best = sp;
+            const found = m.findOne(p, line, from) orelse continue;
+            const sp: Span = .{ .start = found.start(), .end = found.end() };
+            if (better(best, sp)) best = sp;
         }
         return best;
     }
 
-    fn isWordByte(b: u8) bool {
-        return std.ascii.isAlphanumeric(b) or b == '_';
+    fn litFind(m: *const Matcher, line: []const u8, from: usize) ?Span {
+        const len = m.pre_text.len;
+        var at = from;
+        while (m.pre_needle.find(line, at)) |i| : (at = i + 1) {
+            const fits = switch (m.lit_mode) {
+                .line => i == 0 and len == line.len,
+                .word => !wordBefore(line, i, m.utf8) and !wordAfter(line, i + len, m.utf8),
+                else => true,
+            };
+            if (fits) return .{ .start = i, .end = i + len };
+        }
+        return null;
     }
 
-    /// -w / -x with a single literal pattern; null: needs the regex (a
-    /// neighbour byte is part of a multibyte character).
-    fn litCheck(m: *const Matcher, line: []const u8) ?bool {
-        const n = m.pre_needle.bytes.len;
+    fn litMatch(m: *const Matcher, line: []const u8) bool {
+        const n = &m.pre_needle;
+        const len = m.pre_text.len;
+        if (len > line.len) return false;
         switch (m.lit_mode) {
-            .line => return line.len == n and m.pre_needle.find(line, 0) != null,
-            .start => return m.pre_needle.matchesAt(line, 0),
-            .end => return line.len >= n and m.pre_needle.matchesAt(line, line.len - n),
-            .both => return line.len == n and m.pre_needle.matchesAt(line, 0),
-            else => {},
+            .none, .word => return m.litFind(line, 0) != null,
+            .line, .both => return len == line.len and n.matchesAt(line, 0),
+            .start => return n.matchesAt(line, 0),
+            .end => return n.matchesAt(line, line.len - len),
         }
-        var from: usize = 0;
-        while (m.pre_needle.find(line, from)) |p| {
-            const before: ?u8 = if (p > 0) line[p - 1] else null;
-            const after: ?u8 = if (p + n < line.len) line[p + n] else null;
-            if (m.utf8 and ((before orelse 0) >= 0x80 or (after orelse 0) >= 0x80)) return null;
-            if (!(before != null and isWordByte(before.?)) and !(after != null and isWordByte(after.?))) return true;
-            from = p + 1;
-        }
-        return false;
     }
 
     /// Does any pattern match somewhere in `line`?
     pub fn isMatch(m: *Matcher, line: []const u8) bool {
-        if (m.bool_nodes.len > 0) return m.boolEval(m.bool_root, line);
-        if (m.lit_mode != .none) {
-            if (m.litCheck(line)) |r| return r;
-        }
-        if (m.pre_exact) switch (m.pre_kind) {
-            .lit => return m.pre_needle.find(line, 0) != null,
-            .multi => {
-                for (m.pre_multi.items) |*nd| if (nd.find(line, 0) != null) return true;
-                return false;
-            },
-            else => {},
-        };
+        if (m.bool_nodes.len != 0) return m.evaluate(m.bool_root, line);
+        if (m.lit_decides) return m.litMatch(line);
         if (m.ac_exact) {
-            if (m.ac.?.check(line, m.ac_mode, m.utf8)) |r| return r;
+            if (m.ac_mode != .line) if (m.ac) |*a| if (a.check(line, m.ac_mode, m.utf8)) |answer| return answer;
+            // An empty line is not one of the strings.
+            return m.table.find(line, 0, m.ac_mode, m.utf8) != null;
         }
         if (m.set_sr) |*sr| return sr.matchesAnywhere(line) catch {
-            m.noteLimit();
+            m.limit_hits += 1;
             return false;
         };
         for (m.pats.items) |p| {
-            if (p.fin.find(line, 0) catch {
-                m.noteLimit();
-                return false;
-            }) |_| return true;
+            const hit = p.finder.sr.matchesAnywhere(line) catch {
+                m.limit_hits += 1;
+                continue;
+            };
+            if (hit) return true;
         }
         return false;
     }
@@ -707,649 +1427,92 @@ pub const Matcher = struct {
     /// `at`) and append the --replace template expanded for it to `out`.
     /// Returns the matched span.
     pub fn replaceAt(m: *Matcher, gpa: std.mem.Allocator, line: []const u8, at: usize, tmpl: []const u8, out: *std.ArrayList(u8)) ?Span {
-        if (m.bool_nodes.len > 0) {
-            var best: ?*Matcher = null;
-            var bsp: Span = undefined;
-            for (m.bool_subs.items, 0..) |sub, k| {
-                if (!m.leafPositive(k)) continue;
-                const sp = sub.find(line, at) orelse continue;
-                if (best == null or sp.start < bsp.start or (sp.start == bsp.start and sp.end > bsp.end)) {
-                    best = sub;
-                    bsp = sp;
-                }
+        if (at > line.len) return null;
+        if (m.bool_nodes.len != 0) {
+            // The groups are those of the term that matched.
+            const want = m.find(line, at) orelse return null;
+            if (want.start != at) return null;
+            for (m.bool_subs.items) |sub| {
+                const got = sub.find(line, at) orelse continue;
+                if (got.start == want.start and got.end == want.end) return sub.replaceAt(gpa, line, at, tmpl, out);
             }
-            if (best) |b| return b.replaceAt(gpa, line, at, tmpl, out);
             return null;
         }
-        m.ensure();
-        var bi: ?usize = null;
-        var bsp: Span = undefined;
-        for (m.pats.items, 0..) |p, i| {
-            const mm = (p.fin.find(line, at) catch continue) orelse continue;
-            const sp = Span{ .start = mm.start(), .end = mm.end() };
-            if (bi == null or sp.start < bsp.start or (sp.start == bsp.start and sp.end > bsp.end)) {
-                bi = i;
-                bsp = sp;
+        if (!m.ensure()) return null;
+        var best: ?Span = null;
+        var which: *Pat = undefined;
+        for (m.pats.items) |p| {
+            const found = m.findOne(p, line, at) orelse continue;
+            const sp: Span = .{ .start = found.start(), .end = found.end() };
+            if (better(best, sp)) {
+                best = sp;
+                which = p;
             }
         }
-        const i = bi orelse return null;
-        const p = m.pats.items[i];
-        const mm = (p.fin.find(line, at) catch return null) orelse return null;
-        expandTemplate(gpa, tmpl, line, mm, &p.re, out);
-        return bsp;
-    }
-
-    fn noteLimit(m: *Matcher) void {
-        m.limit_hits += 1;
+        const sp = best orelse return null;
+        if (sp.start != at) return null;
+        const found = m.findOne(which, line, at) orelse return null;
+        expand(gpa, out, tmpl, line, found, &which.re) catch return null;
+        return sp;
     }
 
     /// Total limit hits including sub-matchers of a boolean query.
     pub fn limitHits(m: *const Matcher) u64 {
         var n = m.limit_hits;
-        for (m.bool_subs.items) |sub| n += sub.limit_hits;
+        for (m.bool_subs.items) |sub| n += sub.limitHits();
         return n;
     }
 
-    fn boolEval(m: *Matcher, idx: usize, line: []const u8) bool {
-        const n = m.bool_nodes[idx];
-        return switch (n) {
-            .leaf => |k| m.bool_subs.items[k].isMatch(line),
-            .not => |a| !m.boolEval(a, line),
-            .both => |ab| m.boolEval(ab[0], line) and m.boolEval(ab[1], line),
-            .either => |ab| m.boolEval(ab[0], line) or m.boolEval(ab[1], line),
-        };
-    }
-
-    /// Leftmost-longest match over the positive leaves of a boolean query.
-    fn boolFind(m: *Matcher, line: []const u8, from: usize) ?Span {
-        var best: ?Span = null;
-        for (m.bool_subs.items, 0..) |sub, k| {
-            if (!m.leafPositive(k)) continue;
-            const sp = sub.find(line, from) orelse continue;
-            if (best == null or sp.start < best.?.start or (sp.start == best.?.start and sp.end > best.?.end)) best = sp;
-        }
-        return best;
-    }
-
-    /// A leaf is shown as a match unless every path to it is negated.
-    fn leafPositive(m: *const Matcher, leaf: usize) bool {
-        return m.positiveIn(m.bool_root, leaf, true);
-    }
-
-    fn positiveIn(m: *const Matcher, idx: usize, leaf: usize, pos: bool) bool {
-        return switch (m.bool_nodes[idx]) {
-            .leaf => |k| k == leaf and pos,
-            .not => |a| m.positiveIn(a, leaf, !pos),
-            .both, .either => |ab| m.positiveIn(ab[0], leaf, pos) or m.positiveIn(ab[1], leaf, pos),
-        };
-    }
-
-    /// With many patterns, compile them as one alternation (a lazy DFA runs
-    /// it); any failure (back references, limits) leaves the per-pattern
-    /// search in place.
-    fn buildSet(m: *Matcher, options: Options) void {
-        if (m.staged.items.len == 0) return;
-        // A few patterns also get the combined DFA when it applies (no
-        // look-around or back-reference): "does the line match" is then one
-        // linear scan instead of a per-pattern regex run.
-        const small = m.staged.items.len < set_threshold;
-        var src: std.ArrayList(u8) = .empty;
-        defer src.deinit(m.gpa);
-        src.appendSlice(m.gpa, "(?s)") catch return;
-        const native = m.staged.items[0].native;
-        for (m.staged.items, 0..) |st, i| {
-            if (hasBackref(st.inner) or st.native != native) return;
-            if (i > 0) src.append(m.gpa, '|') catch return;
-            src.appendSlice(m.gpa, "(?:") catch return;
-            src.appendSlice(m.gpa, st.inner) catch return;
-            src.append(m.gpa, ')') catch return;
-        }
-        const re = m.gpa.create(regex.Regex) catch return;
-        re.* = regex.Regex.compile(m.gpa, src.items, .{ .dialect = .perl, .utf8 = native, .ignore_case = options.icase, .limits = if (small) small_set_limits else set_limits, .engine = if (small) .dfa else .auto }, null) catch {
-            m.gpa.destroy(re);
-            return;
-        };
-        m.set_sr = re.searcher(m.gpa) catch {
-            re.deinit(m.gpa);
-            m.gpa.destroy(re);
-            return;
-        };
-        m.set = re;
-    }
-
-    fn translate(m: *Matcher, options: Options, pat: []const u8, flags_out: *posixre.Flags, observer: Observer, diag: *CompileError) Error![]u8 {
-        const gpa = m.gpa;
-        const opts = posixre.Opts{ .utf8 = options.utf8, .icase = options.icase, .lenient_brace = true };
-        switch (options.syntax) {
-            .basic, .extended => {
-                const ere = options.syntax == .extended;
-                const body = posixre.translateFlags(gpa, pat, ere, opts, flags_out) catch |e| switch (e) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.BadPattern => {
-                        diag.* = .{ .kind = .syntax, .pattern = pat, .extended = ere };
-                        return error.BadPattern;
-                    },
-                };
-                if (posixre.bareClass(pat)) {
-                    gpa.free(body);
-                    diag.* = .{ .kind = .bare_class, .pattern = pat, .extended = ere };
-                    return error.BadPattern;
-                }
-                if (flags_out.leading_op != 0) observer.emit(.{ .leading_operator = flags_out.leading_op });
-                return body;
-            },
-            .fixed => {
-                var out: std.ArrayList(u8) = .empty;
-                errdefer out.deinit(gpa);
-                var i: usize = 0;
-                while (i < pat.len) {
-                    const c = pat[i];
-                    if (options.utf8 and c >= 0x80) {
-                        const d = unicode.decode(pat, i);
-                        if (d.valid) {
-                            try posixre.utf8Literal(gpa, &out, d.cp, options.icase);
-                            i += d.len;
-                            continue;
-                        }
-                    }
-                    if (c < 0x20 or c >= 0x7f) {
-                        const hex = "0123456789abcdef";
-                        try out.appendSlice(gpa, &.{ '\\', 'x', hex[c >> 4], hex[c & 15] });
-                    } else {
-                        if (std.mem.indexOfScalar(u8, "\\^$.|?*+()[]{}/#", c) != null) try out.append(gpa, '\\');
-                        try out.append(gpa, c);
-                    }
-                    i += 1;
-                }
-                return try out.toOwnedSlice(gpa);
-            },
-            .perl => {
-                if (!options.utf8) return try gpa.dupe(u8, pat);
-                return try perlUtf8(gpa, pat);
-            },
-        }
-    }
-
-    /// Stage a -P pattern for the regex package's UTF-8 mode. False when that
-    /// mode refuses it (a look-behind of variable width, say): the byte
-    /// translation then stands, where \\w and \\b know only ASCII.
-    fn stageNative(m: *Matcher, options: Options, pat: []const u8) Error!bool {
-        const gpa = m.gpa;
-        const body = try perlNative(gpa, pat);
-        errdefer gpa.free(body);
-        const inner = if (options.line)
-            try std.fmt.allocPrint(gpa, "\\A(?:{s})\\z", .{body})
-        else if (options.word)
-            try std.fmt.allocPrint(gpa, "{s}(?:{s})(?!\\w)", .{ no_word_before, body })
-        else
-            try gpa.dupe(u8, body);
-        errdefer gpa.free(inner);
-        const src = try std.fmt.allocPrint(gpa, "(?s){s}", .{inner});
-        defer gpa.free(src);
-        var re = regex.Regex.compile(gpa, src, .{ .dialect = .perl, .utf8 = true, .ignore_case = options.icase, .limits = posixre.big_limits }, null) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                gpa.free(inner);
-                gpa.free(body);
-                return false;
-            },
-        };
-        re.deinit(gpa);
-        try m.staged.append(gpa, .{ .pat = pat, .body = body, .inner = inner, .flags = .{}, .native = true });
-        return true;
-    }
-
-    fn stage(m: *Matcher, options: Options, pat: []const u8, observer: Observer, diag: *CompileError) Error!void {
-        const gpa = m.gpa;
-        if (options.syntax == .perl and options.utf8 and try m.stageNative(options, pat)) return;
-        var flags: posixre.Flags = .{};
-        const body = try m.translate(options, pat, &flags, observer, diag);
-        errdefer gpa.free(body);
-        var src: std.ArrayList(u8) = .empty;
-        defer src.deinit(gpa);
-        if (options.line) {
-            try src.print(gpa, "\\A(?:{s})\\z", .{body});
-        } else if (options.word and options.utf8) {
-            var set: unicode.Set = .{};
-            defer set.deinit(gpa);
-            try set.addAll(gpa, unicode.classRanges(.alnum));
-            try set.add(gpa, '_', '_');
-            var wg: std.ArrayList(u8) = .empty;
-            defer wg.deinit(gpa);
-            try unicode.appendSetRegex(gpa, &wg, &set);
-            var wf: std.ArrayList(u8) = .empty;
-            defer wf.deinit(gpa);
-            try unicode.appendSetFlat(gpa, &wf, &set);
-            // An empty match must not be found inside a character; one that
-            // starts at a boundary also ends at one.
-            try src.print(gpa, "{s}(?<!{s})(?:{s})(?!{s})", .{ unicode.not_inside_char, wf.items, body, wg.items });
-        } else if (options.word) {
-            try src.print(gpa, "(?<![A-Za-z0-9_])(?:{s})(?![A-Za-z0-9_])", .{body});
-        } else try src.appendSlice(gpa, body);
-        const inner = try src.toOwnedSlice(gpa);
-        errdefer gpa.free(inner);
-        try m.staged.append(gpa, .{ .pat = pat, .body = body, .inner = inner, .flags = flags });
-    }
-
-    /// Compile every staged pattern separately (the search for match
-    /// positions, and the whole search when there is no combined set).
-    fn realize(m: *Matcher, diag: *CompileError) Error!void {
-        for (m.pats.items) |p| {
-            p.fin.deinit();
-            p.re.deinit(m.gpa);
-            if (p.longest) |l| {
-                l.deinit(m.gpa);
-                m.gpa.destroy(l);
-            }
-            m.gpa.destroy(p);
-        }
-        m.pats.clearRetainingCapacity();
-        for (m.staged.items) |st| try m.addOne(m.options, st, diag);
-    }
-
-    fn addOne(m: *Matcher, options: Options, st: Staged, diag: *CompileError) Error!void {
-        const gpa = m.gpa;
-        const body = st.body;
-        const flags = st.flags;
-        var src: std.ArrayList(u8) = .empty;
-        defer src.deinit(gpa);
-        try src.appendSlice(gpa, "(?s)");
-        try src.appendSlice(gpa, st.inner);
-        var rd: regex.Diagnostic = .{};
-        const re = regex.Regex.compile(gpa, src.items, .{ .dialect = .perl, .utf8 = st.native, .ignore_case = options.icase, .limits = posixre.big_limits }, &rd) catch {
-            diag.* = .{ .kind = if (options.syntax == .perl) .invalid_perl else .syntax, .pattern = st.pat, .extended = options.syntax == .extended, .detail = rd.message, .offset = rd.pos -| 4 };
-            return error.BadPattern;
-        };
-        const p = try gpa.create(Pat);
-        errdefer gpa.destroy(p);
-        p.re = re;
-        errdefer p.re.deinit(gpa);
-        p.longest = null;
-        if (options.syntax != .perl and !options.line and !options.word) {
-            var found = try posixre.Longest.compile(gpa, .{ .pattern = st.pat, .ere = options.syntax == .extended, .body = body, .prefix = "(?s)", .flags = flags, .ignore_case = options.icase, .utf8 = options.utf8 });
-            if (found) |*l| {
-                errdefer l.deinit(gpa);
-                const keep = try gpa.create(posixre.Longest);
-                keep.* = l.*;
-                p.longest = keep;
-            }
-        }
-        errdefer if (p.longest) |l| {
-            l.deinit(gpa);
-            gpa.destroy(l);
-        };
-        p.fin = try posixre.Finder.initParts(gpa, &p.re, p.longest);
-        p.mb = flags.mb;
-        try m.pats.append(gpa, p);
+    /// Whether any search can hit a limit at all (it backtracks).
+    fn canHitLimits(m: *const Matcher) bool {
+        for (m.bool_subs.items) |sub| if (sub.canHitLimits()) return true;
+        if (m.set) |r| if (!r.isLinearTime()) return true;
+        for (m.pats.items) |p| if (!p.re.isLinearTime()) return true;
+        return false;
     }
 };
 
-/// Append `tmpl` with `$N`, `${name}` and `$name` expanded (names take the
-/// longest run of letters, digits and underscores, as in Rust's regex);
-/// `$$` is a dollar sign; an unknown group is empty.
-fn expandTemplate(gpa: std.mem.Allocator, tmpl: []const u8, line: []const u8, mm: regex.Match, re: *const regex.Regex, out: *std.ArrayList(u8)) void {
+/// `$1`, `$name`, `${name}` and `$$`; a group that does not exist or did not
+/// take part is empty, and any other `$` is itself.
+fn expand(gpa: Allocator, out: *std.ArrayList(u8), tmpl: []const u8, line: []const u8, found: regex.Match, re: *const regex.Regex) Allocator.Error!void {
     var i: usize = 0;
     while (i < tmpl.len) {
-        const c = tmpl[i];
-        if (c != '$') {
-            out.append(gpa, c) catch return;
+        if (tmpl[i] != '$' or i + 1 == tmpl.len) {
+            try out.append(gpa, tmpl[i]);
             i += 1;
             continue;
         }
-        if (i + 1 < tmpl.len and tmpl[i + 1] == '$') {
-            out.append(gpa, '$') catch return;
+        if (tmpl[i + 1] == '$') {
+            try out.append(gpa, '$');
             i += 2;
             continue;
         }
         var name: []const u8 = "";
         var next = i + 1;
-        if (i + 1 < tmpl.len and tmpl[i + 1] == '{') {
-            if (std.mem.indexOfScalarPos(u8, tmpl, i + 2, '}')) |close| {
+        if (tmpl[i + 1] == '{') {
+            if (std.mem.indexOfScalarPos(u8, tmpl, i + 2, '}')) |close| if (close > i + 2) {
                 name = tmpl[i + 2 .. close];
                 next = close + 1;
-            }
+            };
         } else {
-            var j = i + 1;
-            while (j < tmpl.len and (std.ascii.isAlphanumeric(tmpl[j]) or tmpl[j] == '_')) j += 1;
-            name = tmpl[i + 1 .. j];
-            next = j;
+            while (next < tmpl.len and asciiWord(tmpl[next])) next += 1;
+            name = tmpl[i + 1 .. next];
         }
-        if (name.len == 0) {
-            out.append(gpa, '$') catch return;
+        if (next == i + 1) {
+            try out.append(gpa, '$');
             i += 1;
             continue;
         }
         i = next;
-        var idx: ?u32 = null;
-        if (std.fmt.parseInt(u32, name, 10)) |n| {
-            idx = n;
-        } else |_| {
-            for (re.prog.names) |nm| if (std.mem.eql(u8, nm.name, name)) {
-                idx = nm.index;
-            };
-        }
-        const gi = idx orelse continue;
-        if (gi > re.prog.group_count) continue;
-        if (mm.group(gi)) |sp| out.appendSlice(gpa, line[sp[0]..sp[1]]) catch return;
+        var group: ?u32 = std.fmt.parseInt(u32, name, 10) catch null;
+        if (group == null) for (re.prog.names) |n| {
+            if (std.mem.eql(u8, n.name, name)) group = n.index;
+        };
+        const g = group orelse continue;
+        if (g > re.groupCount()) continue;
+        if (found.group(g)) |span| try out.appendSlice(gpa, line[span[0]..span[1]]);
     }
 }
-
-const BoolBuilder = struct {
-    m: Matcher,
-    options: Options,
-    observer: Observer,
-    diag: *CompileError,
-    nodes: *std.ArrayList(BoolNode) = undefined,
-
-    fn add(b: *BoolBuilder, n: BoolNode) Matcher.Error!usize {
-        try b.nodes.append(b.m.gpa, n);
-        return b.nodes.items.len - 1;
-    }
-
-    fn leafWith(b: *BoolBuilder, keys: []const u8, opts: Options) Matcher.Error!usize {
-        const sub = try b.m.gpa.create(Matcher);
-        errdefer b.m.gpa.destroy(sub);
-        sub.* = try Matcher.compile(b.m.gpa, opts, keys, b.observer, b.diag);
-        errdefer sub.deinit();
-        try b.m.bool_subs.append(b.m.gpa, sub);
-        return try b.add(.{ .leaf = b.m.bool_subs.items.len - 1 });
-    }
-
-    fn leaf(b: *BoolBuilder, keys: []const u8) Matcher.Error!usize {
-        return b.leafWith(keys, b.options);
-    }
-};
-
-const QueryParser = struct {
-    b: *BoolBuilder,
-    src: []const u8,
-    pos: usize = 0,
-
-    fn fail(p: *QueryParser) Matcher.Error {
-        p.b.diag.* = .{ .kind = .bool_syntax, .pattern = p.src, .offset = p.pos };
-        return error.BadPattern;
-    }
-
-    fn skipSpace(p: *QueryParser) void {
-        while (p.pos < p.src.len and (p.src[p.pos] == ' ' or p.src[p.pos] == '\t')) p.pos += 1;
-    }
-
-    fn word(p: *QueryParser) ?[]const u8 {
-        p.skipSpace();
-        const start = p.pos;
-        while (p.pos < p.src.len and p.src[p.pos] != ' ' and p.src[p.pos] != '\t' and p.src[p.pos] != '(' and p.src[p.pos] != ')' and p.src[p.pos] != '|') p.pos += 1;
-        if (p.pos == start) return null;
-        return p.src[start..p.pos];
-    }
-
-    fn keyword(p: *QueryParser, kw: []const u8) bool {
-        p.skipSpace();
-        const rest = p.src[p.pos..];
-        if (rest.len < kw.len or !std.mem.eql(u8, rest[0..kw.len], kw)) return false;
-        if (rest.len > kw.len and rest[kw.len] != ' ' and rest[kw.len] != '\t' and rest[kw.len] != '(') return false;
-        p.pos += kw.len;
-        return true;
-    }
-
-    fn expr(p: *QueryParser) Matcher.Error!usize {
-        var left = try p.orExpr();
-        while (true) {
-            p.skipSpace();
-            if (p.pos >= p.src.len or p.src[p.pos] == ')') return left;
-            _ = p.keyword("AND");
-            const right = try p.orExpr();
-            left = try p.b.add(.{ .both = .{ left, right } });
-        }
-    }
-
-    fn orExpr(p: *QueryParser) Matcher.Error!usize {
-        var left = try p.unary();
-        while (true) {
-            p.skipSpace();
-            if (p.pos < p.src.len and p.src[p.pos] == '|') {
-                p.pos += 1;
-            } else if (!p.keyword("OR")) return left;
-            const right = try p.unary();
-            left = try p.b.add(.{ .either = .{ left, right } });
-        }
-    }
-
-    fn unary(p: *QueryParser) Matcher.Error!usize {
-        p.skipSpace();
-        if (p.pos >= p.src.len) return p.fail();
-        const c = p.src[p.pos];
-        if (c == '-' and p.pos + 1 < p.src.len and p.src[p.pos + 1] != ' ') {
-            p.pos += 1;
-            return try p.b.add(.{ .not = try p.unary() });
-        }
-        if (p.keyword("NOT")) return try p.b.add(.{ .not = try p.unary() });
-        if (c == '(') {
-            p.pos += 1;
-            const e = try p.expr();
-            p.skipSpace();
-            if (p.pos >= p.src.len or p.src[p.pos] != ')') return p.fail();
-            p.pos += 1;
-            return e;
-        }
-        if (c == '"') {
-            const start = p.pos + 1;
-            const end = std.mem.indexOfScalarPos(u8, p.src, start, '"') orelse return p.fail();
-            p.pos = end + 1;
-            var o = p.b.options;
-            o.syntax = .fixed;
-            return try p.b.leafWith(p.src[start..end], o);
-        }
-        const w = p.word() orelse return p.fail();
-        return try p.b.leaf(w);
-    }
-};
-
-/// Does the pattern list contain an uppercase letter that counts for
-/// --smart-case? Escaped characters (`\S`, `\W`) do not, as in ripgrep.
-fn hasUpper(keys: []const u8, syntax: Syntax) bool {
-    var i: usize = 0;
-    while (i < keys.len) : (i += 1) {
-        const c = keys[i];
-        if (c == '\\' and syntax != .fixed) {
-            i += 1;
-            continue;
-        }
-        if (c >= 0x80) {
-            const d = unicode.decode(keys, i);
-            if (d.valid) {
-                if (unicode.toLower(d.cp) != d.cp) return true;
-                i += d.len - 1;
-            }
-            continue;
-        }
-        if (std.ascii.isUpper(c)) return true;
-    }
-    return false;
-}
-
-const Staged = struct {
-    pat: []const u8,
-    body: []u8,
-    inner: []u8,
-    flags: posixre.Flags,
-    /// The source is for the regex package's UTF-8 mode (code points, not
-    /// bytes).
-    native: bool = false,
-};
-
-/// -P in a UTF-8 locale: `pat` as source for the regex package's UTF-8 mode,
-/// where it differs from PCRE2 as GNU grep sets it up. \d and \D mean ASCII
-/// digits only. A look-behind cannot be of variable width, so the two common
-/// ones on a word character are written with \b, \B and a look-ahead.
-fn perlNative(gpa: std.mem.Allocator, pat: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    var in_class = false;
-    var i: usize = 0;
-    while (i < pat.len) {
-        const rest = pat[i..];
-        if (rest[0] == '\\' and rest.len > 1) {
-            if (rest[1] == 'Q') {
-                const end = if (std.mem.indexOf(u8, rest, "\\E")) |e| e + 2 else rest.len;
-                try out.appendSlice(gpa, rest[0..end]);
-                i += end;
-                continue;
-            }
-            try out.appendSlice(gpa, switch (rest[1]) {
-                'd' => if (in_class) "0-9" else "[0-9]",
-                'D' => if (in_class) "\\x00-\\x2f\\x3a-\\x{10ffff}" else "[^0-9]",
-                else => rest[0..2],
-            });
-            i += 2;
-            continue;
-        }
-        if (in_class) {
-            // [:name:] and a ']' straight after the opening do not close.
-            if (std.mem.startsWith(u8, rest, "[:")) {
-                if (std.mem.indexOfPos(u8, rest, 2, ":]")) |e| {
-                    try out.appendSlice(gpa, rest[0 .. e + 2]);
-                    i += e + 2;
-                    continue;
-                }
-            }
-            if (rest[0] == ']') in_class = false;
-        } else if (std.mem.startsWith(u8, rest, "(?<=\\w)")) {
-            try out.appendSlice(gpa, "(?:\\b(?!\\w)|\\B(?=\\w))");
-            i += "(?<=\\w)".len;
-            continue;
-        } else if (std.mem.startsWith(u8, rest, "(?<!\\w)")) {
-            try out.appendSlice(gpa, no_word_before);
-            i += "(?<!\\w)".len;
-            continue;
-        } else if (rest[0] == '[') {
-            in_class = true;
-            var n: usize = 1;
-            if (n < rest.len and rest[n] == '^') n += 1;
-            if (n < rest.len and rest[n] == ']') n += 1;
-            try out.appendSlice(gpa, rest[0..n]);
-            i += n;
-            continue;
-        }
-        try out.append(gpa, rest[0]);
-        i += 1;
-    }
-    return try out.toOwnedSlice(gpa);
-}
-
-/// `(?<!\w)` without a look-behind, which would need a fixed width.
-const no_word_before = "(?:\\b(?=\\w)|\\B(?!\\w))";
-
-/// A back-reference (\1..\9, \k<..>, (?P=..)) would be renumbered when
-/// patterns are joined.
-fn hasBackref(src: []const u8) bool {
-    var i: usize = 0;
-    while (i + 1 < src.len) : (i += 1) {
-        if (src[i] == '\\') {
-            const c = src[i + 1];
-            if ((c >= '1' and c <= '9') or c == 'k' or c == 'g') return true;
-            i += 1;
-        } else if (src[i] == '(' and std.mem.startsWith(u8, src[i..], "(?P=")) return true;
-    }
-    return false;
-}
-
-/// PCRE2 in UTF mode: `.` and negated bracket expressions match characters.
-fn perlUtf8(gpa: std.mem.Allocator, pat: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    const mb = "[\\xc2-\\xdf][\\x80-\\xbf]|[\\xe0-\\xef][\\x80-\\xbf][\\x80-\\xbf]|[\\xf0-\\xf4][\\x80-\\xbf][\\x80-\\xbf][\\x80-\\xbf]";
-    var i: usize = 0;
-    while (i < pat.len) {
-        const c = pat[i];
-        if (c == '\\' and i + 1 < pat.len) {
-            try out.appendSlice(gpa, pat[i .. i + 2]);
-            i += 2;
-            continue;
-        }
-        if (c == '.') {
-            try out.appendSlice(gpa, unicode.any_char);
-            i += 1;
-            continue;
-        }
-        if (c == '[') {
-            var j = i + 1;
-            const neg = j < pat.len and pat[j] == '^';
-            if (neg) j += 1;
-            if (j < pat.len and pat[j] == ']') j += 1;
-            while (j < pat.len and pat[j] != ']') : (j += 1) {
-                if (pat[j] == '\\') j += 1;
-                if (j < pat.len and pat[j] == '[' and j + 1 < pat.len and pat[j + 1] == ':') {
-                    j = (std.mem.indexOfPos(u8, pat, j + 2, ":]") orelse pat.len - 1) + 1;
-                }
-            }
-            if (j >= pat.len) {
-                try out.appendSlice(gpa, pat[i..]);
-                break;
-            }
-            if (neg) {
-                try out.appendSlice(gpa, "(?:");
-                try out.appendSlice(gpa, pat[i..j]);
-                try out.appendSlice(gpa, "\\x80-\\xff]|");
-                try out.appendSlice(gpa, mb);
-                try out.append(gpa, ')');
-            } else try out.appendSlice(gpa, pat[i .. j + 1]);
-            i = j + 1;
-            continue;
-        }
-        try out.append(gpa, c);
-        i += 1;
-    }
-    return try out.toOwnedSlice(gpa);
-}
-
-fn applyColors(c: *Colors, env: Env, observer: Observer) void {
-    if (env.getenv("GREP_COLOR")) |gc| {
-        if (gc.len > 0) {
-            observer.emit(.{ .deprecated_grep_color = gc });
-            c.ms = gc;
-            c.mc = gc;
-        }
-    }
-    const val_env = env.getenv("GREP_COLORS") orelse return;
-    var it = std.mem.splitScalar(u8, val_env, ':');
-    while (it.next()) |item| {
-        if (item.len == 0) continue;
-        var name = item;
-        var val: ?[]const u8 = null;
-        if (std.mem.indexOfScalar(u8, item, '=')) |k| {
-            name = item[0..k];
-            val = item[k + 1 ..];
-        }
-        if (std.mem.eql(u8, name, "mt")) {
-            if (val) |v| {
-                c.ms = v;
-                c.mc = v;
-            }
-        } else if (std.mem.eql(u8, name, "ms")) {
-            if (val) |v| c.ms = v;
-        } else if (std.mem.eql(u8, name, "mc")) {
-            if (val) |v| c.mc = v;
-        } else if (std.mem.eql(u8, name, "sl")) {
-            if (val) |v| c.sl = v;
-        } else if (std.mem.eql(u8, name, "cx")) {
-            if (val) |v| c.cx = v;
-        } else if (std.mem.eql(u8, name, "fn")) {
-            if (val) |v| c.fn_ = v;
-        } else if (std.mem.eql(u8, name, "ln")) {
-            if (val) |v| c.ln = v;
-        } else if (std.mem.eql(u8, name, "bn")) {
-            if (val) |v| c.bn = v;
-        } else if (std.mem.eql(u8, name, "se")) {
-            if (val) |v| c.se = v;
-        } else if (std.mem.eql(u8, name, "rv")) {
-            c.rv = true;
-        } else if (std.mem.eql(u8, name, "ne")) {
-            c.ne = true;
-        }
-    }
-}
-
-// ------------------------------------------------------------------- state
 
 pub const Result = struct {
     /// At least one selected line (the wrapper exits 0, else 1).
@@ -1362,91 +1525,1168 @@ pub const Result = struct {
 };
 
 pub const RunError = error{ OutOfMemory, WriteFailed };
-const Err = RunError;
 
-/// What identifies a directory that is being searched.
-const DirId = struct { dev_major: u32, dev_minor: u32, ino: u64 };
+// ----------------------------------------------------------- decompression
 
-const G = struct {
-    /// The directories from the operand down to the one being searched.
-    dir_stack: std.ArrayList(DirId) = .empty,
-    env: Env,
-    gpa: std.mem.Allocator,
-    w: *Io.Writer,
-    obs: Observer,
-    m: *Matcher,
-    o: Options,
-    eol: u8 = '\n',
-    out: std.ArrayList(u8) = .empty,
-    errseen: bool = false,
-    out_file: i8 = 0, // 0 no, 1 yes, -1 only when recursing into a directory
-    out_quiet: bool = false,
-    done_on_match: bool = false,
-    exit_on_match: bool = false,
-    early: bool = false,
-    stdout_st: ?sys.FileStat = null,
-    colors: Colors = .{},
-    // per file
-    fname: []const u8 = "",
-    show_name: bool = false,
-    totalnl: u64 = 0,
-    lastout_line: i64 = -1, // line number of the last printed line (-1 none)
-    pending: i64 = 0,
-    used: bool = false,
-    outleft: i64 = 0,
-    /// The lines of leading context: those from `before_head` on. The ones
-    /// before it have been dropped and freed.
-    before_q: std.ArrayList(CtxLine) = .empty,
-    before_head: usize = 0,
-    line_no: u64 = 0,
-    offset: u64 = 0, // byte offset of the current line start
-    last_printed_end: ?u64 = null, // offset just after the last printed line
-    binary: bool = false,
-    nlines_first_null: i64 = -1,
-    nlines: u64 = 0,
-    enc_error_suppressed: bool = false,
-    implicit_dot: bool = false,
-    offset_width: usize = 0,
-    // extensions
-    t0_ns: i128 = 0,
-    tfile_ns: i128 = 0,
-    tot: Stats = .{},
-    fstat: Stats = .{}, // current file
-    file_printed: u64 = 0,
-    json_begun: bool = false,
-    cur_noeol: bool = false,
-    json_printed: u64 = 0,
-    is_stdin: bool = false,
-    ign_stack: std.ArrayList(IgnLevel) = .empty,
-    file_mem: ?[]const u8 = null,
-    /// Compressed data too large to hold decoded: it is decoded as it is read.
-    file_stream: ?*Inflater = null,
-    /// Read buffer, kept across files.
-    buf: std.ArrayList(u8) = .empty,
-    /// Stat of the file about to be opened by grepOpened (saves an fstat).
-    pre_stat: ?sys.FileStat = null,
-    /// Size of the regular file being read: reaching it ends the read loop
-    /// without a final read that returns 0.
-    cur_size: ?u64 = null,
-};
+const Format = enum { none, gzip, zlib, xz, zstd, bzip2 };
 
-const Stats = struct {
-    matches: u64 = 0,
-    matched_lines: u64 = 0,
-    files_with: u64 = 0,
-    files: u64 = 0,
-    bytes_searched: u64 = 0,
-    bytes_printed: u64 = 0,
-    elapsed_ns: i128 = 0,
-};
+const xz_magic = "\xfd7zXZ\x00";
 
-const IgnLevel = struct { prefix_len: usize, pats: []ign.Pattern, data: []u8 };
-
-fn nowNs() i128 {
-    return sys.monotonicNs();
+fn formatOf(head: []const u8) Format {
+    if (std.mem.startsWith(u8, head, "\x1f\x8b")) return .gzip;
+    if (head.len >= 2 and head[0] == 0x78 and std.mem.indexOfScalar(u8, "\x01\x5e\x9c\xda", head[1]) != null) return .zlib;
+    if (std.mem.startsWith(u8, head, xz_magic)) return .xz;
+    if (std.mem.startsWith(u8, head, "\x28\xb5\x2f\xfd")) return .zstd;
+    if (std.mem.startsWith(u8, head, "BZh")) return .bzip2;
+    return .none;
 }
 
-const CtxLine = struct { text: []u8, no: u64, off: u64 };
+/// Decodes gzip, zlib or zstd data held in memory, member by member, and
+/// checks each against its trailer. Must not move while in use.
+const Unpack = struct {
+    data: []const u8,
+    format: Format,
+    pos: usize = 0,
+    window: []u8,
+    in: Io.Reader = undefined,
+    inflate: flate.Decompress = undefined,
+    unzstd: zstd.Decompress = undefined,
+    active: bool = false,
+    members: usize = 0,
+    frame: checks.ZstdFrame = undefined,
+    running: checks.Running = .{},
+    damaged: bool = false,
+    trailing: bool = false,
+
+    fn init(gpa: Allocator, data: []const u8, format: Format) Allocator.Error!Unpack {
+        const size: usize = if (format == .zstd) zstd.default_window_len + zstd.block_size_max else flate.max_window_len;
+        return .{ .data = data, .format = format, .window = try gpa.alloc(u8, size) };
+    }
+
+    fn rewind(u: *Unpack) void {
+        u.pos = 0;
+        u.active = false;
+        u.members = 0;
+    }
+
+    fn begin(u: *Unpack) bool {
+        const rest = u.data[u.pos..];
+        if (rest.len == 0) return false;
+        switch (u.format) {
+            .gzip => {
+                if (u.members > 0 and !std.mem.startsWith(u8, rest, "\x1f\x8b")) {
+                    // Padding with zeros is usual; anything else is not data.
+                    u.trailing = !std.mem.allEqual(u8, rest, 0);
+                    return false;
+                }
+                u.in = .fixed(rest);
+                u.inflate = .init(&u.in, .gzip, u.window);
+            },
+            .zlib => {
+                if (u.members > 0) {
+                    u.trailing = true;
+                    return false;
+                }
+                u.in = .fixed(rest);
+                u.inflate = .init(&u.in, .zlib, u.window);
+            },
+            else => {
+                u.frame = checks.zstdFrame(rest) orelse {
+                    u.damaged = true;
+                    return false;
+                };
+                u.in = .fixed(rest[0..u.frame.len]);
+                u.unzstd = .init(&u.in, u.window, .{});
+            },
+        }
+        u.running = .{};
+        u.members += 1;
+        u.active = true;
+        return true;
+    }
+
+    /// The next bytes of the decoded data; 0 at its end (see `damaged`).
+    fn read(u: *Unpack, buf: []u8) usize {
+        while (!u.damaged) {
+            if (!u.active) {
+                if (!u.begin()) break;
+                // A skippable frame holds nothing for us.
+                if (u.format == .zstd and u.frame.len >= 8 and u.data[u.pos] & 0xf0 == 0x50 and std.mem.eql(u8, u.data[u.pos + 1 ..][0..3], "\x2a\x4d\x18")) {
+                    u.pos += u.frame.len;
+                    u.active = false;
+                    continue;
+                }
+            }
+            const reader = if (u.format == .zstd) &u.unzstd.reader else &u.inflate.reader;
+            const n = reader.readSliceShort(buf) catch {
+                u.damaged = true;
+                break;
+            };
+            if (n > 0) {
+                u.running.update(buf[0..n]);
+                return n;
+            }
+            if (u.format == .zstd) {
+                u.damaged = !checks.zstdOk(u.frame, &u.running);
+                u.pos += u.frame.len;
+            } else {
+                u.damaged = !checks.flateOk(u.inflate.container_metadata, &u.running);
+                u.pos += u.in.seek;
+            }
+            u.active = false;
+        }
+        return 0;
+    }
+};
+
+/// All of the xz streams in `data`, appended to `out`.
+fn unxz(gpa: Allocator, data: []const u8, out: *std.ArrayList(u8), trailing: *bool) Allocator.Error!bool {
+    var pos: usize = 0;
+    while (true) {
+        var in: Io.Reader = .fixed(data[pos..]);
+        const window = try gpa.alloc(u8, 4096);
+        var d = xz.Decompress.init(&in, gpa, window) catch {
+            gpa.free(window);
+            return false;
+        };
+        defer d.deinit();
+        const start = out.items.len;
+        while (true) {
+            try out.ensureUnusedCapacity(gpa, 1 << 16);
+            const n = d.reader.readSliceShort(out.unusedCapacitySlice()) catch {
+                if (d.err) |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+                return false;
+            };
+            if (n == 0) break;
+            out.items.len += n;
+        }
+        if (!checks.xzOk(data[pos..][0..in.seek], out.items[start..])) return false;
+        pos += in.seek;
+        // Streams may be followed by zeros, four at a time, and more streams.
+        var zeros: usize = 0;
+        while (pos + zeros < data.len and data[pos + zeros] == 0) zeros += 1;
+        if (zeros % 4 == 0) {
+            pos += zeros;
+            if (pos == data.len) return true;
+            if (std.mem.startsWith(u8, data[pos..], xz_magic)) continue;
+        }
+        trailing.* = true;
+        return true;
+    }
+}
+
+/// Decoded data up to this size is kept; larger is decoded twice.
+const max_held = 32 << 20;
+
+// ------------------------------------------------------------------ search
+
+const read_size = 96 * 1024;
+const flush_size = 64 * 1024;
+
+const Source = union(enum) {
+    fd: sys.Handle,
+    memory: []const u8,
+    unpack: *Unpack,
+
+    fn read(s: *Source, buf: []u8, err: *LX.E) ?usize {
+        switch (s.*) {
+            .fd => |fd| return sys.readFd(fd, buf, err),
+            .memory => |data| {
+                const n = @min(data.len, buf.len);
+                @memcpy(buf[0..n], data[0..n]);
+                s.* = .{ .memory = data[n..] };
+                return n;
+            },
+            .unpack => |u| return u.read(buf),
+        }
+    }
+};
+
+/// What is known about the input being searched.
+const FileState = struct {
+    name: []const u8,
+    show_name: bool,
+    /// -T: the width numbers are padded to.
+    width: usize = 0,
+    count: u64 = 0,
+    matches: u64 = 0,
+    after_left: i64 = 0,
+    /// Offset just past the last line printed.
+    printed_end: ?u64 = null,
+    /// Offset just past the last line given to the output, held back or not:
+    /// -B context does not go back beyond it.
+    shown_end: u64 = 0,
+    binary: bool = false,
+    /// A line was held back because it is not valid text.
+    undecodable: bool = false,
+    /// Nothing more of this input is wanted.
+    done: bool = false,
+    /// -I: a binary file, to be treated as having no matches, and the lines
+    /// it had already selected (--stats still counts those).
+    rejected: bool = false,
+    taken_back: u64 = 0,
+    /// Done because enough has been selected: a seekable standard input is
+    /// left just after the last line used.
+    satisfied: bool = false,
+    json_bytes: u64 = 0,
+    json_begun: bool = false,
+
+    /// The buffer: `data[pos..len]` is not yet looked at, and `data[0]` is at
+    /// offset `base` of the input.
+    pos: usize = 0,
+    base: u64 = 0,
+    /// Lines before `counted` (an index into the buffer).
+    lines: u64 = 0,
+    counted: usize = 0,
+};
+
+const Totals = struct {
+    matches: u64 = 0,
+    matched_lines: u64 = 0,
+    files_matched: u64 = 0,
+    searches: u64 = 0,
+    bytes_searched: u64 = 0,
+    json_bytes: u64 = 0,
+    ns: u64 = 0,
+};
+
+const IgnoreScope = struct {
+    parent: ?*const IgnoreScope,
+    /// Length of the directory's own path, with its separator.
+    prefix: usize,
+    dot_ignore: ign.PatternList,
+    gitignore: ign.PatternList,
+};
+
+fn digits(n: u64) usize {
+    var d: usize = 1;
+    var v = n;
+    while (v >= 10) : (v /= 10) d += 1;
+    return d;
+}
+
+const Searching = struct {
+    gpa: Allocator,
+    o: Options,
+    m: *Matcher,
+    writer: *Io.Writer,
+    observer: Observer,
+    out: Io.Writer.Allocating,
+    flushed: u64 = 0,
+    result: Result = .{},
+    totals: Totals = .{},
+    /// -q, or output that goes nowhere.
+    quiet: bool,
+    /// Selected lines are written out.
+    printing: bool,
+    need_lines: bool,
+    eol: u8,
+    out_stat: ?sys.FileStat = null,
+    /// Something was printed, so the next group needs a separator.
+    any_printed: bool = false,
+    buf: []u8 = &.{},
+    scratch: std.ArrayList(u8) = .empty,
+
+    // --------------------------------------------------------------- output
+
+    fn put(s: *Searching, bytes: []const u8) Allocator.Error!void {
+        s.out.writer.writeAll(bytes) catch return error.OutOfMemory;
+    }
+
+    fn print(s: *Searching, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
+        s.out.writer.print(fmt, args) catch return error.OutOfMemory;
+    }
+
+    fn written(s: *const Searching) u64 {
+        return s.flushed + s.out.writer.end;
+    }
+
+    fn flush(s: *Searching) RunError!void {
+        if (s.out.writer.end == 0) return;
+        try s.writer.writeAll(s.out.written());
+        try s.writer.flush();
+        s.flushed += s.out.writer.end;
+        s.out.clearRetainingCapacity();
+    }
+
+    fn lineWritten(s: *Searching) RunError!void {
+        if (s.o.line_buffered or s.out.writer.end >= flush_size) try s.flush();
+    }
+
+    fn sgr(s: *Searching, seq: []const u8) Allocator.Error!void {
+        if (!s.o.color or seq.len == 0) return;
+        try s.put("\x1b[");
+        try s.put(seq);
+        try s.put(if (s.o.colors.ne) "m" else "m\x1b[K");
+    }
+
+    fn sgrEnd(s: *Searching, seq: []const u8) Allocator.Error!void {
+        if (!s.o.color or seq.len == 0) return;
+        try s.put(if (s.o.colors.ne) "\x1b[m" else "\x1b[m\x1b[K");
+    }
+
+    fn painted(s: *Searching, seq: []const u8, text: []const u8) Allocator.Error!void {
+        try s.sgr(seq);
+        try s.put(text);
+        try s.sgrEnd(seq);
+    }
+
+    fn separator(s: *Searching, c: u8) Allocator.Error!void {
+        try s.painted(s.o.colors.se, &.{c});
+    }
+
+    fn putName(s: *Searching, f: *const FileState) Allocator.Error!void {
+        try s.painted(s.o.colors.fn_, f.name);
+    }
+
+    fn nameAndSeparator(s: *Searching, f: *const FileState, c: u8) Allocator.Error!void {
+        try s.putName(f);
+        if (s.o.null_after_name) try s.put("\x00") else try s.separator(c);
+    }
+
+    fn number(s: *Searching, f: *const FileState, seq: []const u8, n: u64, c: u8) Allocator.Error!void {
+        try s.sgr(seq);
+        if (s.o.initial_tab) {
+            var pad = f.width -| digits(n);
+            while (pad > 0) : (pad -= 1) try s.put(" ");
+        }
+        try s.print("{d}", .{n});
+        try s.sgrEnd(seq);
+        try s.separator(c);
+    }
+
+    fn prefix(s: *Searching, f: *const FileState, line_no: u64, offset: u64, c: u8, empty: bool) Allocator.Error!void {
+        if (f.show_name) try s.nameAndSeparator(f, c);
+        if (s.o.line_number) try s.number(f, s.o.colors.ln, line_no, c);
+        if (s.o.byte_offset) try s.number(f, s.o.colors.bn, offset, c);
+        if (s.o.initial_tab and !empty and (f.show_name or s.o.line_number or s.o.byte_offset)) try s.put("\t");
+    }
+
+    /// The next non-empty match at or after `from`.
+    fn nextMatch(s: *Searching, line: []const u8, from: usize) ?Span {
+        var at = from;
+        while (at < line.len) {
+            const sp = s.m.find(line, at) orelse return null;
+            if (sp.end > sp.start) return sp;
+            at = sp.start + 1;
+        }
+        return null;
+    }
+
+    fn countMatches(s: *Searching, line: []const u8) u64 {
+        var n: u64 = 0;
+        var at: usize = 0;
+        while (s.nextMatch(line, at)) |sp| : (at = sp.end) n += 1;
+        return n;
+    }
+
+    /// The replacement for the match `sp`, in `scratch`.
+    fn replacement(s: *Searching, line: []const u8, sp: Span) []const u8 {
+        s.scratch.clearRetainingCapacity();
+        _ = s.m.replaceAt(s.gpa, line, sp.start, s.o.replace.?, &s.scratch);
+        return s.scratch.items;
+    }
+
+    fn undecodable(s: *const Searching, text: []const u8) bool {
+        return s.o.utf8 and s.o.binary_files == .binary and !std.unicode.utf8ValidateSlice(text);
+    }
+
+    /// Write the line `data[start..end]`; `terminated` says whether the input
+    /// had its terminator.
+    fn emitLine(s: *Searching, f: *FileState, start: usize, end: usize, terminated: bool, selected: bool) RunError!void {
+        const o = &s.o;
+        const line = s.buf[start..end];
+        const offset = f.base + start;
+        const next = f.base + end + @intFromBool(terminated);
+        f.shown_end = next;
+        var line_no: u64 = 0;
+        if (o.line_number or o.json) line_no = s.lineNumber(f, start);
+        // Matches are shown in what was selected by matching: not in lines
+        // selected by -v, but in the context of such lines.
+        const has_matches = selected != o.invert;
+        if (o.json) {
+            try s.jsonLine(f, s.buf[start .. end + @intFromBool(terminated)], line, line_no, offset, selected);
+            f.printed_end = next;
+            return s.lineWritten();
+        }
+        if (o.only) {
+            var at: usize = 0;
+            while (has_matches) {
+                const sp = s.nextMatch(line, at) orelse break;
+                at = sp.end;
+                const text = line[sp.start..sp.end];
+                if (s.undecodable(text)) {
+                    f.undecodable = true;
+                    continue;
+                }
+                try s.prefix(f, line_no, offset + sp.start, if (selected) ':' else '-', false);
+                if (o.max_columns > 0 and text.len >= o.max_columns) {
+                    try s.put("[Omitted long matching line]");
+                } else {
+                    if (o.replace != null) {
+                        try s.put(s.replacement(line, sp));
+                    } else try s.painted(if (selected) o.colors.ms else o.colors.mc, text);
+                }
+                try s.put(&.{s.eol});
+                try s.lineWritten();
+            }
+        } else {
+            if (s.undecodable(line)) {
+                f.undecodable = true;
+                return;
+            }
+            try s.prefix(f, line_no, offset, if (selected) ':' else '-', line.len == 0);
+            try s.body(line, selected, has_matches);
+            try s.put(&.{s.eol});
+        }
+        f.printed_end = next;
+        try s.lineWritten();
+    }
+
+    /// A group of output starts at `offset`: separate it from the one before,
+    /// unless it carries straight on. Held back lines count as a group too.
+    fn groupStart(s: *Searching, f: *const FileState, offset: u64) Allocator.Error!void {
+        const o = &s.o;
+        if (o.json or (o.before < 0 and o.after < 0)) return;
+        if (s.any_printed and f.printed_end != offset) {
+            if (o.group_sep) |sep| {
+                try s.painted(o.colors.se, sep);
+                try s.put("\n");
+            }
+        }
+        s.any_printed = true;
+    }
+
+    fn body(s: *Searching, line: []const u8, selected: bool, has_matches: bool) Allocator.Error!void {
+        const o = &s.o;
+        // The original line is measured, and shown cut, whatever --replace
+        // and --color would do with it.
+        if (o.max_columns > 0 and line.len >= o.max_columns) {
+            if (!o.max_columns_preview)
+                return s.put(if (selected) "[Omitted long matching line]" else "[Omitted long context line]");
+            var cut = o.max_columns;
+            while (cut > 0 and cut < line.len and line[cut] & 0xC0 == 0x80) cut -= 1;
+            try s.put(line[0..cut]);
+            return s.put(" [... omitted end of long line]");
+        }
+        var shown = line;
+        var rebuilt: std.ArrayList(u8) = .empty;
+        defer rebuilt.deinit(s.gpa);
+        if (o.replace != null and has_matches) {
+            var at: usize = 0;
+            while (s.nextMatch(line, at)) |sp| {
+                try rebuilt.appendSlice(s.gpa, line[at..sp.start]);
+                try rebuilt.appendSlice(s.gpa, s.replacement(line, sp));
+                at = sp.end;
+            }
+            try rebuilt.appendSlice(s.gpa, line[at..]);
+            shown = rebuilt.items;
+        }
+        if (!o.color or (o.replace != null and has_matches)) return s.put(shown);
+
+        const c = &o.colors;
+        const line_seq = if (selected != (c.rv and o.invert)) c.sl else c.cx;
+        const match_seq = if (selected) c.ms else c.mc;
+        var at: usize = 0;
+        if (has_matches and match_seq.len > 0) {
+            while (s.nextMatch(line, at)) |sp| {
+                try s.sgr(line_seq);
+                try s.put(line[at..sp.start]);
+                try s.painted(match_seq, line[sp.start..sp.end]);
+                at = sp.end;
+            }
+        }
+        // A carriage return stays outside the colour, for CRLF files.
+        var rest = line[at..];
+        const cr = rest.len > 0 and rest[rest.len - 1] == '\r';
+        if (cr) rest = rest[0 .. rest.len - 1];
+        if (rest.len > 0) try s.painted(line_seq, rest);
+        if (cr) try s.put("\r");
+    }
+
+    // ----------------------------------------------------------------- JSON
+
+    fn jsonData(s: *Searching, bytes: []const u8) Allocator.Error!void {
+        ign.jsonData(&s.out.writer, bytes) catch return error.OutOfMemory;
+    }
+
+    fn jsonLine(s: *Searching, f: *FileState, whole: []const u8, line: []const u8, line_no: u64, offset: u64, selected: bool) Allocator.Error!void {
+        const mark = s.written();
+        if (!f.json_begun) {
+            f.json_begun = true;
+            try s.put("{\"type\":\"begin\",\"data\":{\"path\":");
+            try s.jsonData(f.name);
+            try s.put("}}\n");
+        }
+        try s.put(if (selected) "{\"type\":\"match\",\"data\":{\"path\":" else "{\"type\":\"context\",\"data\":{\"path\":");
+        try s.jsonData(f.name);
+        try s.put(",\"lines\":");
+        try s.jsonData(whole);
+        try s.print(",\"line_number\":{d},\"absolute_offset\":{d},\"submatches\":[", .{ line_no, offset });
+        if (selected and !s.o.invert) {
+            var at: usize = 0;
+            var first = true;
+            while (s.nextMatch(line, at)) |sp| : (at = sp.end) {
+                if (!first) try s.put(",");
+                first = false;
+                try s.put("{\"match\":");
+                try s.jsonData(line[sp.start..sp.end]);
+                try s.print(",\"start\":{d},\"end\":{d}}}", .{ sp.start, sp.end });
+            }
+        }
+        try s.put("]}}\n");
+        f.json_bytes += s.written() - mark;
+    }
+
+    fn jsonEnd(s: *Searching, f: *const FileState, bytes: u64, ns: u64) Allocator.Error!void {
+        try s.put("{\"type\":\"end\",\"data\":{\"path\":");
+        try s.jsonData(f.name);
+        const secs = ns / std.time.ns_per_s;
+        const nanos = ns % std.time.ns_per_s;
+        try s.print(",\"binary_offset\":null,\"stats\":{{\"elapsed\":{{\"secs\":{d},\"nanos\":{d},\"human\":\"{d}.{d:0>6}s\"}},\"searches\":1,\"searches_with_match\":{d},\"bytes_searched\":{d},\"bytes_printed\":{d},\"matched_lines\":{d},\"matches\":{d}}}}}}}\n", .{
+            secs, nanos, secs, nanos / 1000, @intFromBool(f.count > 0), bytes, f.json_bytes, f.count, f.matches,
+        });
+    }
+
+    fn jsonSummary(s: *Searching, total_ns: u64) Allocator.Error!void {
+        const t = &s.totals;
+        const per = std.time.ns_per_s;
+        try s.print("{{\"data\":{{\"elapsed_total\":{{\"human\":\"{d}.{d:0>6}s\",\"nanos\":{d},\"secs\":{d}}},", .{ total_ns / per, total_ns % per / 1000, total_ns % per, total_ns / per });
+        try s.print("\"stats\":{{\"bytes_printed\":{d},\"bytes_searched\":{d},\"elapsed\":{{\"human\":\"{d}.{d:0>6}s\",\"nanos\":{d},\"secs\":{d}}},", .{ t.json_bytes, t.bytes_searched, t.ns / per, t.ns % per / 1000, t.ns % per, t.ns / per });
+        try s.print("\"matched_lines\":{d},\"matches\":{d},\"searches\":{d},\"searches_with_match\":{d}}}}},\"type\":\"summary\"}}\n", .{ t.matched_lines, t.matches, t.searches, t.files_matched });
+    }
+
+    // ------------------------------------------------------------- scanning
+
+    /// The number of the line that starts at `at` in the buffer.
+    fn lineNumber(s: *Searching, f: *FileState, at: usize) u64 {
+        if (at >= f.counted) {
+            f.lines += vec.count(s.buf[f.counted..at], s.eol);
+        } else f.lines -= vec.count(s.buf[at..f.counted], s.eol);
+        f.counted = at;
+        return f.lines + 1;
+    }
+
+    /// Print the -B lines before the selected line at `start`.
+    fn beforeContext(s: *Searching, f: *FileState, start: usize) RunError!void {
+        if (s.o.before <= 0) return s.groupStart(f, f.base + start);
+        // Not what was dealt with already.
+        const floor: usize = @intCast(f.shown_end -| f.base);
+        var at = start;
+        var n: i64 = 0;
+        while (n < s.o.before and at > floor) : (n += 1) {
+            at = if (vec.lastIndexOf(s.buf[0 .. at - 1], s.eol)) |k| k + 1 else 0;
+        }
+        try s.groupStart(f, f.base + at);
+        while (at < start) {
+            const end = vec.indexOf(s.buf[0..start], s.eol, at) orelse start - 1;
+            try s.emitLine(f, at, end, true, false);
+            at = end + 1;
+        }
+    }
+
+    fn handleLine(s: *Searching, f: *FileState, start: usize, end: usize, terminated: bool, matched: bool) RunError!void {
+        const o = &s.o;
+        const selected = matched != o.invert;
+        if (selected and f.count < o.max_count) {
+            f.count += 1;
+            if ((o.stats or o.count_matches or o.json) and !o.invert) f.matches += s.countMatches(s.buf[start..end]);
+            if (s.quiet) {
+                s.result.early_exit = true;
+                f.done = true;
+                f.satisfied = true;
+                return;
+            }
+            if (o.list != .none and !o.json) {
+                f.done = true;
+                f.satisfied = true;
+                return;
+            }
+            if (s.printing) {
+                if (f.binary) {
+                    try s.flush();
+                    s.observer.emit(.{ .binary_matches = f.name });
+                    f.undecodable = false;
+                    f.done = true;
+                    return;
+                }
+                try s.beforeContext(f, start);
+                try s.emitLine(f, start, end, terminated, true);
+                f.after_left = @max(o.after, 0);
+            }
+        } else if (f.after_left > 0) {
+            try s.emitLine(f, start, end, terminated, false);
+            f.after_left -= 1;
+        }
+        if (f.count >= o.max_count and f.after_left == 0) {
+            f.done = true;
+            f.satisfied = true;
+        }
+    }
+
+    /// Look at the lines of `buf[f.pos..limit]`.
+    fn lines(s: *Searching, f: *FileState, limit: usize) RunError!void {
+        const o = &s.o;
+        const m = s.m;
+        var filtering = true;
+        var cand: usize = 0;
+        var known = false;
+        while (f.pos < limit and !f.done) {
+            const pos = f.pos;
+            if (filtering and (!known or cand < pos)) {
+                switch (m.candidate(s.buf[0..limit], pos)) {
+                    .none => cand = std.math.maxInt(usize),
+                    .at => |i| cand = i,
+                    .unknown => filtering = false,
+                }
+                known = true;
+            }
+            if (filtering and cand > pos and f.after_left == 0 and f.count < o.max_count) {
+                // The lines up to the candidate's do not match.
+                const stop = if (cand >= limit) limit else if (vec.lastIndexOf(s.buf[pos..cand], s.eol)) |k| pos + k + 1 else pos;
+                if (stop > pos) {
+                    if (!o.invert) {
+                        f.pos = stop;
+                        continue;
+                    }
+                    if (!s.printing and !s.quiet and o.list == .none) {
+                        var n = vec.count(s.buf[pos..stop], s.eol);
+                        if (s.buf[stop - 1] != s.eol) n += 1;
+                        if (n < o.max_count - @as(i64, @intCast(f.count))) {
+                            f.count += n;
+                            f.pos = stop;
+                            continue;
+                        }
+                    }
+                }
+            }
+            const found = vec.indexOf(s.buf[0..limit], s.eol, pos);
+            const end = found orelse limit;
+            const next = end + @intFromBool(found != null);
+            const matched = if (filtering and cand > end) false else if (filtering and m.pre_exact) true else m.isMatch(s.buf[pos..end]);
+            f.pos = next;
+            try s.handleLine(f, pos, end, found != null, matched);
+        }
+    }
+
+    /// Make room for another read, keeping what is still needed.
+    fn makeRoom(s: *Searching, f: *FileState, len: *usize, kept: *Kept) Allocator.Error!void {
+        if (s.buf.len - len.* >= read_size) return;
+        var keep = f.pos;
+        if (s.printing and s.o.before > 0) {
+            // Move the start of the -B window forward over the lines that
+            // have gone by since last time.
+            kept.lines += @intCast(vec.count(s.buf[kept.upto..f.pos], s.eol));
+            kept.upto = f.pos;
+            while (kept.lines > s.o.before) : (kept.lines -= 1) {
+                kept.start = (vec.indexOf(s.buf[0..f.pos], s.eol, kept.start) orelse f.pos - 1) + 1;
+            }
+            keep = kept.start;
+        }
+        // Moving is only worth it when it frees as much as it copies.
+        if (keep > 0 and keep >= len.* - keep) {
+            if (s.need_lines) {
+                _ = s.lineNumber(f, keep);
+                f.counted = 0;
+            }
+            std.mem.copyForwards(u8, s.buf[0 .. len.* - keep], s.buf[keep..len.*]);
+            len.* -= keep;
+            f.pos -= keep;
+            f.base += keep;
+            kept.start -|= keep;
+            kept.upto -|= keep;
+        }
+        if (s.buf.len - len.* < read_size) {
+            // Half as much again: a line as long as the file should not cost
+            // twice its size.
+            s.buf = try s.gpa.realloc(s.buf, @max(s.buf.len + s.buf.len / 2, len.* + read_size));
+        }
+    }
+
+    const Kept = struct { start: usize = 0, upto: usize = 0, lines: i64 = 0 };
+
+    fn scanSource(s: *Searching, f: *FileState, source: *Source) RunError!void {
+        const o = &s.o;
+        var len: usize = 0;
+        var kept: Kept = .{};
+        while (!f.done) {
+            try s.makeRoom(f, &len, &kept);
+            var err: LX.E = .SUCCESS;
+            const n = source.read(s.buf[len..][0..read_size], &err) orelse {
+                s.observer.emit(.{ .read_error = .{ .name = f.name, .errno = err } });
+                s.result.errors = true;
+                return;
+            };
+            const chunk = s.buf[len..][0..n];
+            if (!f.binary and o.binary_files != .text and !o.null_data and !o.json and std.mem.indexOfScalar(u8, chunk, 0) != null) {
+                if (o.binary_files == .without_match) {
+                    f.taken_back = f.count;
+                    f.count = 0;
+                    f.rejected = true;
+                    return;
+                }
+                f.binary = true;
+            }
+            // In a binary file a NUL ends a line too, which keeps lines of
+            // zeros from filling memory.
+            if (f.binary) std.mem.replaceScalar(u8, chunk, 0, s.eol);
+            len += n;
+            if (n == 0) {
+                try s.lines(f, len);
+                return;
+            }
+            if (vec.lastIndexOf(chunk, s.eol)) |k| try s.lines(f, len - n + k + 1);
+        }
+    }
+
+    /// Search one input and write what its end calls for.
+    fn searchInput(s: *Searching, f: *FileState, source: *Source) RunError!void {
+        const o = &s.o;
+        const started = sys.monotonicNs();
+        const hits = s.m.limitHits();
+        try s.scanSource(f, source);
+        // Not before: -I takes back what a file matched when it turns out
+        // to be binary.
+        if (f.count > 0) s.result.matched = true;
+        const bytes = if (f.rejected) 0 else f.base + f.pos;
+        const ns: u64 = @intCast(@max(sys.monotonicNs() - started, 0));
+        if (f.undecodable) {
+            try s.flush();
+            s.observer.emit(.{ .binary_matches = f.name });
+        }
+        if (s.m.limitHits() != hits) {
+            var total = s.lineNumber(f, f.pos) - 1;
+            if (f.pos > 0 and s.buf[f.pos - 1] != s.eol) total += 1;
+            s.observer.emit(.{ .search_limit = .{ .name = f.name, .line = total } });
+            s.result.errors = true;
+        }
+        const t = &s.totals;
+        t.searches += 1;
+        t.bytes_searched += bytes;
+        t.ns += ns;
+        t.matched_lines += f.count + f.taken_back;
+        t.matches += f.matches;
+        t.files_matched += @intFromBool(f.count > 0);
+        if (o.json) {
+            if (f.json_begun) {
+                t.json_bytes += f.json_bytes;
+                try s.jsonEnd(f, bytes, ns);
+            }
+        } else {
+            if (o.count and !s.quiet) {
+                if (f.show_name) try s.nameAndSeparator(f, ':');
+                try s.print("{d}\n", .{f.count});
+            }
+            if (o.count_matches and f.matches > 0) {
+                if (f.show_name) try s.nameAndSeparator(f, ':');
+                try s.print("{d}\n", .{f.matches});
+            }
+            const listed = switch (o.list) {
+                .none => false,
+                .matching => f.count > 0,
+                .nonmatching => f.count == 0,
+            };
+            if (listed and !s.quiet) {
+                try s.putName(f);
+                try s.put(if (o.null_after_name) "\x00" else "\n");
+            }
+        }
+        try s.lineWritten();
+    }
+
+    // ---------------------------------------------------------------- files
+
+    fn readError(s: *Searching, name: []const u8, errno: LX.E) void {
+        s.observer.emit(.{ .read_error = .{ .name = name, .errno = errno } });
+        s.result.errors = true;
+    }
+
+    /// Search the open file `fd`; `st` describes it.
+    fn searchFd(s: *Searching, name: []const u8, fd: sys.Handle, st: ?sys.FileStat, show_name: bool, stdin: bool) RunError!void {
+        const o = &s.o;
+        var f: FileState = .{ .name = name, .show_name = o.with_filename orelse show_name };
+        if (o.initial_tab) f.width = if (st) |v| if (v.isReg()) digits(@intCast(v.size)) else 20 else 20;
+        // Writing into what is being read could go on for ever.
+        if (!stdin and !s.quiet and !o.count and !o.count_matches and o.list == .none and o.max_count > 1) {
+            if (st) |in| if (s.out_stat) |out| if (in.isReg() and sys.isSameFile(in, out)) {
+                s.observer.emit(.{ .input_is_output = name });
+                s.result.errors = true;
+                return;
+            };
+        }
+        if (o.decompress and !stdin) if (st) |v| if (v.isReg()) return s.searchCompressed(&f, fd);
+        var source: Source = .{ .fd = fd };
+        const origin: ?u64 = if (stdin) sys.filePosition(fd) else null;
+        try s.searchInput(&f, &source);
+        if (f.satisfied) if (origin) |start| {
+            var err: LX.E = .SUCCESS;
+            _ = sys.seekFd(fd, @intCast(start + f.base + f.pos), 0, &err);
+        };
+    }
+
+    fn searchCompressed(s: *Searching, f: *FileState, fd: sys.Handle) RunError!void {
+        const gpa = s.gpa;
+        var err: LX.E = .SUCCESS;
+        var head: [6]u8 = undefined;
+        var have: usize = 0;
+        while (have < head.len) {
+            const n = sys.readFd(fd, head[have..], &err) orelse return s.readError(f.name, err);
+            if (n == 0) break;
+            have += n;
+        }
+        const format = formatOf(head[0..have]);
+        var data: std.ArrayList(u8) = .empty;
+        defer data.deinit(gpa);
+        try data.appendSlice(gpa, head[0..have]);
+        if (format == .none or format == .bzip2) {
+            if (format == .bzip2) s.observer.emit(.{ .unsupported_compression = .{ .name = f.name, .format = "bzip2" } });
+            // What was read to look at goes first.
+            if (sys.seekFd(fd, 0, 0, &err) == null) return s.readError(f.name, err);
+            var source: Source = .{ .fd = fd };
+            return s.searchInput(f, &source);
+        }
+        while (true) {
+            try data.ensureUnusedCapacity(gpa, read_size);
+            const n = sys.readFd(fd, data.unusedCapacitySlice(), &err) orelse return s.readError(f.name, err);
+            if (n == 0) break;
+            data.items.len += n;
+        }
+
+        var decoded: std.ArrayList(u8) = .empty;
+        defer decoded.deinit(gpa);
+        var trailing = false;
+        var damaged = false;
+        var unpack: ?Unpack = null;
+        defer if (unpack) |u| gpa.free(u.window);
+        var held = true;
+        if (format == .xz) {
+            damaged = !try unxz(gpa, data.items, &decoded, &trailing);
+        } else {
+            unpack = try .init(gpa, data.items, format);
+            const u = &unpack.?;
+            const chunk = try gpa.alloc(u8, read_size);
+            defer gpa.free(chunk);
+            while (true) {
+                const n = u.read(chunk);
+                if (n == 0) break;
+                if (held and decoded.items.len + n > max_held) {
+                    held = false;
+                    decoded.clearAndFree(gpa);
+                }
+                if (held) try decoded.appendSlice(gpa, chunk[0..n]);
+            }
+            damaged = u.damaged;
+            trailing = u.trailing;
+        }
+        if (damaged) {
+            s.observer.emit(.{ .decompress_failed = f.name });
+            s.result.errors = true;
+            return;
+        }
+        if (trailing) {
+            s.observer.emit(.{ .decompress_trailing = f.name });
+            s.result.errors = true;
+        }
+        var source: Source = .{ .memory = decoded.items };
+        if (!held) {
+            unpack.?.rewind();
+            source = .{ .unpack = &unpack.? };
+        }
+        try s.searchInput(f, &source);
+    }
+
+    fn nameMatches(pattern: []const u8, name: []const u8) bool {
+        return fnmatch.match(pattern, name, .{});
+    }
+
+    /// A command-line name is matched whole and by every trailing part.
+    fn operandMatches(pattern: []const u8, name: []const u8) bool {
+        if (nameMatches(pattern, name)) return true;
+        for (name, 0..) |c, i| {
+            if (winpath.isSep(c) and nameMatches(pattern, name[i + 1 ..])) return true;
+        }
+        return false;
+    }
+
+    /// --include and --exclude.
+    fn excluded(s: *const Searching, name: []const u8, given: bool) bool {
+        var wanted = false;
+        var found = false;
+        for (s.o.globs) |g| {
+            const hit = if (given) operandMatches(g.pat, name) else nameMatches(g.pat, name);
+            if (g.include) {
+                wanted = true;
+                found = found or hit;
+            } else if (hit) return true;
+        }
+        return wanted and !found;
+    }
+
+    /// --exclude-dir and --include-dir.
+    fn directoryExcluded(s: *const Searching, name_in: []const u8, given: bool) bool {
+        const trimmed = std.mem.trimEnd(u8, name_in, winpath.separators);
+        const name = if (trimmed.len == 0) name_in else trimmed;
+        const one = struct {
+            fn match(pattern_in: []const u8, n: []const u8, op: bool) bool {
+                const t = std.mem.trimEnd(u8, pattern_in, "/");
+                const pattern = if (t.len == 0) pattern_in else t;
+                return if (op) operandMatches(pattern, n) else nameMatches(pattern, n);
+            }
+        }.match;
+        for (s.o.exclude_dirs) |p| if (one(p, name, given)) return true;
+        if (s.o.include_dirs.len == 0) return false;
+        for (s.o.include_dirs) |p| if (one(p, name, given)) return false;
+        return true;
+    }
+
+    fn isDirectory(s: *Searching, name: []const u8) void {
+        s.observer.emit(.{ .is_directory = name });
+        s.result.errors = true;
+    }
+
+    fn operand(s: *Searching, path: []const u8, many: bool) RunError!void {
+        const o = &s.o;
+        var err: LX.E = .SUCCESS;
+        const seen = sys.fileStat(path, true, &err) orelse return s.readError(path, err);
+        if (seen.isDir()) {
+            if (o.directories == .skip) return;
+            if (o.directories == .recurse) {
+                if (s.directoryExcluded(path, true)) return;
+                // -p follows no link to a directory, named or not.
+                if (o.symlinks == .none) {
+                    const own = sys.fileStat(path, false, &err);
+                    if (own != null and own.?.isLink()) return;
+                }
+                var shown: std.ArrayList(u8) = .empty;
+                defer shown.deinit(s.gpa);
+                if (!(o.implicit_dot and std.mem.eql(u8, path, "."))) try shown.appendSlice(s.gpa, path);
+                return s.directory(null, path, &shown, true, seen, null);
+            }
+            return s.isDirectory(path);
+        } else {
+            if (!seen.isReg() and o.devices == .skip) return;
+            if (s.excluded(path, true)) return;
+        }
+        const fd = sys.openFd(path, sys.O.RDONLY | sys.O.NOCTTY | sys.O.CLOEXEC, 0, &err) orelse return s.readError(path, err);
+        defer _ = sys.closeFd(fd);
+        const st = sys.fstatFd(fd, &err);
+        if (st != null and st.?.isDir()) return s.isDirectory(path);
+        try s.searchFd(path, fd, st, many, false);
+    }
+
+    /// The patterns of one ignore file in the directory `level`.
+    fn ignoreFile(s: *Searching, arena: Allocator, level: *dirat.Level, dir: []const u8, name: []const u8, follow: bool) Allocator.Error!ign.PatternList {
+        const none: ign.PatternList = .{ .items = &.{} };
+        var err: LX.E = .SUCCESS;
+        var st = sys.fileStatAt(dirat.fdOf(level), name, false, &err) orelse return none;
+        if (st.isLink()) {
+            if (!follow) return s.ignoreSkipped(dir, name, .symbolic_link);
+            st = sys.fileStatAt(dirat.fdOf(level), name, true, &err) orelse return none;
+        }
+        if (!st.isReg()) return s.ignoreSkipped(dir, name, .not_regular);
+        if (st.size > max_ignore_file) return s.ignoreSkipped(dir, name, .too_large);
+        const nofollow: u32 = if (follow) 0 else sys.O.NOFOLLOW;
+        // One that cannot be read is passed over: the walk says so when it
+        // comes to search the file.
+        const fd = sys.openFdAt(dirat.fdOf(level), name, sys.O.RDONLY | sys.O.NOCTTY | sys.O.NONBLOCK | sys.O.CLOEXEC | nofollow, 0, &err) orelse return none;
+        defer _ = sys.closeFd(fd);
+        var text: std.ArrayList(u8) = .empty;
+        while (text.items.len <= max_ignore_file) {
+            try text.ensureUnusedCapacity(arena, 4096);
+            const n = sys.readFd(fd, text.unusedCapacitySlice(), &err) orelse return none;
+            if (n == 0) break;
+            text.items.len += n;
+        }
+        if (text.items.len > max_ignore_file) return s.ignoreSkipped(dir, name, .too_large);
+        var patterns: std.ArrayList(ign.Pattern) = .empty;
+        var it = std.mem.splitScalar(u8, text.items, '\n');
+        while (it.next()) |line| if (ign.Pattern.parse(line, true)) |p| try patterns.append(arena, p);
+        return .{ .items = patterns.items };
+    }
+
+    fn ignoreSkipped(s: *Searching, dir: []const u8, file: []const u8, reason: IgnoreSkip) ign.PatternList {
+        s.observer.emit(.{ .ignore_file_skipped = .{ .dir = dir, .file = file, .reason = reason } });
+        return .{ .items = &.{} };
+    }
+
+    fn hidden(s: *const Searching, name: []const u8) bool {
+        return !s.o.search_hidden and name.len > 0 and name[0] == '.';
+    }
+
+    /// --ignore-vcs: the nearest directory that has a word to say decides.
+    fn ignored(scope: ?*const IgnoreScope, path: []const u8, is_dir: bool) bool {
+        var at = scope;
+        while (at) |sc| : (at = sc.parent) {
+            const rel = path[sc.prefix..];
+            if (sc.dot_ignore.verdict(rel, is_dir) orelse sc.gitignore.verdict(rel, is_dir)) |answer| return answer;
+        }
+        return false;
+    }
+
+    /// Whether the walk leaves out the entry `name`, shown as `path`.
+    fn skipped(s: *const Searching, scope: ?*const IgnoreScope, name: []const u8, path: []const u8, is_dir: bool) bool {
+        const o = &s.o;
+        if (s.hidden(name)) return true;
+        if (is_dir) {
+            if (s.directoryExcluded(name, false)) return true;
+        } else {
+            if (s.excluded(name, false)) return true;
+            if (o.type_include.len > 0 and !ign.nameHasGlob(name, o.type_include)) return true;
+            if (ign.nameHasGlob(name, o.type_exclude)) return true;
+        }
+        if (o.rg_globs.len > 0) {
+            const rel = if (std.mem.startsWith(u8, path, "./")) path[2..] else path;
+            if ((ign.PatternList{ .items = o.rg_globs }).verdict(rel, is_dir)) |wanted| {
+                if (!wanted) return true;
+            } else if (!is_dir) {
+                for (o.rg_globs) |g| if (!g.negate) return true;
+            }
+        }
+        return ignored(scope, path, is_dir);
+    }
+
+    const Order = struct {
+        entry: sys.RawEntry,
+        key: i128 = 0,
+
+        fn before(_: void, a: Order, b: Order) bool {
+            if (a.key != b.key) return a.key < b.key;
+            return std.mem.lessThan(u8, a.entry.name, b.entry.name);
+        }
+    };
+
+    fn sortEntries(s: *Searching, level: *dirat.Level, entries: []sys.RawEntry) Allocator.Error!void {
+        const list = try s.gpa.alloc(Order, entries.len);
+        defer s.gpa.free(list);
+        for (list, entries) |*item, entry| {
+            item.* = .{ .entry = entry };
+            if (s.o.sort == .path) continue;
+            var err: LX.E = .SUCCESS;
+            const st = sys.fileStatAt(dirat.fdOf(level), entry.name, true, &err) orelse continue;
+            const ns = std.time.ns_per_s;
+            item.key = switch (s.o.sort) {
+                .size => @intCast(st.size),
+                .modified => @as(i128, st.mtime_s) * ns + st.mtime_ns,
+                .accessed => @as(i128, st.atime_s) * ns + st.atime_ns,
+                .created => if (st.has_btime) @as(i128, st.btime_s) * ns + st.btime_ns else 0,
+                .none, .path => 0,
+            };
+        }
+        std.mem.sort(Order, list, {}, Order.before);
+        if (s.o.sort_reverse) std.mem.reverse(Order, list);
+        for (entries, list) |*entry, item| entry.* = item.entry;
+    }
+
+    /// Search the tree under `name` (relative to `parent`), shown as `path`.
+    fn directory(s: *Searching, parent: ?*dirat.Level, name: []const u8, path: *std.ArrayList(u8), follow: bool, expect: sys.FileStat, scope: ?*const IgnoreScope) RunError!void {
+        const o = &s.o;
+        const gpa = s.gpa;
+        // For messages; "" is the implicit ".".
+        const shown = if (path.items.len == 0) "." else path.items;
+        var level: dirat.Level = undefined;
+        if (dirat.enter(&level, parent, name, .{ .follow = follow, .expect = expect })) |e| return s.readError(shown, e);
+        // A parent that cannot be reopened is noticed by the caller.
+        defer _ = dirat.leave(&level);
+        var up = level.parent;
+        while (up) |l| : (up = l.parent) {
+            if (l.dev == level.dev and l.ino == level.ino) {
+                s.observer.emit(.{ .directory_loop = shown });
+                return;
+            }
+        }
+        var err: LX.E = .SUCCESS;
+        const entries = sys.readDirNamesFd(gpa, level.fd, &err) orelse return s.readError(shown, err);
+        defer sys.freeDirEntries(gpa, entries);
+
+        const base = path.items.len;
+        // The names below: "dir/name", or just "name" under the implicit ".".
+        const bare = base == 0;
+        while (path.items.len > 0 and winpath.isSep(path.items[path.items.len - 1])) path.items.len -= 1;
+        const stem = path.items.len;
+        const prefix_len = if (bare) 0 else stem + 1;
+
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        var own: IgnoreScope = undefined;
+        var inner = scope;
+        if (o.ignore_vcs) {
+            const dir = try arena_state.allocator().dupe(u8, if (bare) "." else path.items.ptr[0..base]);
+            own = .{
+                .parent = scope,
+                .prefix = prefix_len,
+                .gitignore = try s.ignoreFile(arena_state.allocator(), &level, dir, ".gitignore", false),
+                .dot_ignore = try s.ignoreFile(arena_state.allocator(), &level, dir, ".ignore", true),
+            };
+            inner = &own;
+        }
+        if (o.sort != .none) try s.sortEntries(&level, entries);
+
+        for (entries) |entry| {
+            if (s.result.early_exit) break;
+            // The parent was closed to save descriptors and has moved.
+            if (!level.open) break;
+            path.items.len = stem;
+            if (!bare) try path.append(gpa, '/');
+            try path.appendSlice(gpa, entry.name);
+            // A file that --include turns down need not be examined.
+            if (entry.dtype == LX.DT.REG and s.excluded(entry.name, false)) continue;
+            var st = sys.fileStatAt(dirat.fdOf(&level), entry.name, false, &err) orelse {
+                s.readError(path.items, err);
+                continue;
+            };
+            var through_link = false;
+            if (st.isLink()) {
+                if (!o.deref_recursive and o.symlinks == .gnu) continue;
+                st = sys.fileStatAt(dirat.fdOf(&level), entry.name, true, &err) orelse {
+                    // Only -R minds a link that leads nowhere. What it would
+                    // have been is unknown, so the file filters do not apply.
+                    if (o.deref_recursive and !s.hidden(entry.name) and !ignored(inner, path.items, false)) s.readError(path.items, err);
+                    continue;
+                };
+                if (st.isDir() and !o.deref_recursive) continue;
+                through_link = true;
+            }
+            if (s.skipped(inner, entry.name, path.items, st.isDir())) continue;
+            if (st.isDir()) {
+                try s.directory(&level, entry.name, path, through_link, st, inner);
+                continue;
+            }
+            if (!st.isReg() and o.devices != .read) continue;
+            const nofollow: u32 = if (through_link) 0 else sys.O.NOFOLLOW;
+            // A FIFO that -D read asks for is waited for; a file that turned
+            // into one meanwhile is not.
+            const nonblock: u32 = if (st.isReg()) sys.O.NONBLOCK else 0;
+            const fd = sys.openFdAt(dirat.fdOf(&level), entry.name, sys.O.RDONLY | sys.O.NOCTTY | sys.O.CLOEXEC | nonblock | nofollow, 0, &err) orelse {
+                s.readError(path.items, err);
+                continue;
+            };
+            defer _ = sys.closeFd(fd);
+            try s.searchFd(path.items, fd, sys.fstatFd(fd, &err), true, false);
+        }
+        path.items.len = base;
+        // Trimmed separators were only overwritten when there were entries.
+        if (stem < base) @memset(path.items[stem..], '/');
+    }
+
+    // -------------------------------------------------------------- summary
+
+    fn finish(s: *Searching, total_ns: u64) RunError!void {
+        const o = &s.o;
+        const t = &s.totals;
+        if (o.json) {
+            try s.jsonSummary(total_ns);
+        } else if (o.stats and !s.quiet) {
+            const printed = s.written();
+            const per: f64 = std.time.ns_per_s;
+            try s.print("\n{d} matches\n{d} matched lines\n{d} files contained matches\n{d} files searched\n{d} bytes printed\n{d} bytes searched\n{d:.6} seconds spent searching\n{d:.6} seconds total\n", .{
+                t.matches,                           t.matched_lines,                         t.files_matched, t.searches, printed, t.bytes_searched,
+                @as(f64, @floatFromInt(t.ns)) / per, @as(f64, @floatFromInt(total_ns)) / per,
+            });
+        }
+        try s.flush();
+        try s.writer.flush();
+    }
+};
 
 /// Search `inputs` for lines selected by `matcher` under `options` and write
 /// grep's report to `writer`. `inputs` is never empty: with no operands the
@@ -1455,1441 +2695,59 @@ const CtxLine = struct { text: []u8, no: u64, off: u64 };
 /// file (standard input) is read through its descriptor and named by
 /// `options.label`.
 pub fn run(env: Env, options: Options, matcher: *Matcher, inputs: []const Input, writer: *Io.Writer, observer: Observer) RunError!Result {
-    var g = G{ .env = env, .gpa = env.gpa, .w = writer, .obs = observer, .m = matcher, .o = options };
-    defer {
-        flushBefore(&g);
-        g.before_q.deinit(g.gpa);
-        g.out.deinit(g.gpa);
-        g.dir_stack.deinit(g.gpa);
-        g.buf.deinit(g.gpa);
-    }
-    g.eol = if (g.o.null_data) 0 else '\n';
-    g.t0_ns = nowNs();
-    if (g.o.json) {
-        g.o.binary_files = .text;
-        // Every line written must be a JSON message.
-        g.o.count = false;
-        g.o.count_matches = false;
-        g.o.list = .none;
-        g.o.stats = false;
-        g.o.group_sep = null;
-    }
-    defer {
-        for (g.ign_stack.items) |lv| {
-            g.gpa.free(lv.pats);
-            g.gpa.free(lv.data);
-        }
-        g.ign_stack.deinit(g.gpa);
-    }
-    g.colors = g.o.colors;
-    // GNU: -q, or output to /dev/null, stops at the first selected line and
-    // exits 0 even if an earlier file could not be read.
-    var to_dev_null = false;
-    if (g.o.output_file) |f| {
-        var nerr: LX.E = .SUCCESS;
-        if (sys.fstatFd(f.handle, &nerr)) |fs| {
-            to_dev_null = fs.mode & 0o170000 == 0o020000 and fs.rdev_major == 1 and fs.rdev_minor == 3;
-        }
-    }
-    g.exit_on_match = g.o.quiet or to_dev_null;
-    g.done_on_match = g.exit_on_match or g.o.list != .none;
-    g.out_quiet = g.o.count or g.o.count_matches or g.done_on_match;
-    if (g.exit_on_match) g.out_quiet = true;
-    if (g.o.list != .none) g.out_quiet = true;
-    // -q with -c / -l: quiet output wins
-    if (g.exit_on_match) {
-        g.o.count = false;
-        g.o.list = .none;
-    }
-    if (g.o.max_count < 0) g.o.max_count = std.math.maxInt(i64);
-
-    // stdout identity for the "input file is also the output" check
-    if (g.o.output_file) |f| {
-        var serr: LX.E = .SUCCESS;
-        g.stdout_st = sys.fstatFd(f.handle, &serr);
-    }
-
-    g.out_file = if (g.o.with_filename) |h|
-        @as(i8, if (h) 1 else 0)
-    else if (inputs.len > 1)
-        1
-    else if (g.o.directories == .recurse)
-        -1
-    else
-        0;
-    g.implicit_dot = g.o.implicit_dot;
-
-    var any = false;
-    for (inputs) |in| {
-        switch (in.source) {
-            .file => |f| {
-                g.show_name = g.out_file == 1;
-                var serr: LX.E = .SUCCESS;
-                g.is_stdin = true;
-                const seekable = sys.seekFd(f.handle, 0, 1, &serr) != null;
-                if (try grepOpened(&g, f.handle, g.o.label, true, seekable)) any = true;
-            },
-            .path => |p| {
-                g.is_stdin = false;
-                if (try grepFile(&g, null, p, p, true, false)) any = true;
-            },
-        }
-        if (g.early) break;
-    }
-    if (g.o.json) try jsonSummary(&g);
-    if (g.o.stats and !g.exit_on_match) try printStats(&g);
-    try flushOut(&g);
-    if (matcher.limitHits() > 0 and !g.early) g.errseen = true;
-    return .{ .matched = any, .errors = g.errseen, .early_exit = g.early };
-}
-
-// ----------------------------------------------------------------- output
-
-fn flushOut(g: *G) Err!void {
-    if (g.out.items.len == 0) return;
-    try g.w.writeAll(g.out.items);
-    try g.w.flush();
-    g.out.clearRetainingCapacity();
-}
-
-fn emit(g: *G, bytes: []const u8) Err!void {
-    g.tot.bytes_printed += bytes.len;
-    g.file_printed += bytes.len;
-    try g.out.appendSlice(g.gpa, bytes);
-    if (g.out.items.len > 65536) try flushOut(g);
-}
-
-fn emitByte(g: *G, b: u8) Err!void {
-    g.tot.bytes_printed += 1;
-    g.file_printed += 1;
-    try g.out.append(g.gpa, b);
-}
-
-fn sgrStart(g: *G, color: []const u8) Err!void {
-    if (color.len == 0) return;
-    try emit(g, "\x1b[");
-    try emit(g, color);
-    try emit(g, if (g.colors.ne) "m" else "m\x1b[K");
-}
-
-fn sgrEnd(g: *G, color: []const u8) Err!void {
-    if (color.len == 0) return;
-    try emit(g, if (g.colors.ne) "\x1b[m" else "\x1b[m\x1b[K");
-}
-
-fn printSep(g: *G, sep: u8) Err!void {
-    if (g.o.color) try sgrStart(g, g.colors.se);
-    try emitByte(g, sep);
-    if (g.o.color) try sgrEnd(g, g.colors.se);
-}
-
-fn printFilename(g: *G) Err!void {
-    if (g.o.color) try sgrStart(g, g.colors.fn_);
-    try emit(g, g.fname);
-    if (g.o.color) try sgrEnd(g, g.colors.fn_);
-}
-
-fn printOffset(g: *G, n: u64, _: usize, color: []const u8) Err!void {
-    const min_width = g.offset_width;
-    var buf: [32]u8 = undefined;
-    var s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable;
-    var pad: [32]u8 = undefined;
-    if (g.o.initial_tab and s.len < min_width) {
-        const k = min_width - s.len;
-        @memset(pad[0..k], ' ');
-        @memcpy(pad[k .. k + s.len], s);
-        s = pad[0 .. k + s.len];
-    }
-    if (g.o.color) try sgrStart(g, color);
-    try emit(g, s);
-    if (g.o.color) try sgrEnd(g, color);
-}
-
-fn printLineHead(g: *G, line_no: u64, off: u64, len: usize, sep: u8) Err!void {
-    if (g.show_name) {
-        try printFilename(g);
-        if (g.o.null_after_name) try emitByte(g, 0) else try printSep(g, sep);
-    }
-    if (g.o.line_number) {
-        try printOffset(g, line_no, 4, g.colors.ln);
-        try printSep(g, sep);
-    }
-    if (g.o.byte_offset) {
-        try printOffset(g, off, 6, g.colors.bn);
-        try printSep(g, sep);
-    }
-    if (g.o.initial_tab and (g.show_name or g.o.line_number or g.o.byte_offset) and len > 0) try emitByte(g, '\t');
-}
-
-// --------------------------------------------------------------- matching
-// ----------------------------------------------------------------- lines
-
-fn writeRaw(g: *G, bytes: []const u8) void {
-    try emit(g, bytes);
-}
-
-/// Print one line (without its terminator) as selected (':') or context ('-').
-fn encFail(g: *G, text: []const u8) bool {
-    if (g.o.utf8 and g.o.binary_files == .binary and !validUtf8(text)) {
-        g.enc_error_suppressed = true;
-        return true;
-    }
-    return false;
-}
-
-/// `cut`, moved back to the start of the UTF-8 character it falls inside.
-/// Bytes that are not part of a whole character are cut where asked.
-fn characterStart(text: []const u8, cut: usize) usize {
-    var start = cut;
-    while (start > 0 and cut - start < 3 and text[start] & 0xc0 == 0x80) start -= 1;
-    const len = std.unicode.utf8ByteSequenceLength(text[start]) catch return cut;
-    if (start + len <= cut or start + len > text.len) return cut;
-    if (!std.unicode.utf8ValidateSlice(text[start .. start + len])) return cut;
-    return start;
-}
-
-fn prline(g: *G, text: []const u8, no: u64, off: u64, sep: u8) Err!bool {
-    const o = &g.o;
-    if (o.json) {
-        try jsonLine(g, text, no, off, sep);
-        return true;
-    }
-    if (!o.only and encFail(g, text)) return false;
-    if (!o.only) try printLineHead(g, no, off, text.len, sep);
-    if (!o.only and o.max_columns > 0 and text.len + 1 > o.max_columns) {
-        if (o.max_columns_preview) {
-            try emit(g, text[0..characterStart(text, o.max_columns)]);
-            try emit(g, " [... omitted end of long line]");
-        } else try emit(g, if (sep == ':') "[Omitted long matching line]" else "[Omitted long context line]");
-        try emitByte(g, g.eol);
-        if (o.line_buffered) try flushOut(g);
-        return true;
-    }
-    if (!o.only and o.replace != null and (sep == ':') != o.invert) {
-        try printReplaced(g, text);
-        try emitByte(g, g.eol);
-        if (o.line_buffered) try flushOut(g);
-        return true;
-    }
-    const matching = (sep == ':') != o.invert;
-    var line_color: []const u8 = "";
-    var match_color: []const u8 = "";
-    if (o.color) {
-        const sel_line = ((sep == ':') != (o.invert and g.colors.rv));
-        line_color = if (sel_line) g.colors.sl else g.colors.cx;
-        match_color = if (sep == ':') g.colors.ms else g.colors.mc;
-    }
-    var beg: usize = 0;
-    if ((o.only and matching) or (o.color and (line_color.len > 0 or match_color.len > 0))) {
-        if (matching and (o.only or match_color.len > 0)) {
-            beg = try printLineMiddle(g, text, no, off, line_color, match_color);
-        }
-        if (!o.only and line_color.len > 0) {
-            // tail: the rest of the line (minus a trailing CR) in the line colour
-            var tail = text.len - beg;
-            if (tail > 0 and text[text.len - 1] == '\r') tail -= 1;
-            if (tail > 0) {
-                try sgrStart(g, line_color);
-                try emit(g, text[beg .. beg + tail]);
-                try sgrEnd(g, line_color);
-                beg += tail;
-            }
-        }
-    }
-    if (!o.only) {
-        try emit(g, text[beg..]);
-        try emitByte(g, g.eol);
-    }
-    if (o.line_buffered) try flushOut(g);
-    return true;
-}
-
-fn printLineMiddle(g: *G, text: []const u8, no: u64, off: u64, line_color: []const u8, match_color: []const u8) Err!usize {
-    var cur: usize = 0;
-    var mid: ?usize = null;
-    while (cur < text.len) {
-        const m = g.m.find(text, cur) orelse break;
-        const b = m.start;
-        var size = m.end - m.start;
-        if (b == text.len) break;
-        if (size == 0) {
-            size = 1;
-            if (mid == null) mid = cur;
-            // skip a whole character in UTF-8
-            if (g.o.utf8) size = unicode.decode(text, b).len;
-            cur = b + size;
-            continue;
-        }
-        if (encFail(g, text[b .. b + size])) {
-            cur = b + size;
-            continue;
-        }
-        if (g.o.only) {
-            const sep: u8 = if (g.o.invert) '-' else ':';
-            try printLineHead(g, no, off + b, size, sep);
-            if (g.o.max_columns > 0 and size + 1 > g.o.max_columns) {
-                try emit(g, "[Omitted long matching line]");
-                try emitByte(g, g.eol);
-                cur = b + size;
-                continue;
-            }
-            if (g.o.replace) |tmpl| {
-                var rep_out: std.ArrayList(u8) = .empty;
-                defer rep_out.deinit(g.gpa);
-                _ = g.m.replaceAt(g.gpa, text, b, tmpl, &rep_out);
-                try emit(g, rep_out.items);
-                try emitByte(g, g.eol);
-                cur = b + size;
-                continue;
-            }
-        } else {
-            try sgrStart(g, line_color);
-            if (mid) |md| {
-                cur = md;
-                mid = null;
-            }
-            try emit(g, text[cur..b]);
-        }
-        try sgrStart(g, match_color);
-        try emit(g, text[b .. b + size]);
-        try sgrEnd(g, match_color);
-        if (g.o.only) try emitByte(g, g.eol);
-        cur = b + size;
-    }
-    if (g.o.only) return text.len;
-    if (mid) |md| return md;
-    return cur;
-}
-
-/// The line with every match replaced by the --replace template.
-fn printReplaced(g: *G, text: []const u8) Err!void {
-    const tmpl = g.o.replace.?;
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(g.gpa);
-    var cur: usize = 0;
-    var from: usize = 0;
-    while (from <= text.len) {
-        const sp = g.m.find(text, from) orelse break;
-        if (sp.end == sp.start) {
-            if (sp.start >= text.len) break;
-            from = sp.start + 1;
-            continue;
-        }
-        try out.appendSlice(g.gpa, text[cur..sp.start]);
-        _ = g.m.replaceAt(g.gpa, text, sp.start, tmpl, &out);
-        cur = sp.end;
-        from = sp.end;
-    }
-    try out.appendSlice(g.gpa, text[cur..]);
-    try emit(g, out.items);
-}
-
-/// Number of non-empty matches in `text`.
-fn countMatches(g: *G, text: []const u8) u64 {
-    var n: u64 = 0;
-    var from: usize = 0;
-    while (from <= text.len) {
-        const sp = g.m.find(text, from) orelse break;
-        if (sp.end == sp.start) {
-            from = sp.start + 1;
-            continue;
-        }
-        n += 1;
-        from = sp.end;
-    }
-    return n;
-}
-
-// ------------------------------------------------------------------- JSON
-
-fn jsonName(g: *const G) []const u8 {
-    return if (g.is_stdin) "<stdin>" else g.fname;
-}
-
-fn jsonBegin(g: *G) Err!void {
-    if (g.json_begun) return;
-    g.json_begun = true;
-    var aw: Io.Writer.Allocating = .init(g.gpa);
-    defer aw.deinit();
-    const w = &aw.writer;
-    jsonBeginMsg(w, jsonName(g)) catch return error.OutOfMemory;
-    try emit(g, aw.written());
-}
-
-fn jsonBeginMsg(w: *Io.Writer, name: []const u8) Io.Writer.Error!void {
-    try w.writeAll("{\"type\":\"begin\",\"data\":{\"path\":");
-    try ign.jsonData(w, name);
-    try w.writeAll("}}\n");
-}
-
-fn jsonLine(g: *G, text: []const u8, no: u64, off: u64, sep: u8) Err!void {
-    try jsonBegin(g);
-    var aw: Io.Writer.Allocating = .init(g.gpa);
-    defer aw.deinit();
-    const w = &aw.writer;
-    const is_match = sep == ':';
-    w.writeAll(if (is_match) "{\"type\":\"match\",\"data\":{\"path\":" else "{\"type\":\"context\",\"data\":{\"path\":") catch return error.OutOfMemory;
-    ign.jsonData(w, jsonName(g)) catch return error.OutOfMemory;
-    w.writeAll(",\"lines\":") catch return error.OutOfMemory;
-    const eol: []const u8 = if (g.cur_noeol) "" else if (g.eol == 0) "\x00" else "\n";
-    var full: std.ArrayList(u8) = .empty;
-    defer full.deinit(g.gpa);
-    try full.appendSlice(g.gpa, text);
-    try full.appendSlice(g.gpa, eol);
-    ign.jsonData(w, full.items) catch return error.OutOfMemory;
-    w.print(",\"line_number\":{d},\"absolute_offset\":{d},\"submatches\":[", .{ no, off }) catch return error.OutOfMemory;
-    if (is_match and !g.o.invert) {
-        var from: usize = 0;
-        var first = true;
-        while (from <= text.len) {
-            const sp = g.m.find(text, from) orelse break;
-            if (sp.end == sp.start) {
-                from = sp.start + 1;
-                continue;
-            }
-            if (!first) w.writeByte(',') catch return error.OutOfMemory;
-            first = false;
-            w.writeAll("{\"match\":") catch return error.OutOfMemory;
-            ign.jsonData(w, text[sp.start..sp.end]) catch return error.OutOfMemory;
-            w.print(",\"start\":{d},\"end\":{d}}}", .{ sp.start, sp.end }) catch return error.OutOfMemory;
-            from = sp.end;
-        }
-    }
-    w.writeAll("]}}\n") catch return error.OutOfMemory;
-    try emit(g, aw.written());
-}
-
-fn writeElapsed(w: *Io.Writer, ns: i128, sorted: bool) Io.Writer.Error!void {
-    const n: u64 = @intCast(@max(ns, 0));
-    const secs = n / 1_000_000_000;
-    const nanos = n % 1_000_000_000;
-    if (sorted) {
-        try w.print("{{\"human\":\"{d}.{d:0>6}s\",\"nanos\":{d},\"secs\":{d}}}", .{ secs, nanos / 1000, nanos, secs });
-    } else {
-        try w.print("{{\"secs\":{d},\"nanos\":{d},\"human\":\"{d}.{d:0>6}s\"}}", .{ secs, nanos, secs, nanos / 1000 });
-    }
-}
-
-fn jsonEnd(g: *G, matched: bool) Err!void {
-    if (!g.json_begun) return;
-    var aw: Io.Writer.Allocating = .init(g.gpa);
-    defer aw.deinit();
-    const w = &aw.writer;
-    const el = nowNs() - g.tfile_ns;
-    g.fstat.elapsed_ns = el;
-    // bytes_printed counts what was written for this file before the end message
-    const printed = g.file_printed;
-    g.json_printed += printed;
-    w.writeAll("{\"type\":\"end\",\"data\":{\"path\":") catch return error.OutOfMemory;
-    ign.jsonData(w, jsonName(g)) catch return error.OutOfMemory;
-    w.writeAll(",\"binary_offset\":null,\"stats\":{\"elapsed\":") catch return error.OutOfMemory;
-    writeElapsed(w, el, false) catch return error.OutOfMemory;
-    w.print(",\"searches\":1,\"searches_with_match\":{d},\"bytes_searched\":{d},\"bytes_printed\":{d},\"matched_lines\":{d},\"matches\":{d}}}}}}}\n", .{ @intFromBool(matched), g.fstat.bytes_searched, printed, g.fstat.matched_lines, g.fstat.matches }) catch return error.OutOfMemory;
-    try emit(g, aw.written());
-}
-
-fn jsonSummary(g: *G) Err!void {
-    var aw: Io.Writer.Allocating = .init(g.gpa);
-    defer aw.deinit();
-    const w = &aw.writer;
-    const total = nowNs() - g.t0_ns;
-    w.writeAll("{\"data\":{\"elapsed_total\":") catch return error.OutOfMemory;
-    writeElapsed(w, total, true) catch return error.OutOfMemory;
-    w.print(",\"stats\":{{\"bytes_printed\":{d},\"bytes_searched\":{d},\"elapsed\":", .{ g.json_printed, g.tot.bytes_searched }) catch return error.OutOfMemory;
-    writeElapsed(w, g.tot.elapsed_ns, true) catch return error.OutOfMemory;
-    w.print(",\"matched_lines\":{d},\"matches\":{d},\"searches\":{d},\"searches_with_match\":{d}}}}},\"type\":\"summary\"}}\n", .{ g.tot.matched_lines, g.tot.matches, g.tot.files, g.tot.files_with }) catch return error.OutOfMemory;
-    try emit(g, aw.written());
-}
-
-fn printStats(g: *G) Err!void {
-    var aw: Io.Writer.Allocating = .init(g.gpa);
-    defer aw.deinit();
-    const w = &aw.writer;
-    const total: u64 = @intCast(@max(nowNs() - g.t0_ns, 0));
-    const spent: u64 = @intCast(@max(g.tot.elapsed_ns, 0));
-    w.print("\n{d} matches\n{d} matched lines\n{d} files contained matches\n{d} files searched\n{d} bytes printed\n{d} bytes searched\n{d}.{d:0>6} seconds spent searching\n{d}.{d:0>6} seconds total\n", .{
-        g.tot.matches,         g.tot.matched_lines,       g.tot.files_with, g.tot.files,
-        g.tot.bytes_printed,   g.tot.bytes_searched,      spent / 1_000_000_000, (spent % 1_000_000_000) / 1000,
-        total / 1_000_000_000, (total % 1_000_000_000) / 1000,
-    }) catch return error.OutOfMemory;
-    // the byte count in the report excludes the report itself
-    try emit(g, aw.written());
-}
-
-fn flushBefore(g: *G) void {
-    for (g.before_q.items[g.before_head..]) |c| g.gpa.free(c.text);
-    g.before_q.clearRetainingCapacity();
-    g.before_head = 0;
-}
-
-// --------------------------------------------------------------- scanning
-
-const Stop = enum { cont, stop };
-
-/// Process one input line. Returns .stop when scanning of this file ends.
-fn doLine(g: *G, text: []const u8, known_match: bool) Err!Stop {
-    g.line_no += 1;
-    const no = g.line_no;
-    const off = g.offset;
-    g.offset += text.len + 1;
-    const o = &g.o;
-    const matched = known_match or g.m.isMatch(text);
-    const selected = matched != o.invert;
-
-    if (g.outleft == 0) {
-        // -m reached: only trailing context remains
-        if (g.pending > 0 and !g.out_quiet) {
-            if (try prline(g, text, no, off, '-')) g.lastout_line = @intCast(no);
-            g.pending -= 1;
-            if (g.pending == 0) return .stop;
-            return .cont;
-        }
-        return .stop;
-    }
-
-    if (selected) {
-        g.nlines += 1;
-        if (o.count_matches or o.stats or o.json) {
-            g.fstat.matched_lines += 1;
-            g.fstat.matches += if (o.invert) 0 else countMatches(g, text);
-        }
-        if (!g.out_quiet) {
-            if (g.binary and o.binary_files == .binary) {
-                // matches in a binary file are not printed
-                if (g.nlines_first_null < 0) g.nlines_first_null = 0;
-            }
-        }
-        if (g.binary and o.binary_files == .binary and !g.out_quiet) {
-            // first match in binary data: stop here, a message follows
-            g.outleft -= 1;
-            g.done_on_match = true;
-            return .stop;
-        }
-        if (!g.out_quiet) {
-            // leading context
-            if (g.pending > 0) {
-                // (pending trailing context was already printed line by line)
-                g.pending = 0;
-            }
-            var first_ctx_no: u64 = no;
-            if (g.before_q.items.len > g.before_head) first_ctx_no = g.before_q.items[g.before_head].no;
-            if ((o.before >= 0 or o.after >= 0) and g.used and (g.lastout_line < 0 or g.lastout_line + 1 != @as(i64, @intCast(first_ctx_no)))) {
-                if (o.group_sep) |gs| {
-                    if (o.color) try sgrStart(g, g.colors.se);
-                    try emit(g, gs);
-                    if (o.color) try sgrEnd(g, g.colors.se);
-                    try emitByte(g, '\n');
-                }
-            }
-            for (g.before_q.items[g.before_head..]) |c| {
-                if (try prline(g, c.text, c.no, c.off, '-')) g.lastout_line = @intCast(c.no);
-            }
-            flushBefore(g);
-            if (try prline(g, text, no, off, ':')) g.lastout_line = @intCast(no);
-            g.pending = @max(0, o.after);
-            g.used = true;
-        }
-        g.outleft -= 1;
-        if (g.exit_on_match) {
-            try flushOut(g);
-            g.early = true;
-            return .stop;
-        }
-        if (g.done_on_match) return .stop;
-        if (g.outleft == 0 and g.pending <= 0) return .stop;
-        return .cont;
-    }
-
-    // not selected
-    if (!g.out_quiet) {
-        if (g.pending > 0) {
-            if (try prline(g, text, no, off, '-')) g.lastout_line = @intCast(no);
-            g.pending -= 1;
-        } else if (o.before > 0) {
-            const copy = try g.gpa.dupe(u8, text);
-            if (g.before_q.items.len - g.before_head >= @as(usize, @intCast(o.before))) {
-                g.gpa.free(g.before_q.items[g.before_head].text);
-                g.before_head += 1;
-                // The dropped places are given back once they are half of all.
-                if (g.before_head > g.before_q.items.len / 2) {
-                    g.before_q.replaceRangeAssumeCapacity(0, g.before_head, &.{});
-                    g.before_head = 0;
-                }
-            }
-            try g.before_q.append(g.gpa, .{ .text = copy, .no = no, .off = off });
-        }
-    }
-    return .cont;
-}
-
-fn validUtf8(s: []const u8) bool {
-    var i: usize = 0;
-    while (i < s.len) {
-        if (s[i] < 0x80) {
-            i += 1;
-            continue;
-        }
-        const d = unicode.decode(s, i);
-        if (!d.valid) return false;
-        i += d.len;
-    }
-    return true;
-}
-
-/// Search one open descriptor. Returns the number of selected lines.
-const chunk_len = 96 * 1024; // GNU grep's read size: binary detection works per read
-
-fn grepFd(g: *G, fd: sys.Handle, seekable_stdin: bool) Err!u64 {
-    const o = &g.o;
-    g.cur_noeol = false;
-    var mem_pos: usize = 0;
-    const hits_before = g.m.limitHits();
-    defer {
-        const now_hits = g.m.limitHits();
-        if (now_hits > hits_before) {
-            g.obs.emit(.{ .search_limit = .{ .name = g.fname, .line = g.line_no } });
-            g.errseen = true;
-        }
-    }
-    g.totalnl = 0;
-    g.lastout_line = -1;
-    g.pending = 0;
-    g.line_no = 0;
-    g.offset = 0;
-    g.binary = false;
-    g.nlines = 0;
-    g.nlines_first_null = -1;
-    g.enc_error_suppressed = false;
-    g.fstat = .{};
-    g.file_printed = 0;
-    g.json_begun = false;
-    g.tfile_ns = nowNs();
-    g.done_on_match = g.exit_on_match or g.o.list != .none;
-    g.outleft = o.max_count;
-    flushBefore(g);
-
-    const buf = &g.buf;
-    buf.clearRetainingCapacity();
-    defer if (buf.capacity > (4 << 20)) buf.clearAndFree(g.gpa);
-    var pos: usize = 0;
-    var eof = false;
-    var stopped = false;
-    var consumed_total: u64 = 0;
-    const base_quiet = g.out_quiet;
-    var extra_nul_split = false;
-
-    // Whole-buffer skipping (Matcher.candidate) is valid only while no
-    // non-selected line has to be seen: no -v, no leading context.
-    // With -v only counting (-c, -q is handled by exit_on_match) the skipped
-    // lines are all selected: they are added to the count in bulk.
-    const inv_count = o.invert and g.out_quiet and !g.done_on_match and o.max_count == std.math.maxInt(i64) and !(o.count_matches or o.stats or o.json);
-    const can_skip = (inv_count or (!o.invert and o.before <= 0)) and g.m.bool_nodes.len == 0 and g.m.pre_kind != .none;
-    var known_match = false;
-    var total_read: u64 = 0;
-    var size_reached = false;
-    // A DFA scan whose hits are dense only doubles the work (each hit line is
-    // checked again): give it up for the rest of the file.
-    var scan_calls: u32 = 0;
-    var scan_gap: u64 = 0;
-    var scan_off = false;
-    while (!stopped) {
-        known_match = false;
-        if (can_skip and !extra_nul_split and g.outleft != 0 and g.pending <= 0 and pos < buf.items.len and g.m.pre_kind != .none and !scan_off) skip: {
-            const rest = buf.items[pos..];
-            const limit = if (eof) buf.items.len else if (vec.lastIndexOf(rest, g.eol)) |k| pos + k + 1 else break :skip;
-            if (limit <= pos) break :skip;
-            const hay = buf.items[0..limit];
-            switch (g.m.candidate(hay, pos)) {
-                .unknown => {},
-                .none => {
-                    if (inv_count) g.nlines += vec.count(hay[pos..], g.eol) + @intFromBool(eof and hay[limit - 1] != g.eol);
-                    g.line_no += vec.count(hay[pos..], g.eol);
-                    g.offset += limit - pos;
-                    consumed_total += limit - pos;
-                    pos = limit;
-                    continue;
-                },
-                .at => |idx| {
-                    const start = if (vec.lastIndexOf(hay[pos..idx], g.eol)) |k| pos + k + 1 else pos;
-                    if (inv_count) g.nlines += vec.count(hay[pos..start], g.eol);
-                    g.line_no += vec.count(hay[pos..start], g.eol);
-                    g.offset += start - pos;
-                    consumed_total += start - pos;
-                    if ((g.m.pre_kind == .scan or g.m.pre_kind == .ac) and !g.m.pre_exact) {
-                        scan_calls += 1;
-                        scan_gap += start - pos;
-                        if (scan_calls == 64) {
-                            if (scan_gap < 64 * 512) scan_off = true;
-                            scan_calls = 0;
-                            scan_gap = 0;
-                        }
-                    }
-                    pos = start;
-                    known_match = g.m.pre_exact;
-                },
-            }
-        }
-        // find next line
-        var term: ?usize = null;
-        if (pos < buf.items.len) {
-            const rest = buf.items[pos..];
-            if (extra_nul_split) {
-                term = std.mem.indexOfAny(u8, rest, "\n\x00");
-            } else term = vec.indexOf(rest, g.eol, 0);
-        }
-        if (term == null) {
-            if (eof) {
-                if (pos < buf.items.len) {
-                    // final line without terminator
-                    const text = buf.items[pos..];
-                    consumed_total += text.len;
-                    pos = buf.items.len;
-                    g.cur_noeol = true;
-                    if (try doLine(g, text, known_match) == .stop) stopped = true;
-                }
-                break;
-            }
-            // read more
-            if (size_reached) {
-                eof = true;
-                continue;
-            }
-            if (pos > 0 and pos == buf.items.len) {
-                buf.clearRetainingCapacity();
-                pos = 0;
-            } else if (pos > chunk_len) {
-                try buf.replaceRange(g.gpa, 0, pos, &.{});
-                pos = 0;
-            }
-            var err: LX.E = .SUCCESS;
-            try buf.ensureUnusedCapacity(g.gpa, chunk_len);
-            const room = buf.unusedCapacitySlice()[0..chunk_len];
-            const n = if (g.file_mem) |mem| blk: {
-                const k = @min(room.len, mem.len - mem_pos);
-                @memcpy(room[0..k], mem[mem_pos .. mem_pos + k]);
-                mem_pos += k;
-                break :blk k;
-            } else if (g.file_stream) |stream| stream.read(room) catch {
-                // It decoded and passed its checks a moment ago.
-                g.obs.emit(.{ .decompress_failed = g.fname });
-                g.errseen = true;
-                break;
-            } else sys.readFd(fd, room, &err) orelse {
-                g.obs.emit(.{ .read_error = .{ .name = g.fname, .errno = err } });
-                g.errseen = true;
-                break;
-            };
-            if (n == 0) {
-                eof = true;
-                continue;
-            }
-            total_read += n;
-            if (g.file_mem == null and g.file_stream == null) if (g.cur_size) |sz| {
-                if (total_read >= sz) size_reached = true;
-            };
-            if (!g.binary and o.binary_files != .text and !o.null_data) {
-                if (vec.indexOf(room[0..n], 0, 0) != null) {
-                    g.binary = true;
-                    if (o.binary_files == .without_match) {
-                        return 0;
-                    }
-                    extra_nul_split = true;
-                    g.nlines_first_null = @intCast(g.nlines);
-                    if (!g.out_quiet) {
-                        // binary: stop at the first match, no output
-                        g.done_on_match = true;
-                    }
-                }
-            }
-            buf.items.len += n;
-            continue;
-        }
-        const text = buf.items[pos .. pos + term.?];
-        consumed_total += term.? + 1;
-        pos += term.? + 1;
-        if (try doLine(g, text, known_match) == .stop) stopped = true;
-    }
-    _ = base_quiet;
-    g.fstat.bytes_searched = consumed_total;
-    // restore stdin position when stopped early on a seekable stdin
-    if (seekable_stdin and stopped and pos < buf.items.len + 0) {
-        const unread: i64 = @intCast(buf.items.len - pos);
-        var serr: LX.E = .SUCCESS;
-        _ = sys.seekFd(fd, -unread, 1, &serr);
-    } else if (seekable_stdin and stopped and !eof) {
-        // data not yet read stays in the file
-    }
-    return g.nlines;
-}
-
-// ------------------------------------------------------------------ files
-
-fn matchGlobs(g: *G, name: []const u8, base: []const u8, cmdline: bool) bool {
-    // returns true when the file is to be skipped
-    var has_include = false;
-    var included = false;
-    for (g.o.globs) |gl| {
-        const hit = globHit(gl.pat, name, base, cmdline);
-        if (gl.include) {
-            has_include = true;
-            if (hit) included = true;
-        } else if (hit) return true;
-    }
-    if (has_include and !included) return true;
-    return false;
-}
-
-fn globHit(pat: []const u8, name: []const u8, base: []const u8, cmdline: bool) bool {
-    if (fnmatch.match(pat, base, .{})) return true;
-    if (cmdline) {
-        if (fnmatch.match(pat, name, .{})) return true;
-        // match any trailing sequence of components
-        var i: usize = 0;
-        while (winpath.nextSep(name, i)) |k| {
-            if (fnmatch.match(pat, name[k + 1 ..], .{})) return true;
-            i = k + 1;
-        }
-    }
-    return false;
-}
-
-fn dirExcluded(g: *G, name: []const u8, base: []const u8, cmdline: bool) bool {
-    for (g.o.exclude_dirs) |p| {
-        var pp = p;
-        while (pp.len > 1 and pp[pp.len - 1] == '/') pp = pp[0 .. pp.len - 1];
-        const nm = winpath.trimKeepingRoot(name);
-        const bs = winpath.trimKeepingRoot(base);
-        if (globHit(pp, nm, bs, cmdline)) return true;
-    }
-    return false;
-}
-
-fn finishFile(g: *G, count: u64) Err!bool {
-    // returns true when the file had a selected line
-    const o = &g.o;
-    if (o.count) {
-        if (g.show_name) {
-            try printFilename(g);
-            if (o.null_after_name) try emitByte(g, 0) else try printSep(g, ':');
-        }
-        var b: [24]u8 = undefined;
-        try emit(g, std.fmt.bufPrint(&b, "{d}\n", .{count}) catch unreachable);
-        if (o.line_buffered) try flushOut(g);
-    }
-    if (o.count_matches and g.fstat.matches > 0) {
-        if (g.show_name) {
-            try printFilename(g);
-            if (o.null_after_name) try emitByte(g, 0) else try printSep(g, ':');
-        }
-        var b: [24]u8 = undefined;
-        try emit(g, std.fmt.bufPrint(&b, "{d}\n", .{g.fstat.matches}) catch unreachable);
-    }
-    const status_matched = count > 0;
-    if (o.json) {
-        try jsonEnd(g, status_matched);
-        g.json_begun = false;
-    }
-    g.fstat.elapsed_ns = nowNs() - g.tfile_ns;
-    g.tot.matches += g.fstat.matches;
-    g.tot.matched_lines += g.fstat.matched_lines;
-    g.tot.files += 1;
-    g.tot.elapsed_ns += g.fstat.elapsed_ns;
-    g.tot.bytes_searched += g.fstat.bytes_searched;
-    if (status_matched) g.tot.files_with += 1;
-    const want = (o.list == .matching and status_matched) or (o.list == .nonmatching and !status_matched);
-    if (want) {
-        try printFilename(g);
-        try emitByte(g, if (o.null_after_name) 0 else '\n');
-        if (o.line_buffered) try flushOut(g);
-    }
-    if (g.binary and o.binary_files == .binary and !g.out_quiet and g.nlines > 0 and g.nlines_first_null >= 0 and @as(i64, @intCast(g.nlines)) > g.nlines_first_null) {
-        try flushOut(g);
-        g.obs.emit(.{ .binary_matches = g.fname });
-    } else if (g.enc_error_suppressed) {
-        try flushOut(g);
-        g.obs.emit(.{ .binary_matches = g.fname });
-    }
-    return status_matched;
-}
-
-fn grepOpened(g: *G, fd: sys.Handle, name: []const u8, is_stdin: bool, seekable_stdin: bool) Err!bool {
-
-    _ = is_stdin;
-    g.fname = name;
-    {
-        var serr: LX.E = .SUCCESS;
-        g.offset_width = 20;
-        g.cur_size = null;
-        const fst_opt = g.pre_stat orelse sys.fstatFd(fd, &serr);
-        g.pre_stat = null;
-        if (fst_opt) |fst| {
-            if (fst.isReg()) {
-                var w: usize = 1;
-                var sz = fst.size;
-                while (sz >= 10) : (sz /= 10) w += 1;
-                g.offset_width = w;
-                if (fst.size > 0) g.cur_size = @intCast(fst.size);
-            }
-        }
-    }
-    const count = try grepFd(g, fd, seekable_stdin);
-    const matched = try finishFile(g, count);
-    flushBefore(g);
-    g.done_on_match = g.exit_on_match or g.o.list != .none;
-    return matched;
-}
-
-fn rgFileOk(g: *G, display: []const u8, is_dir: bool) bool {
-    const o = &g.o;
-    var rel = display;
-    while (std.mem.startsWith(u8, rel, "./")) rel = rel[2..];
-    if (o.rg_globs.len > 0) {
-        var last: ?bool = null;
-        var white = false;
-        for (o.rg_globs) |gp| {
-            if (!gp.negate) white = true;
-            if (gp.matches(rel, is_dir)) last = !gp.negate;
-        }
-        if (is_dir) {
-            if (last != null and !last.?) return false;
-        } else if (last) |l| {
-            if (!l) return false;
-        } else if (white) return false;
-    }
-    if (!is_dir) {
-        const base = if (std.mem.lastIndexOfScalar(u8, rel, '/')) |k| rel[k + 1 ..] else rel;
-        if (o.type_include.len > 0 and !ign.nameHasGlob(base, o.type_include)) return false;
-        if (o.type_exclude.len > 0 and ign.nameHasGlob(base, o.type_exclude)) return false;
-    }
-    return true;
-}
-
-fn ignored(g: *G, display: []const u8, is_dir: bool) bool {
-    var i = g.ign_stack.items.len;
-    while (i > 0) {
-        i -= 1;
-        const lv = g.ign_stack.items[i];
-        if (display.len < lv.prefix_len) continue;
-        const rel = display[lv.prefix_len..];
-        const l: ign.PatternList = .{ .items = lv.pats };
-        if (l.verdict(rel, is_dir)) |v| return v;
-    }
-    return false;
-}
-
-/// Read the open file `fd` to its end; null on error, or when it holds more
-/// than `limit` bytes.
-fn slurp(gpa: std.mem.Allocator, fd: sys.Handle, limit: usize) ?[]u8 {
-    var err: LX.E = .SUCCESS;
-    var data: std.ArrayList(u8) = .empty;
-    var buf: [16384]u8 = undefined;
-    while (true) {
-        const n = sys.readFd(fd, &buf, &err) orelse {
-            data.deinit(gpa);
-            return null;
-        };
-        if (n == 0) break;
-        if (n > limit - data.items.len) {
-            data.deinit(gpa);
-            return null;
-        }
-        data.appendSlice(gpa, buf[0..n]) catch {
-            data.deinit(gpa);
-            return null;
-        };
-    }
-    return data.toOwnedSlice(gpa) catch null;
-}
-
-/// The contents of the ignore file `nm` in `dir` (shown as `display`); null
-/// when there is none to use.
-fn readIgnoreFile(g: *G, dir: sys.Handle, display: []const u8, nm: []const u8) ?[]u8 {
-    // As git, do not follow a .gitignore that is a link. ".ignore" is
-    // ripgrep's, where links are followed.
-    const nofollow: u32 = if (std.mem.eql(u8, nm, ".gitignore")) sys.O.NOFOLLOW else 0;
-    var err: LX.E = .SUCCESS;
-    // NONBLOCK: opening a FIFO must not wait for a writer.
-    const fd = sys.openFdAt(dir, nm, sys.O.RDONLY | sys.O.NONBLOCK | sys.O.NOCTTY | nofollow, 0, &err) orelse {
-        if (err == .LOOP) g.obs.emit(.{ .ignore_file_skipped = .{ .dir = display, .file = nm, .reason = .symbolic_link } });
-        return null;
+    const started = sys.monotonicNs();
+    var s: Searching = .{
+        .gpa = env.gpa,
+        .o = options,
+        .m = matcher,
+        .writer = writer,
+        .observer = observer,
+        .out = .init(env.gpa),
+        .quiet = options.quiet,
+        .printing = false,
+        .need_lines = false,
+        .eol = if (options.null_data) 0 else '\n',
     };
-    defer _ = sys.closeFd(fd);
-    const st = sys.fstatFd(fd, &err) orelse return null;
-    if (!st.isReg()) {
-        g.obs.emit(.{ .ignore_file_skipped = .{ .dir = display, .file = nm, .reason = .not_regular } });
-        return null;
-    }
-    if (st.size > max_ignore_file) {
-        g.obs.emit(.{ .ignore_file_skipped = .{ .dir = display, .file = nm, .reason = .too_large } });
-        return null;
-    }
-    return slurp(g.gpa, fd, max_ignore_file);
-}
-
-fn pushIgnore(g: *G, dir: sys.Handle, display: []const u8, prefix_len: usize) Err!void {
-    for ([_][]const u8{ ".gitignore", ".ignore" }) |nm| {
-        const data = readIgnoreFile(g, dir, display, nm) orelse continue;
-        var pats: std.ArrayList(ign.Pattern) = .empty;
-        var it = std.mem.splitScalar(u8, data, '\n');
-        while (it.next()) |ln| {
-            if (ign.Pattern.parse(ln, true)) |pt| try pats.append(g.gpa, pt);
-        }
-        try g.ign_stack.append(g.gpa, .{ .prefix_len = prefix_len, .pats = try pats.toOwnedSlice(g.gpa), .data = data });
-    }
-}
-
-const Decompressed = union(enum) {
-    raw,
-    data: struct { bytes: []u8, trailing: bool },
-    /// Sound, but more than is held in memory: decode it again to read it.
-    /// The value says whether something follows the compressed data.
-    large: bool,
-    failed,
-};
-
-/// The most gzip, zlib or zstd data may decode to and still be held whole.
-const max_held = 32 << 20;
-
-const gzip_magic = [_]u8{ 0x1f, 0x8b };
-const xz_magic = [_]u8{ 0xFD, '7', 'z', 'X', 'Z', 0x00 };
-const zstd_magic = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd };
-
-fn isZlib(data: []const u8) bool {
-    return data.len >= 2 and data[0] == 0x78 and (data[1] == 0x01 or data[1] == 0x5e or data[1] == 0x9c or data[1] == 0xda) and ((@as(u16, data[0]) << 8) | data[1]) % 31 == 0;
-}
-
-/// Whether the regular file `fd` starts as something --decompress has to look
-/// at; any other is read like any file. Leaves it at its start.
-fn mayBeCompressed(fd: sys.Handle) bool {
-    var head: [6]u8 = undefined;
-    var err: LX.E = .SUCCESS;
-    var have: usize = 0;
-    while (have < head.len) {
-        const n = sys.readFd(fd, head[have..], &err) orelse break;
-        if (n == 0) break;
-        have += n;
-    }
-    var se: LX.E = .SUCCESS;
-    // If it cannot go back, only the whole-file path still has what was read.
-    if (sys.seekFd(fd, 0, 0, &se) == null) return true;
-    const data = head[0..have];
-    for ([_][]const u8{ &gzip_magic, &xz_magic, &zstd_magic, "BZh" }) |magic| {
-        if (std.mem.startsWith(u8, data, magic)) return true;
-    }
-    return isZlib(data);
-}
-
-/// gzip, zlib or zstd data in memory, decoded a piece at a time and checked
-/// against the trailer of each member or frame.
-const Inflater = struct {
-    gpa: std.mem.Allocator,
-    data: []const u8,
-    kind: enum { gzip, zlib, zstd },
-    window: []u8,
-    in: Io.Reader,
-    /// The member or frame being decoded, when `open`.
-    decoder: union { flate: std.compress.flate.Decompress, zstd: std.compress.zstd.Decompress } = undefined,
-    frame: checks.ZstdFrame = undefined,
-    /// zstd: where the next frame starts.
-    at: usize = 0,
-    running: checks.Running = .{},
-    open: bool = false,
-    done: bool = false,
-    /// Set when `done`: something follows the compressed data.
-    trailing: bool = false,
-
-    fn init(gpa: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Inflater {
-        const std_c = std.compress;
-        const kind: @FieldType(Inflater, "kind") = if (std.mem.startsWith(u8, data, &gzip_magic)) .gzip else if (std.mem.startsWith(u8, data, &zstd_magic)) .zstd else .zlib;
-        const len: usize = if (kind == .zstd) std_c.zstd.default_window_len + std_c.zstd.block_size_max else std_c.flate.max_window_len;
-        return .{ .gpa = gpa, .data = data, .kind = kind, .window = try gpa.alloc(u8, len), .in = Io.Reader.fixed(data) };
-    }
-
-    fn deinit(f: *Inflater) void {
-        f.gpa.free(f.window);
-    }
-
-    /// Fill some of `out`; 0 at the end. `Damaged` data is not to be trusted.
-    fn read(f: *Inflater, out: []u8) error{Damaged}!usize {
-        while (!f.done) {
-            if (!f.open) try f.start();
-            if (f.done) break;
-            const reader = if (f.kind == .zstd) &f.decoder.zstd.reader else &f.decoder.flate.reader;
-            const n = reader.readSliceShort(out) catch return error.Damaged;
-            if (n > 0) {
-                f.running.update(out[0..n]);
-                return n;
-            }
-            try f.finish();
-        }
-        return 0;
-    }
-
-    fn start(f: *Inflater) error{Damaged}!void {
-        f.running = .{};
-        if (f.kind == .zstd) {
-            if (f.at >= f.data.len) {
-                f.done = true;
-                return;
-            }
-            // A frame at a time, so that each one's checksum can be verified.
-            f.frame = checks.zstdFrame(f.data[f.at..]) orelse return error.Damaged;
-            f.in = Io.Reader.fixed(f.data[f.at..][0..f.frame.len]);
-            f.decoder = .{ .zstd = std.compress.zstd.Decompress.init(&f.in, f.window, .{}) };
-            f.at += f.frame.len;
-        } else {
-            f.decoder = .{ .flate = std.compress.flate.Decompress.init(&f.in, if (f.kind == .gzip) .gzip else .zlib, f.window) };
-        }
-        f.open = true;
-    }
-
-    fn finish(f: *Inflater) error{Damaged}!void {
-        f.open = false;
-        if (f.kind == .zstd) {
-            if (!checks.zstdOk(f.frame, &f.running)) return error.Damaged;
-            return;
-        }
-        if (!checks.flateOk(f.decoder.flate.container_metadata, &f.running)) return error.Damaged;
-        // gzip files may be concatenated ("members"); zlib data may not.
-        const rest = f.data[f.in.seek..];
-        if (f.kind == .gzip and std.mem.startsWith(u8, rest, &gzip_magic)) return;
-        // As gzip, accept zeros that fill up the last block.
-        f.trailing = if (f.kind == .gzip) !std.mem.allEqual(u8, rest, 0) else rest.len != 0;
-        f.done = true;
-    }
-};
-
-/// What the xz decoder's `init` consumes.
-const xz_stream_header_len = 12;
-
-/// Decompress gzip, zlib, xz or zstd data (by magic number). xz is always held
-/// whole, since Zig's decoder keeps all it has decoded.
-fn decompressBuf(gpa: std.mem.Allocator, data: []const u8, g: *G) Decompressed {
-    const std_c = std.compress;
-    const gzip = std.mem.startsWith(u8, data, &gzip_magic);
-    const xz = std.mem.startsWith(u8, data, &xz_magic);
-    const zstd = std.mem.startsWith(u8, data, &zstd_magic);
-    if (!gzip and !xz and !zstd and !isZlib(data)) {
-        if (std.mem.startsWith(u8, data, "BZh")) {
-            g.obs.emit(.{ .unsupported_compression = .{ .name = g.fname, .format = "bzip2" } });
-        }
-        return .raw;
-    }
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    var trailing = false;
-    if (!xz) {
-        var stream = Inflater.init(gpa, data) catch return .failed;
-        defer stream.deinit();
-        var piece: [64 * 1024]u8 = undefined;
-        var held = true;
-        while (true) {
-            const n = stream.read(&piece) catch return .failed;
-            if (n == 0) break;
-            if (held and n > max_held - out.items.len) {
-                held = false;
-                out.clearAndFree(gpa);
-            }
-            if (held) out.appendSlice(gpa, piece[0..n]) catch return .failed;
-        }
-        if (!held) return .{ .large = stream.trailing };
-        trailing = stream.trailing;
-    } else {
-        var in = Io.Reader.fixed(data);
-        // A file may hold several streams, with zeros between and after
-        // them in multiples of four ("Stream Padding").
-        while (true) {
-            const b0 = gpa.alloc(u8, 0) catch return .failed;
-            var d = std_c.xz.Decompress.init(&in, gpa, b0) catch {
-                gpa.free(b0);
-                return .failed;
-            };
-            defer d.deinit();
-            const start = out.items.len;
-            const from = in.seek - xz_stream_header_len;
-            d.reader.appendRemaining(gpa, &out, .unlimited) catch return .failed;
-            if (!checks.xzOk(data[from..in.seek], out.items[start..])) return .failed;
-            const rest = data[in.seek..];
-            const padding = std.mem.findNone(u8, rest, &.{0}) orelse rest.len;
-            if (padding % 4 == 0 and std.mem.startsWith(u8, rest[padding..], &xz_magic)) {
-                in.toss(padding);
-                continue;
-            }
-            trailing = padding != rest.len or padding % 4 != 0;
-            break;
-        }
-    }
-    return .{ .data = .{ .bytes = out.toOwnedSlice(gpa) catch return .failed, .trailing = trailing } };
-}
-
-/// Search the file or directory `name` in the open directory `parent` (an
-/// operand is named by its path, from the current directory). Whatever was
-/// met while walking is reached only through `parent`, and a symbolic link is
-/// followed only where the options ask for it, also one that took the entry's
-/// place after the directory was listed.
-fn grepFile(g: *G, parent: ?*dirat.Level, name: []const u8, display: []const u8, cmdline: bool, in_dir: bool) Err!bool {
-    const o = &g.o;
-    // status of the file: true = matched
-    var err: LX.E = .SUCCESS;
-    const follow = cmdline or o.deref_recursive or o.symlinks != .gnu;
-    var st_opt = sys.fileStatAt(dirat.fdOf(parent), name, follow, &err);
-    if (st_opt == null) {
-        if (!(cmdline and false)) {
-            g.obs.emit(.{ .read_error = .{ .name = display, .errno = err } });
-            g.errseen = true;
-        }
-        return false;
-    }
-    var st = st_opt.?;
-    st_opt = null;
-    // Listed as something else, a link now.
-    if (!follow and st.isLink()) return false;
-    if (st.isDir()) {
-        if (o.directories == .skip) return false;
-        if (o.directories == .recurse) {
-            if (cmdline and o.symlinks == .none) {
-                var e2: LX.E = .SUCCESS;
-                if (sys.fileStatAt(dirat.fdOf(parent), name, false, &e2)) |l| if (l.isLink()) return false;
-            }
-            return try grepDir(g, parent, name, st, display, cmdline);
-        }
-        g.obs.emit(.{ .is_directory = display });
-        g.errseen = true;
-        return false;
-    }
-    const kind = st.mode & 0o170000;
-    const is_dev = kind == 0o020000 or kind == 0o060000 or kind == 0o010000 or kind == 0o140000;
-    const skip_devices = o.devices == .skip or (o.devices == .read_cmdline and in_dir);
-    if (is_dev and skip_devices) return false;
-    if (!cmdline or true) {
-        const base = if (winpath.lastSep(display)) |k| display[k + 1 ..] else display;
-        if (g.o.globs.len > 0 and matchGlobs(g, display, base, cmdline and !in_dir)) return false;
-    }
-    if (in_dir and !rgFileOk(g, display, false)) return false;
-    var oerr: LX.E = .SUCCESS;
-    const nofollow: u32 = if (follow) 0 else sys.O.NOFOLLOW;
-    // Where a device is to be skipped, one that has taken the file's place
-    // since the stat must not hang the open; it is passed over below. All
-    // others are waited for: a FIFO's writer may not have started yet, and a
-    // pipe (/dev/stdin, a process substitution) may not have data yet.
-    const nonblock: u32 = if (skip_devices) sys.O.NONBLOCK else 0;
-    const fd = sys.openFdAt(dirat.fdOf(parent), name, sys.O.RDONLY | sys.O.NOCTTY | nonblock | nofollow, 0, &oerr) orelse {
-        // A link that appeared since the stat is passed over like any other.
-        if (!follow and oerr == .LOOP) return false;
-        g.obs.emit(.{ .read_error = .{ .name = display, .errno = oerr } });
-        g.errseen = true;
-        return false;
-    };
-    defer _ = sys.closeFd(fd);
-    // Everything from here on is about the file that was opened.
-    if (in_dir) {
-        st = sys.fstatFd(fd, &oerr) orelse {
-            g.obs.emit(.{ .read_error = .{ .name = display, .errno = oerr } });
-            g.errseen = true;
-            return false;
-        };
-        const opened = st.mode & 0o170000;
-        if (opened == 0o040000) return false;
-        if (skip_devices and (opened == 0o020000 or opened == 0o060000 or opened == 0o010000 or opened == 0o140000)) return false;
-    }
-    // refuse to read the output file
-    if (g.stdout_st) |so| {
-        if (!g.out_quiet and o.list == .none and so.isReg() and so.ino == st.ino and so.dev_major == st.dev_major and so.dev_minor == st.dev_minor and o.max_count > 1 and !o.count) {
-            g.obs.emit(.{ .input_is_output = display });
-            g.errseen = true;
-            return false;
-        }
-    }
-    g.show_name = switch (g.out_file) {
-        1 => true,
-        0 => false,
-        else => in_dir,
-    };
-    if (o.decompress and st.isReg() and mayBeCompressed(fd)) {
-        const raw = slurp(g.gpa, fd, std.math.maxInt(usize)) orelse {
-            g.obs.emit(.{ .read_error = .{ .name = display, .errno = .IO } });
-            g.errseen = true;
-            return false;
-        };
-        defer g.gpa.free(raw);
-        g.fname = display;
-        const decoded = decompressBuf(g.gpa, raw, g);
-        const trailing = switch (decoded) {
-            .raw, .failed => false,
-            .data => |d| d.trailing,
-            .large => |trailing| trailing,
-        };
-        if (trailing) {
-            g.obs.emit(.{ .decompress_trailing = display });
-            g.errseen = true;
-        }
-        switch (decoded) {
-            .raw => {
-                g.file_mem = raw;
-                defer g.file_mem = null;
-                return try grepOpened(g, fd, display, false, false);
-            },
-            .data => |d| {
-                g.file_mem = d.bytes;
-                defer {
-                    g.file_mem = null;
-                    g.gpa.free(d.bytes);
-                }
-                return try grepOpened(g, fd, display, false, false);
-            },
-            .large => {
-                var stream = Inflater.init(g.gpa, raw) catch return error.OutOfMemory;
-                defer stream.deinit();
-                g.file_stream = &stream;
-                defer g.file_stream = null;
-                return try grepOpened(g, fd, display, false, false);
-            },
-            .failed => {
-                g.obs.emit(.{ .decompress_failed = display });
-                g.errseen = true;
-                return false;
-            },
-        }
-    }
-    g.pre_stat = st;
-    return try grepOpened(g, fd, display, false, false);
-}
-
-const SortEnt = struct { name: []const u8, key: i128 };
-
-fn entLess(ctx: *const G, a: SortEnt, b: SortEnt) bool {
-    if (ctx.o.sort != .path and a.key != b.key) return a.key < b.key;
-    return std.mem.lessThan(u8, a.name, b.name);
-}
-
-fn sortEntLess(ctx: *const G, a: SortEnt, b: SortEnt) bool {
-    return if (ctx.o.sort_reverse) entLess(ctx, b, a) else entLess(ctx, a, b);
-}
-
-/// Search the directory `name` in `parent`, which `seen` describes.
-fn grepDir(g: *G, parent: ?*dirat.Level, name: []const u8, seen: sys.FileStat, display: []const u8, cmdline: bool) Err!bool {
-    const o = &g.o;
-    if (dirExcluded(g, display, if (winpath.lastSep(display)) |k| display[k + 1 ..] else display, cmdline)) return false;
-    if (o.include_dirs.len > 0) {
-        var nm = display;
-        nm = winpath.trimKeepingRoot(nm);
-        if (!dirIncluded(g, if (winpath.lastSep(nm)) |k| nm[k + 1 ..] else nm)) return false;
-    }
-    var any = false;
-    const id: DirId = .{ .dev_major = seen.dev_major, .dev_minor = seen.dev_minor, .ino = seen.ino };
-    for (g.dir_stack.items) |above| {
-        if (std.meta.eql(above, id)) {
-            g.obs.emit(.{ .directory_loop = display });
-            return false;
-        }
-    }
-    try g.dir_stack.append(g.gpa, id);
-    defer _ = g.dir_stack.pop();
-    // Opened in its parent, checked to be the directory just examined, and
-    // not through a link unless links to directories are being followed.
-    var level: dirat.Level = undefined;
-    if (dirat.enter(&level, parent, name, .{ .follow = cmdline or g.o.deref_recursive, .expect = seen })) |e| {
-        g.obs.emit(.{ .read_error = .{ .name = display, .errno = e } });
-        g.errseen = true;
-        return false;
-    }
-    defer if (dirat.leave(&level)) |e| {
-        g.obs.emit(.{ .read_error = .{ .name = display, .errno = e } });
-        g.errseen = true;
-    };
-    var list_err: LX.E = .SUCCESS;
-    const entries = sys.readDirNamesFd(g.gpa, level.fd, &list_err) orelse {
-        if (list_err == .NOMEM) return error.OutOfMemory;
-        g.obs.emit(.{ .read_error = .{ .name = display, .errno = list_err } });
-        g.errseen = true;
-        return false;
-    };
-    defer sys.freeDirEntries(g.gpa, entries);
-    const names = try g.gpa.alloc([]const u8, entries.len);
-    defer g.gpa.free(names);
-    for (entries, names) |entry, *n| n.* = entry.name;
-    var dbase = display;
-    while (dbase.len > 1 and dbase[dbase.len - 1] == '/') dbase = dbase[0 .. dbase.len - 1];
-    const implicit = g.implicit_dot and std.mem.eql(u8, display, ".");
-    const ign_mark = g.ign_stack.items.len;
-    defer {
-        while (g.ign_stack.items.len > ign_mark) {
-            const lv = g.ign_stack.pop().?;
-            g.gpa.free(lv.pats);
-            g.gpa.free(lv.data);
-        }
-    }
-    if (o.ignore_vcs) try pushIgnore(g, level.fd, dbase, if (implicit) 0 else dbase.len + 1);
-    if (o.sort != .none) {
-        var ents: std.ArrayList(SortEnt) = .empty;
-        defer ents.deinit(g.gpa);
-        for (names) |n| {
-            var key: i128 = 0;
-            if (o.sort != .path) {
-                var e3: LX.E = .SUCCESS;
-                if (sys.fileStatAt(level.fd, n, true, &e3)) |fs| {
-                    key = switch (o.sort) {
-                        .modified => @as(i128, fs.mtime_s) * 1_000_000_000 + fs.mtime_ns,
-                        .accessed => @as(i128, fs.atime_s) * 1_000_000_000 + fs.atime_ns,
-                        .created => if (fs.has_btime) @as(i128, fs.btime_s) * 1_000_000_000 + fs.btime_ns else @as(i128, fs.ctime_s) * 1_000_000_000 + fs.ctime_ns,
-                        .size => fs.size,
-                        else => 0,
-                    };
-                }
-            }
-            try ents.append(g.gpa, .{ .name = n, .key = key });
-        }
-        std.mem.sort(SortEnt, ents.items, g, sortEntLess);
-        for (ents.items, 0..) |e, i| names[i] = e.name;
-    }
-    for (names, 0..) |n, name_idx| {
-        // A level that could not be reopened cannot be searched any further.
-        if (!level.open) break;
-        if (!o.search_hidden and n.len > 0 and n[0] == '.') continue;
-        const disp = if (implicit)
-            std.fmt.allocPrint(g.gpa, "{s}", .{n}) catch return error.OutOfMemory
-        else
-            try std.fmt.allocPrint(g.gpa, "{s}/{s}", .{ dbase, n });
-        defer g.gpa.free(disp);
+    defer s.out.deinit();
+    defer env.gpa.free(s.buf);
+    defer s.scratch.deinit(env.gpa);
+    if (options.output_file) |file| {
         var err: LX.E = .SUCCESS;
-        // The directory entry already says "regular file" or "directory";
-        // only other kinds (symlinks, unknown) need an lstat. (Sorting
-        // permutes `names`, so the kinds are not used then.)
-        const known_kind: Io.File.Kind = if (o.sort != .none) .unknown else switch (entries[name_idx].dtype) {
-            4 => .directory,
-            8 => .file,
-            else => .unknown,
-        };
-        const lst = if (known_kind == .file or known_kind == .directory) null else sys.fileStatAt(level.fd, n, false, &err);
-        var is_dir = known_kind == .directory;
-        if (lst) |l| {
-            if (l.isLink() and !o.deref_recursive) {
-                if (o.symlinks == .gnu) continue;
-                var e4: LX.E = .SUCCESS;
-                const tgt = sys.fileStatAt(level.fd, n, true, &e4);
-                if (tgt == null or tgt.?.isDir()) continue;
+        if (sys.fstatFd(file.handle, &err)) |st| {
+            s.out_stat = st;
+            // Nobody can see what goes to the null device, so the first
+            // selected line settles everything, as with -q.
+            if (!st.isReg() and !st.isDir()) {
+                if (sys.fileStat("/dev/null", true, &err)) |null_st| {
+                    if (sys.isSameFile(st, null_st)) s.quiet = true;
+                }
             }
-            is_dir = l.isDir();
         }
-        // --include/--exclude need only the name: skip a regular file they
-        // reject without the stat grepFile would do first.
-        if (known_kind == .file and o.globs.len > 0 and matchGlobs(g, disp, n, false)) continue;
-        if (o.ignore_vcs and ignored(g, disp, is_dir)) continue;
-        if (is_dir) {
-            if (!rgFileOk(g, disp, true)) continue;
-        }
-        if (try grepFile(g, &level, n, disp, false, true)) any = true;
-        if (g.early) break;
     }
-    return any;
-}
+    s.printing = !s.quiet and (options.json or (!options.count and !options.count_matches and options.list == .none));
+    s.need_lines = options.line_number or options.json or matcher.canHitLimits();
+    s.buf = try env.gpa.alloc(u8, 2 * read_size);
 
-fn dirIncluded(g: *G, base: []const u8) bool {
-    for (g.o.include_dirs) |p| if (fnmatch.match(p, base, .{})) return true;
-    return false;
+    for (inputs) |input| {
+        if (s.result.early_exit) break;
+        switch (input.source) {
+            .path => |p| try s.operand(p, inputs.len > 1),
+            .file => |file| {
+                var err: LX.E = .SUCCESS;
+                const st = sys.fstatFd(file.handle, &err);
+                const name = if (options.json) "<stdin>" else options.label;
+                if (st) |v| if (v.isDir()) {
+                    if (options.directories == .skip) continue;
+                    s.isDirectory(options.label);
+                    continue;
+                };
+                try s.searchFd(name, file.handle, st, inputs.len > 1, true);
+            },
+        }
+    }
+    try s.finish(@intCast(@max(sys.monotonicNs() - started, 0)));
+    return s.result;
 }
-
-// ---------------------------------------------------------------- patterns
 
 test "matcher on a buffer" {
     var diag: CompileError = .{};
