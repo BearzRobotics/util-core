@@ -22,6 +22,8 @@ daemon() { sandbox python3 -I "$ROOT/test/nscd_mock.py" /run/nscd/socket "$@"; }
 
 system=$(daemon env PROGS=/usr/bin sh "$ROOT/test/nscd_cases.sh" 2>&1)
 ours=$(daemon env PROGS="$BIN" sh "$ROOT/test/nscd_cases.sh" 2>&1)
+# other programs print differently, and may not ask the daemon at all
+/usr/bin/stat --version 2>/dev/null | grep -q GNU && ldd /usr/bin/stat 2>/dev/null | grep -q 'libc\.so\.6' || system=
 case $system in
 *'remote:netgrp 70001:70002'*)
     if [ "$system" = "$ours" ]; then
@@ -31,8 +33,10 @@ case $system in
         printf '%s\n--\n%s\n' "$system" "$ours"
     fi
     ;;
-*) echo "SKIP nscd (the system's programs do not ask the daemon here)" ;;
+*) echo "SKIP nscd comparison (no glibc programs that ask the daemon here)" ;;
 esac
+got=$(daemon sh -c ': > /tmp/f && "$0" -c %U:%G /tmp/f' "$BIN/stat" 2>&1)
+[ "$got" = remote:netgrp ] && ok "names from the daemon" || bad "names from the daemon: $got"
 got=$(sandbox sh -c ': > /tmp/f && "$0" -c %U:%G /tmp/f' "$BIN/stat" 2>&1)
 [ "$got" = UNKNOWN:UNKNOWN ] && ok "no daemon, no names" || bad "no daemon: $got"
 
