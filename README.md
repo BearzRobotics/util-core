@@ -117,9 +117,13 @@ util-core is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 2 of the License, or (at your option) any later
 version (SPDX: `GPL-2.0-or-later`). It is distributed in the hope that it will
-be useful, but WITHOUT ANY WARRANTY. The full text is in `LICENSE`. This is an
-independent implementation: it does not contain code from GNU coreutils, which
-was used only as a behavioural reference.
+be useful, but WITHOUT ANY WARRANTY. The full text is in `LICENSE`.
+
+Compatibility is checked against the GNU programs. **Not all of util-core was
+written independently of their source code:** parts were written with reference
+to it, some files describe themselves as ports of it (their header comments say
+which), and many help texts reproduce GNU's. GNU's sources are under
+GPL-3.0-or-later, and the licensing of those parts is being reviewed.
 
 **util-core uses [regex-zig](https://github.com/BearzRobotics/regex-zig)**,
 under `LGPL-2.1-or-later WITH Simple-Library-Usage-exception`.
