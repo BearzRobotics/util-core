@@ -126,9 +126,5 @@ fn help(ctx: cli.Context) u8 {
         "Your shell may have its own version of test and/or [, which usually supersedes\n" ++
         "the version described here.  Please refer to your shell's documentation\n" ++
         "for details about the options it supports.\n" ++
-        "\n" ++
-        "GNU coreutils online help: <https://www.gnu.org/software/coreutils/>\n" ++
-        "Report any translation bugs to <https://translationproject.org/team/>\n" ++
-        "Full documentation <https://www.gnu.org/software/coreutils/test>\n" ++
-        "or available locally via: info '(coreutils) test invocation'\n")) 0 else 1;
+        "")) 0 else 1;
 }

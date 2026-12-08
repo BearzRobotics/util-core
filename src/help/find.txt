@@ -38,9 +38,3 @@ Other common options:
 Valid arguments for -D:
 exec, opt, rates, search, stat, time, tree, all, help
 Use '-D help' for a description of the options, or see find(1)
-
-Please see also the documentation at https://www.gnu.org/software/findutils/.
-You can report (and track progress on fixing) bugs in the "@NAME@"
-program via the GNU findutils bug-reporting page at
-https://savannah.gnu.org/bugs/?group=findutils or, if
-you have no web access, by sending email to <bug-findutils@gnu.org>.

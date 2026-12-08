@@ -294,13 +294,46 @@ can_inject() {
 # help_cmp: ours --help must equal GNU's --help minus the "GNU coreutils online
 # help" footer (that footer names the GNU project, which we are not).
 help_cmp() {
-    exp=$(PATH="${GNU_BIN:-/usr/bin}:/usr/bin" LC_ALL=C "$UTIL" --help | awk '/^GNU coreutils online help/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }')
+    exp=$(PATH="${GNU_BIN:-/usr/bin}:/usr/bin" LC_ALL=C "$UTIL" --help | awk '/^GNU coreutils online help/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }' | without_gnu_footer)
     # The --json lines are our documented extension (decision 0003, 0005); GNU has none.
     # HELP_SED undoes, for this comparison, the lines for options newer than the
     # system's GNU tools.
     act=$(ours --help | sed -e "${HELP_SED:-}" | grep -v -e '^ *--json ' -e '^Actions (not in GNU):' -e '(not in GNU)$')
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi
+}
+
+# version_ours DESC [ARG...]: ours must name util-core and its license, never
+# claim to be the program it follows. Default argument: --version.
+version_ours() {
+    _d=$1; shift
+    [ $# -gt 0 ] || set -- --version
+    _v=$(ours "$@" 2>&1)
+    _rc=$?
+    if [ $_rc = 0 ] && printf '%s\n' "$_v" | head -n 1 | grep -q ' (util-core) [0-9]' &&
+        printf '%s\n' "$_v" | grep -q '^License GPL-2\.0-or-later ' &&
+        ! printf '%s\n' "$_v" | grep -q 'Free Software Foundation\|GPLv3\|Written by'; then
+        PASS=$((PASS + 1)); printf "PASS %s\n" "$_d"
+    else FAIL=$((FAIL + 1)); printf "FAIL %s\n" "$_d"; fi
+}
+
+# without_gnu_footer: drop a help text's trailing lines that point at GNU.
+without_gnu_footer() {
+    awk '/^(Please see also the documentation|Report bugs to:|GNU [a-z]+ home page:|Report \(and track|You can report)/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }'
+}
+
+# usage_cmp DESC ARG...: for cases that print the whole usage text; all must
+# agree but GNU's footer.
+usage_cmp() {
+    _d=$1; shift
+    _e=$(PATH="${GNU_BIN:-/usr/bin}:/usr/bin" LC_ALL=C "$UTIL" "$@" 2>&1 </dev/null)
+    _er=$?
+    _a=$(ours "$@" 2>&1 </dev/null)
+    _ar=$?
+    _e=$(printf '%s\n' "$_e" | sed "s#${GNU_BIN:-/usr/bin}/##g" | without_gnu_footer)
+    _a=$(printf '%s\n' "$_a" | sed "s#$BIN_DIR/##g" | without_gnu_footer)
+    if [ "$_er" = "$_ar" ] && [ "$_e" = "$_a" ]; then PASS=$((PASS + 1)); printf "PASS %s\n" "$_d"
+    else FAIL=$((FAIL + 1)); printf "FAIL %s (%s / %s)\n" "$_d" "$_er" "$_ar"; fi
 }
 
 # Build the locales named (as in /usr/share/i18n/locales) and point LOCPATH at

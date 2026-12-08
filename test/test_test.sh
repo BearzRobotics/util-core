@@ -35,8 +35,13 @@ for a in 'a = a -a b = b' 'a = a -a b = c' 'a = b -o c = c' 'a = b -o c = d' '! 
 done
 
 printf "\n[ Program name in messages ]\n"
-UTIL="["; run_cmp "[ --help alone"       --help
+UTIL="["
+# by path: "[" alone is the shell's own
+exp=$("${GNU_BIN:-/usr/bin}/[" --help | sed "s#${GNU_BIN:-/usr/bin}/##g" | awk '/^GNU coreutils online help/ { exit } { print }')
+act=$("$BIN_DIR/[" --help | sed "s#$BIN_DIR/##g")
+if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS [ --help alone\n"; else FAIL=$((FAIL + 1)); printf "FAIL [ --help alone\n"; fi
 # "[ --version" prints GNU's banner; ours names util-core instead (by design).
+version_ours "[ --version alone"
 run_cmp "[ no close"           x
 run_cmp "[ no close 2"                    -f f
 run_cmp "[ ] only"                        ]

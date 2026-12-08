@@ -228,6 +228,16 @@ pub const repo_url = "https://github.com/BearzRobotics/util-core";
 /// Print the version block to stdout: `<name> (util-core) <version>`, copyright and
 /// license, the project address, and how this binary was built.
 pub fn printVersion(ctx: Context) bool {
+    return versionBlock(ctx, "");
+}
+
+/// `printVersion` for a command that follows another project's program, naming
+/// it and the version followed, for scripts that ask.
+pub fn printVersionCompatible(ctx: Context, comptime with: []const u8) bool {
+    return versionBlock(ctx, "Compatible with " ++ with ++ ".\n");
+}
+
+fn versionBlock(ctx: Context, compatible: []const u8) bool {
     var buf: [1024]u8 = undefined;
     const text = std.fmt.bufPrint(&buf,
         \\{s} (util-core) {s}
@@ -238,7 +248,7 @@ pub fn printVersion(ctx: Context) bool {
         \\
         \\Project and bug reports: {s}
         \\Built with Zig {s} for {s}-{s} ({s}).
-        \\
+        \\{s}
     , .{
         ctx.name,                          version,
         repo_url,                          builtin.zig_version_string,
@@ -249,6 +259,7 @@ pub fn printVersion(ctx: Context) bool {
             .ReleaseFast => "ReleaseFast",
             .ReleaseSmall => "ReleaseSmall",
         },
+        compatible,
     }) catch unreachable;
     return writeStdout(ctx.io, text);
 }

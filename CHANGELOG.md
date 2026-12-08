@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `--version` of `find`, `grep`, `sed`, `xargs`, `locate`, `updatedb` and
+  `tree` printed the other project's name, authors and license. Each now names
+  util-core and GPL-2.0-or-later, with a "Compatible with ..." line for scripts
+  that look for the program followed. Their `--help` no longer sends bug reports
+  to GNU. `util-core --version` works.
 - Description files in `share/structured/` say how to get JSON from a command
   and give it back, for shells that pass records around.
 - `--json-in` (not in GNU) on `rm`, `cp`, `mv`, `stat`, `du`, `wc`, `touch`,

@@ -91,8 +91,10 @@ ud 'deep paths' --localpaths="$W/tree/deepdir" $P
 ud 'bad option' --bogus --localpaths="$W/tree/c"
 ud 'bad option 2' --output --localpaths="$W/tree/c"
 ud 'bad option 3' -x --localpaths="$W/tree/c"
-ud 'version' --version
-ud 'help' --help
+version_ours 'version'
+exp=$("$FU/updatedb" --help | sed "s#$FU/##g" | without_gnu_footer)
+act=$("$BIN_DIR/updatedb" --help | sed "s#$BIN_DIR/##g" | without_gnu_footer)
+if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS help\n"; else FAIL=$((FAIL + 1)); printf "FAIL help\n"; fi
 ud 'netuser' --localpaths="$W/tree/c" --netuser=nobody $P
 ud 'localuser' --localpaths="$W/tree/c" --localuser="" $P
 export PRUNEPATHS="$W/tree/skip"; ud 'env PRUNEPATHS' --localpaths="$W/tree"; unset PRUNEPATHS

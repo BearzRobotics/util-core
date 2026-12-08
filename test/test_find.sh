@@ -302,9 +302,9 @@ fd '-Ox' -Ox a -maxdepth 0
 fd '-X' -X a
 fd '--' -- -maxdepth 0
 fd '-- start' -- a -maxdepth 0
-fd '--version' --version
-fd '-version' -version
-fd '--version extra' --version a
+version_ours '--version' --version
+version_ours '-version' -version
+version_ours '--version extra' --version a
 fd '--bogus' --bogus
 
 # ---- actions
@@ -722,7 +722,7 @@ done
 cd "$W/t"
 
 help_cmp_find() {
-    exp=$(LC_ALL=C /usr/bin/find --help | sed 's#/usr/bin/find#find#')
+    exp=$(LC_ALL=C /usr/bin/find --help | sed 's#/usr/bin/find#find#' | without_gnu_footer)
     act=$(ours --help | grep -v '^Actions (not in GNU):' | sed 's#^Usage: [^ ]*#Usage: find#')
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi

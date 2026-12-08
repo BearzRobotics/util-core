@@ -69,7 +69,7 @@ for loc in C C.UTF-8; do
   tree_o "$loc -o out" dir1
   td "$loc -o out missing dir" -o /nonexistent/out dir1
   td "$loc -- args" -- dir1
-  td "$loc --version" --version
+  version_ours "$loc --version"
   td "$loc multiple roots -J" -J dir1 d2 emptyd
   td "$loc multiple roots -X" -X dir1 d2 emptyd
   td "$loc multiple roots" dir1 d2 emptyd f1.txt

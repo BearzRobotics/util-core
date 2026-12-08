@@ -18,8 +18,7 @@ fn usage(ctx: cli.Context, to_stderr: bool, status: u8) u8 {
     const text = std.mem.replaceOwned(u8, ctx.gpa, help_text, "@NAME@", ctx.name) catch return 4;
     defer ctx.gpa.free(text);
     if (to_stderr) {
-        const mail = std.mem.indexOf(u8, text, "E-mail bug reports") orelse text.len;
-        _ = sys.writeAllFd(std.Io.File.stderr().handle, text[0..mail]);
+        _ = sys.writeAllFd(std.Io.File.stderr().handle, text);
     } else if (!cli.writeStdout(ctx.io, text)) return 4;
     return status;
 }
@@ -119,15 +118,7 @@ pub fn main(ctx: cli.Context) u8 {
             1103 => opts.follow = true,
             getopt.help_id => return usage(ctx, false, 0),
             getopt.version_id => {
-                const v =
-                    \\sed (GNU sed) 4.9
-                    \\Copyright (C) 2022 Free Software Foundation, Inc.
-                    \\License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-                    \\This is free software: you are free to change and redistribute it.
-                    \\There is NO WARRANTY, to the extent permitted by law.
-                    \\
-                ;
-                return if (cli.writeStdout(ctx.io, v)) 0 else 4;
+                return if (cli.printVersionCompatible(ctx, "GNU sed 4.9")) 0 else 4;
             },
             else => return usage(ctx, true, 1),
         },

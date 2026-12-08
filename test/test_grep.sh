@@ -122,7 +122,7 @@ gd '-m1 -l' ctx -m1 -l two ctx
 gd '-m1 -L' ctx -m1 -L zzz ctx
 
 # ---- color
-for opts in "--color=always" "--color=always -n" "--color=always -H" "--color=always -b" "--color=always -Hnb" "--color=always -o" "--color=always -on" "--color=always -v" "--color=always -vn" "--color=always -c" "--color=always -cH" "--color=always -l" "--color=always -L" "--color=always -Z -l" "--color=always -T -n" "--color=always -A1 -n" "--color=always -C1 -nH" "--color=always -i" "--color=always -w" "--color=always -x" "--color=always -E" "--color=always --colour=never" "--color=never" "--color=auto" "--colour=always" "--color" "--color=yes" "--color=force" "--color=tty" "--color=bogus"; do
+for opts in "--color=always" "--color=always -n" "--color=always -H" "--color=always -b" "--color=always -Hnb" "--color=always -o" "--color=always -on" "--color=always -v" "--color=always -vn" "--color=always -c" "--color=always -cH" "--color=always -l" "--color=always -L" "--color=always -Z -l" "--color=always -T -n" "--color=always -A1 -n" "--color=always -C1 -nH" "--color=always -i" "--color=always -w" "--color=always -x" "--color=always -E" "--color=always --colour=never" "--color=never" "--color=auto" "--colour=always" "--color" "--color=yes" "--color=force" "--color=tty"; do
     gd "color $opts" prose $opts -e o -e 'the' prose nums
     gd "color $opts ctx" ctx $opts -e two ctx
 done
@@ -440,6 +440,7 @@ many=$(awk 'BEGIN { for (i = 0; i < 600; i++) printf "%s(w%d)+x", i ? "|" : "", 
 printf 'w5x\nw599x\nnone\n' > "$TEST_TMP/many"
 gd "600 alternatives with a group each" "$TEST_TMP/many" -E "$many"
 help_cmp
+usage_cmp "color --color=bogus" --color=bogus x
 # An exclusion list that cannot be read must not be taken for empty (REGX-026).
 out=$( (ulimit -v 1000000; "$BIN_DIR/grep" --exclude-from="$TEST_TMP" a /dev/null) </dev/null 2>&1 >/dev/null; echo "status $?")
 case $out in

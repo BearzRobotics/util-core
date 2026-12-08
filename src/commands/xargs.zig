@@ -198,7 +198,7 @@ pub fn main(ctx: cli.Context) u8 {
             1101 => o.slot_var = opt.arg.?,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => {
-                return if (cli.writeStdout(ctx.io, "xargs (GNU findutils) 4.10.0\n")) 0 else 1;
+                return if (cli.printVersionCompatible(ctx, "GNU xargs (findutils) 4.10.0")) 0 else 1;
             },
             else => unreachable,
         },

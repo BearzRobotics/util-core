@@ -30,11 +30,6 @@ fn usageText(ctx: cli.Context) []const u8 {
     \\      [-A | --all] [-p | --print] [-r | --regex] [--regextype=TYPE]
     \\      [--max-database-age D] [--version] [--help]
     \\      pattern...
-    \\Please see also the documentation at https://www.gnu.org/software/findutils/.
-    \\You can report (and track progress on fixing) bugs in the "%s"
-    \\program via the GNU findutils bug-reporting page at
-    \\https://savannah.gnu.org/bugs/?group=findutils or, if
-    \\you have no web access, by sending email to <bug-findutils@gnu.org>.
     \\
     ;
 }
@@ -144,17 +139,7 @@ pub fn main(ctx: cli.Context) u8 {
                 return if (cli.writeStdout(ctx.io, a1)) 0 else 1;
             },
             getopt.version_id => {
-                const v =
-                    \\locate (GNU findutils) 4.10.0
-                    \\Copyright (C) 2024 Free Software Foundation, Inc.
-                    \\License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-                    \\This is free software: you are free to change and redistribute it.
-                    \\There is NO WARRANTY, to the extent permitted by law.
-                    \\
-                    \\Written by Eric B. Decker, James Youngman, and Kevin Dalley.
-                    \\
-                ;
-                return if (cli.writeStdout(ctx.io, v)) 0 else 1;
+                return if (cli.printVersionCompatible(ctx, "GNU locate (findutils) 4.10.0")) 0 else 1;
             },
             else => return 1,
         },

@@ -315,8 +315,8 @@ p}'
 done
 
 # ---- options
-sd '-n' nums -n
-sd 'no script' nums
+usage_cmp '-n' -n
+usage_cmp 'no script'
 sd '-e -e' nums -e 2d -e 4d
 sd '-e a -e b multi cmd' nums -n -e '/o/{' -e p -e '}'
 sd '-f script' nums -f scr1
@@ -378,9 +378,9 @@ sd '--follow-symlinks' nums --follow-symlinks 2p
 sd '-l bad' nums -l x p
 sd '-l 5' nums -l 5 -n l
 sd '--line-length=5' nums --line-length=5 -n l
-sd 'bad option' nums -Z
-sd 'bad long option' nums --bogus
-sd 'ambiguous long' nums --s p
+usage_cmp 'bad option' -Z
+usage_cmp 'bad long option' --bogus
+usage_cmp 'ambiguous long' --s p
 sd '-i no file' nums -i p
 sd '--' nums -- 2d
 sd '-n -- ' nums -n -- 2p
@@ -739,7 +739,7 @@ sd '--debug -z' nulld --debug -z p
 sd '--debug missing file' nums --debug p nosuch
 
 help_text_cmp() {
-    exp=$(PATH="/usr/bin" LC_ALL=C sed --help | sed 's#/usr/bin/sed#sed#')
+    exp=$(PATH="/usr/bin" LC_ALL=C sed --help | sed 's#/usr/bin/sed#sed#' | without_gnu_footer)
     act=$(ours --help | sed 's#^Usage: [^ ]*#Usage: sed#')
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi

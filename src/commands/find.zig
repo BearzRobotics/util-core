@@ -159,18 +159,7 @@ pub fn main(ctx: cli.Context) u8 {
             return if (cli.writeStdout(ctx.io, text)) 0 else 1;
         }
         if (std.mem.eql(u8, args[0], "--version") or std.mem.eql(u8, args[0], "-version")) {
-            const v =
-                \\find (GNU findutils) 4.10.0
-                \\Copyright (C) 2024 Free Software Foundation, Inc.
-                \\License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-                \\This is free software: you are free to change and redistribute it.
-                \\There is NO WARRANTY, to the extent permitted by law.
-                \\
-                \\Written by Eric B. Decker, James Youngman, and Kevin Dalley.
-                \\Features enabled: D_TYPE O_NOFOLLOW(enabled) LEAF_OPTIMISATION FTS(FTS_CWDFD) CBO(level=1) 
-                \\
-            ;
-            return if (cli.writeStdout(ctx.io, v)) 0 else 1;
+            return if (cli.printVersionCompatible(ctx, "GNU find (findutils) 4.10.0")) 0 else 1;
         }
     }
     // start points

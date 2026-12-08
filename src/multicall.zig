@@ -50,6 +50,10 @@ pub fn main(init: std.process.Init) !u8 {
     // Subcommand mode.
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) return usage(ctx, args.len >= 2);
     if (std.mem.eql(u8, args[1], "--list")) return list(ctx);
+    if (std.mem.eql(u8, args[1], "--version")) {
+        ctx.name = invoked;
+        return cli.finish(ctx, if (cli.printVersion(ctx)) 0 else 1);
+    }
     ctx.name = args[1];
     winpath.program = args[1];
     ctx.args = args[2..];

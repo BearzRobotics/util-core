@@ -117,8 +117,8 @@ loc 'missing arg -l' locate -l
 loc 'options after pattern' locate -d "$W/db1" four -c
 loc '-- ' locate -d "$W/db1" -- -c
 loc 'pattern starts dash' locate -d "$W/db1" -e -x
-loc '--version' locate --version
-loc 'version extra' locate --version four
+version_ours '--version'
+version_ours 'version extra' --version four
 mkdir -p "$W/live" && : > "$W/live/present" && : > "$W/live/other"
 "$FU/updatedb" --localpaths="$W/live" --output="$W/db3" --prunepaths=/nonexistent
 rm -f "$W/live/other"; ln -s present "$W/live/lnk" 2>/dev/null

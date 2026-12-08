@@ -188,8 +188,7 @@ pub fn main(ctx: cli.Context) u8 {
             2031 => intro = opt.arg.?,
             2032 => outro = opt.arg.?,
             2000 => {
-                const v = if (o.utf8_locale) "tree v2.3.1 \u{a9} 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro\n" else "tree v2.3.1 (c) 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro\n";
-                return if (cli.writeStdout(ctx.io, v)) 0 else 1;
+                return if (cli.printVersionCompatible(ctx, "tree 2.3.1")) 0 else 1;
             },
             2001 => {
                 if (o.utf8_locale) {

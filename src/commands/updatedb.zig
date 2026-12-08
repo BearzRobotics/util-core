@@ -56,19 +56,7 @@ pub fn main(ctx: cli.Context) u8 {
         const val = if (eq) |k| a[k + 1 ..] else a;
         const m = std.mem.eql;
         if (m(u8, opt, "--findoptions")) o.findoptions = val else if (m(u8, opt, "--localpaths")) o.searchpaths = val else if (m(u8, opt, "--netpaths")) o.netpaths = val else if (m(u8, opt, "--prunepaths")) o.prunepaths = val else if (m(u8, opt, "--prunefs")) o.prunefs = val else if (m(u8, opt, "--output")) o.output = val else if (m(u8, opt, "--netuser")) o.netuser = val else if (m(u8, opt, "--localuser")) o.localuser = val else if (m(u8, opt, "--changecwd")) o.changecwd = val else if (m(u8, opt, "--dbformat")) dbformat = val else if (m(u8, opt, "--version")) {
-            const v =
-                \\
-                \\updatedb (GNU findutils) 4.10.0
-                \\Copyright (C) 1994-2024 Free Software Foundation, Inc.
-                \\License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>
-                \\This is free software: you are free to change and redistribute it.
-                \\There is NO WARRANTY, to the extent permitted by law.
-                \\
-                \\Written by Eric B. Decker, James Youngman, and Kevin Dalley.
-                \\
-                \\
-            ;
-            return if (cli.writeStdout(ctx.io, v)) 0 else 1;
+            return if (cli.printVersionCompatible(ctx, "GNU updatedb (findutils) 4.10.0")) 0 else 1;
         } else if (m(u8, opt, "--help")) {
             const t =
                 \\Usage: %s [--findoptions='-option1 -option2...']
@@ -77,11 +65,6 @@ pub fn main(ctx: cli.Context) u8 {
                 \\       [--output=dbfile] [--netuser=user] [--localuser=user]
                 \\       [--dbformat] [--version] [--help]
                 \\
-                \\Please see also the documentation at https://www.gnu.org/software/findutils/.
-                \\Report (and track progress on fixing) bugs in the updatedb
-                \\program via the GNU findutils bug-reporting page at
-                \\https://savannah.gnu.org/bugs/?group=findutils or, if
-                \\you have no web access, by sending email to <bug-findutils@gnu.org>.
                 \\
                 \\
             ;

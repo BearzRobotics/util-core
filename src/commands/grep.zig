@@ -635,16 +635,5 @@ fn colorAuto(ctx: cli.Context) bool {
 }
 
 fn version(ctx: cli.Context) u8 {
-    const v =
-        \\grep (GNU grep) 3.12
-        \\Copyright (C) 2025 Free Software Foundation, Inc.
-        \\License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-        \\This is free software: you are free to change and redistribute it.
-        \\There is NO WARRANTY, to the extent permitted by law.
-        \\
-        \\Written by Mike Haertel and others; see
-        \\<https://git.savannah.gnu.org/cgit/grep.git/tree/AUTHORS>.
-        \\
-    ;
-    return if (cli.writeStdout(ctx.io, v)) 0 else 2;
+    return if (cli.printVersionCompatible(ctx, "GNU grep 3.12")) 0 else 2;
 }
