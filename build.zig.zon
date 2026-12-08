@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .regex = .{
-            .url = "https://github.com/BearzRobotics/regex-zig/archive/refs/tags/v0.6.0.tar.gz",
-            .hash = "regex-0.6.0-bWvIn1afDQB_9l-OCij3zCzvflDDkZZYp_yL6MPFB9cy",
+            .url = "https://github.com/BearzRobotics/regex-zig/archive/refs/tags/v0.7.0.tar.gz",
+            .hash = "regex-0.7.0-bWvInz-sDQD_XhDzkML-2XcmIgzEnnpu97FxGZJAihi8",
         },
         .yaml = .{
             .url = "https://github.com/BearzRobotics/yaml-zig/releases/download/v0.3.1/yaml-0.3.1.tar.gz",
