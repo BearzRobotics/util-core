@@ -33,7 +33,7 @@ None added by util-core: tree is not a GNU program and its own options (`-J`, `-
 
 ## Known deviations and gaps
 
-- User and group names come from `/etc/passwd` and `/etc/group` alone, not through NSS. tree asks the C library, which knows more sources. For accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `-u` and `-g` print numbers.
+- User and group names come from `/etc/passwd` and `/etc/group`, then from the name service cache daemon (nscd, nsncd or unscd) if one is running; no NSS module is loaded. tree asks the C library, which knows more sources. With no such daemon, for accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `-u` and `-g` print numbers.
 - Output that cannot be written (a full disk, with or without `-o`) is reported as `tree: write error: ...` with status 1; tree 2.3.1 is silent and exits 0.
 - `-H` links encode `"`, `<`, `>`, `%` and non-ASCII bytes as well, where tree 2.3.1 lets a name end the attribute and writes bytes as `%FFFFFFC3`. With `-f`, links are not doubled.
 - `--gitignore` applies the patterns as git does (anchored patterns, `**`, negation); tree 2.3.1 does not apply some of them.

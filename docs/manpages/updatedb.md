@@ -40,7 +40,8 @@ then lists every file, and anyone can read it.
 
 - GNU runs the search through `su`. Here updatedb itself takes the user's
   effective user id, group id and supplementary groups (from /etc/passwd and
-  /etc/group; users known only through NSS, such as LDAP, are not found) while
+  /etc/group, or the name service cache daemon; without one, users known only
+  through NSS, such as LDAP, are not found) while
   it searches, then takes its own back to write the database. No login shell is
   involved.
 - If the search cannot be done as the named user (unknown user, or the caller

@@ -155,6 +155,7 @@ test {
     _ = @import("hashsum.zig");
     _ = @import("baseenc.zig");
     _ = @import("userdb.zig");
+    _ = @import("nscd.zig");
     _ = @import("paths.zig");
     _ = @import("numparse.zig");
     _ = @import("posixre.zig");

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Accounts that are not in `/etc/passwd` and `/etc/group` (LDAP and the like)
+  are found through nscd, nsncd or unscd when one is running: `ls`, `stat`,
+  `find`, `tree`, `whoami`, `logname`, `chroot`, `install` and `updatedb`.
 - `du`, `ls` and the other size printers no longer crash on a block size of
   9223372036854775808 or more (`du --apparent-size -B 9223372036854775808`).
 - regex-zig 0.8.0 (no change in behaviour; its license is now

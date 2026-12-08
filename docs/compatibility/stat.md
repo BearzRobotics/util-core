@@ -33,7 +33,7 @@ Per decision 0005 every departure from GNU is listed here.
 
 ## Known deviations and gaps
 
-- User and group names come from `/etc/passwd` and `/etc/group` alone, not through NSS. GNU asks the C library, which knows more sources. For accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `%U` and `%G` print `UNKNOWN`, and the JSON `user` and `group` fields are null.
+- User and group names come from `/etc/passwd` and `/etc/group`, then from the name service cache daemon (nscd, nsncd or unscd) if one is running; no NSS module is loaded. GNU asks the C library, which knows more sources. With no such daemon, for accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `%U` and `%G` print `UNKNOWN`, and the JSON `user` and `group` fields are null.
 - `%C` reads the `security.selinux` attribute; without it GNU's `failed to get security context` diagnostic is reproduced.
 - `%m` walks up the directory tree looking for a device change; bind mounts are not resolved through the mount table.
 - With `-L`, `%m` of a link to a file is the mount point of the target. GNU 9.7 gives the mount point of the directory holding the link.

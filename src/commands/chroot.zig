@@ -3,7 +3,7 @@
 //! Reference: GNU coreutils manual "chroot invocation" (9.7).
 //!
 //! Needs CAP_SYS_CHROOT; --userspec and --groups need CAP_SETUID/CAP_SETGID.
-//! Names come from /etc/passwd and /etc/group, inside the new root first.
+//! Names come from the user database (`userdb.zig`), inside the new root first.
 
 const std = @import("std");
 const cli = @import("../cli.zig");

@@ -48,7 +48,7 @@ See docs/compatibility/chroot.md for details.
 
 # LIMITATIONS
 
-- Names are looked up in `/etc/passwd` and `/etc/group` only (no NSS), inside the new root first and then outside it.
+- Names are looked up in `/etc/passwd` and `/etc/group` (and the name service cache daemon, if the new root has one), inside the new root first and then in the files outside it.
 - Needs CAP_SYS_CHROOT. Running commands and changing ids were compared with GNU in a user namespace (`unshare --map-auto --map-root-user`), not as the machine's real root.
 - GNU installs `chroot` in /usr/sbin; the test harness uses that directory as the oracle.
 - `--help` omits the "GNU coreutils online help" footer.

@@ -30,7 +30,7 @@ None. The executable follows the GNU updatedb script. The library (`util_core.up
 
 ## Known deviations and gaps
 
-- GNU changes user with `su`; here the searching thread takes the user's effective ids and supplementary groups (from /etc/passwd and /etc/group, no NSS) and takes its own back before the database is written. Linux only; elsewhere a change of user fails.
+- GNU changes user with `su`; here the searching thread takes the user's effective ids and supplementary groups (from /etc/passwd and /etc/group, or the name service cache daemon) and takes its own back before the database is written. Linux only; elsewhere a change of user fails.
 - When the user cannot be assumed (unknown, or the caller is not root) nothing is written and the status is 1; GNU's `su` asks for a password, even when the user is the caller.
 - GNU writes through the fixed name `FILE.n`; ours is a name of its own for each run (see Supported behaviour), so a symbolic link in a directory others can write to is never followed and concurrent runs do not share a file. A run that is killed while writing leaves `FILE.n.XXXXXXXX` behind. Messages still say `FILE.n`, and an old `FILE.n` is removed before the search, as by the script.
 - Databases are byte-identical to GNU's in all tested cases.

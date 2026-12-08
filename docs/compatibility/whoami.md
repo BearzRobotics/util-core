@@ -25,7 +25,7 @@ None.
 
 ## Known deviations and gaps
 
-- Only /etc/passwd is consulted (no NSS), so users known only to LDAP or similar are not found.
+- /etc/passwd is consulted, then the name service cache daemon if one is running. Without one, users known only to LDAP or similar are not found.
 
 ## Tests
 

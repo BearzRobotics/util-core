@@ -13,7 +13,7 @@ GNU coreutils 9.7 (`/usr/bin/logname --version` on the development machine, inst
 
 ## Supported behaviour
 
-- Reads /proc/self/loginuid, maps it to a name through /etc/passwd, and otherwise prints `logname: no login name` (exit 1), which is what glibc's getlogin() does first.
+- Reads /proc/self/loginuid, maps it to a name through /etc/passwd (or the name service cache daemon), and otherwise prints `logname: no login name` (exit 1), which is what glibc's getlogin() does first.
 
 ## Library
 
