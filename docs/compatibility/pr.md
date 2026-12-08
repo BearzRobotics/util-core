@@ -19,7 +19,7 @@ GNU coreutils 9.7 (`/usr/bin/pr --version` on the development machine, installed
 
 ## Supported behaviour
 
-- Follows the structure of GNU pr.c function by function (page loop, stored columns with balancing, merge mode, form-feed handling), so output matches. The header date is the file's modification time in the zone given by TZ (default /etc/localtime), or the current time for standard input.
+- Page layout, column balancing, merge mode and form-feed handling match GNU pr as observed. The header date is the file's modification time in the zone given by TZ (default /etc/localtime), or the current time for standard input.
 
 ## Known deviations and gaps
 

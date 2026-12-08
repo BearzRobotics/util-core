@@ -35,7 +35,7 @@ Module `util_core.du` (`src/lib/du.zig`); the executable `src/commands/du.zig` i
 
 ## Supported behaviour
 
-- The traversal is a recursive walk that reproduces the per-level totals GNU du.c keeps for fts: each directory is reported after its entries, children are added to their directory unless -S is given, and the grand total counts every entry once.
+- The traversal is a recursive walk: each directory is reported after its entries, children are added to their directory unless -S is given, and the grand total counts every entry once.
 - Files with several links are counted once per run (or per `-l`), directories reached twice through several arguments are counted once, and sizes follow `st_blocks * 512` or the apparent size rules.
 - Diagnostics (`cannot access`, `cannot read directory`, `invalid maximum depth`, `invalid --threshold argument '-0'`, summarize/max-depth warnings) match GNU, including the lack of an errno text for dangling symlinks under -L.
 

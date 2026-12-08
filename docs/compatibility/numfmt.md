@@ -27,7 +27,7 @@ GNU coreutils 9.7 (`/usr/bin/numfmt --version` on the development machine, insta
 
 ## Supported behaviour
 
-- Arithmetic is done in x87 extended precision like GNU's `long double`. Algorithm and constants follow GNU numfmt.c (coreutils 9.6 source, consulted 2026-11-07).
+- Arithmetic is done in x87 extended precision like GNU's `long double`.
 
 ## Known deviations and gaps
 

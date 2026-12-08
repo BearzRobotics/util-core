@@ -67,3 +67,41 @@ unchanged, and some names in them still follow GNU's design: the option bits and
 error names of `human`, many fields of `pr.Options` (`storing_columns`,
 `print_across_flag`, ...) and some of csplit's. Renaming those changes the
 library API.
+
+## The files that consulted GNU source (rewritten 2026-12-08)
+
+Also rewritten, the same way: `backup`, `backup_args`, `fileinfo`,
+`filevercmp`, `paths`; `lib/` cp, dd, df, dircolors, du, find, grep, install,
+locate, ls, mv, numfmt, sed, shred, shuf, stat, updatedb and wc; and in
+util-unix `lib/` chmod, ownership and userspec. `sort` now uses the shared
+version comparison. `lib/fmt` and `lib/ptx` have rewrites that are not merged:
+their author reports relying on memory of GNU's code for much of the layout
+logic, so whether to take them as LGPL is undecided.
+
+These are not clean-room in a strict sense. No author was seen reading GNU
+source, but several report that parts may come from memory of it. Where to look
+hardest, if that matters:
+
+| File | Reported |
+|---|---|
+| lib/updatedb | the shape of GNU's updatedb script, in the pruning |
+| lib/shred | the design of the pass table and pass order |
+| lib/shuf | the design of the random draw that keeps unused bits |
+| lib/dd | general organisation; a read error after a short read |
+| lib/ls | column fitting, when to stat, order of the colour codes |
+| filevercmp | character weights and the suffix scan |
+| lib/du, lib/grep, util-unix lib/chmod | single decisions or conditions |
+
+Other points:
+
+- 37 file system magic numbers in `fileinfo`, found in no header or man page,
+  were carried over from the old table.
+- The dircolors database holds the data of GNU's `dircolors.hin` with our own
+  comments (see docs/compatibility/dircolors.md).
+- Cutting the old files down lost some public declarations; they were put back
+  by comparing interfaces. `ls.Options` lost two fields that `normalize` set
+  for itself, and `backup.findBackupName`, which the library does not export,
+  is gone.
+- The command files (`commands/` dd, df, du, ls, shuf) and util-unix
+  `ownership_cli.zig` still cite GNU source. They are programs and stay GPL.
+

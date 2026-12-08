@@ -18,7 +18,7 @@ GNU coreutils 9.7 (`/usr/bin/shred --version` on the development machine, instal
 
 ## Supported behaviour
 
-- The pass layout (random first and last, the fixed-pattern groups of GNU shred.c shuffled in between), the small-file double pass, size rounding, file-name wiping and the verbose messages follow shred.c.
+- The pass layout (random first and last, the fixed-pattern groups shuffled in between), the small-file double pass, size rounding, file-name wiping and the verbose messages match GNU shred as observed.
 
 ## Library
 

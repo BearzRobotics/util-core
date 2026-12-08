@@ -8,7 +8,7 @@
 //!
 //! Sources: POSIX.1-2024 `csplit`, the GNU coreutils manual and man page for
 //! `csplit`, C `printf` for the suffix format, and the observed behaviour of
-//! the installed programs. No GNU source code was used.
+//! the installed programs. No GNU source code was read while writing it.
 
 const std = @import("std");
 const rx = @import("../regexutil.zig");

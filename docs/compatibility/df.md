@@ -28,7 +28,7 @@ Module `util_core.df` (`src/lib/df.zig`); the executable `src/commands/df.zig` i
 
 - The mount table comes from /proc/self/mountinfo and is filtered like GNU: duplicate devices are dropped in favour of the entry with a real device name or the shortest mount point, dummy file systems are hidden without -a (the dummy list is that of coreutils 9.7: autofs, devtmpfs, fuse.portal, proc, squashfs, subfs, debugfs, devpts, fusectl, mqueue, rpc_pipefs, sysfs, devfs, kernfs, ignore, none).
 - With FILE operands the file system holding each file (or the device named) is found as GNU does, including `over-mounted by another device` and the fallback that walks up to the mount point.
-- Column widths, the `1K-blocks` / `1024-blocks` / `Size` headers, the rounded-up percentage arithmetic and the negative values for over-committed file systems follow df.c.
+- Column widths, the `1K-blocks` / `1024-blocks` / `Size` headers, the rounded-up percentage arithmetic and the negative values for over-committed file systems match GNU df as observed.
 
 ## Extensions
 

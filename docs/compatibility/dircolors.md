@@ -1,6 +1,6 @@
 # dircolors: compatibility record
 
-Status: implemented from the GNU source and the GNU manual; differential tests against GNU dircolors 9.7 pass (`sh test/test_dircolors.sh`). Date: 2026-11-04
+Status: the library was rewritten on 2026-12-08 from the manual and observed behaviour (the first version was written from the GNU source, and the built-in database still holds its data); differential tests against GNU dircolors 9.7 pass (`sh test/test_dircolors.sh`). Date: 2026-11-04
 
 ## References (consulted 2026-11-04)
 

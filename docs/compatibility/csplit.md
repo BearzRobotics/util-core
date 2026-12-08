@@ -17,7 +17,7 @@ GNU coreutils 9.7 (`/usr/bin/csplit --version` on the development machine, insta
 
 ## Supported behaviour
 
-- Control flow and side effects (file creation, byte counts, cleanup on error) follow GNU csplit.c. Regular expressions are POSIX basic.
+- Side effects (file creation, byte counts, cleanup on error) match GNU csplit as observed. Regular expressions are POSIX basic.
 
 ## Known deviations and gaps
 

@@ -3,7 +3,7 @@
 //!
 //! Written from POSIX.1-2024 (cp, mv), the GNU coreutils manual, the Linux man
 //! pages and the observed behaviour of the installed and previously built
-//! programs. No GNU source code was consulted while writing it.
+//! programs. No GNU source code was read while writing it.
 //!
 //! One source goes through these steps: for a move, try to rename it; look at
 //! the source and at what has the destination's name; decide whether anything
