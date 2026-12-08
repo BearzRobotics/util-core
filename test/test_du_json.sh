@@ -70,7 +70,7 @@ t "valid JSON for a name with a quote" sh -c "mkdir 'q\"d' && '$BIN/du' --json '
 for o in -h --si -k -m -B1 -0 --time-style=iso; do
     t "--json with $o is refused" sh -c "! '$BIN/du' --json $o tree"
 done
-t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/du' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
+t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/du' --help | grep -q -e '--json.*not in GNU' -e '-json .*JSON'"
 chmod 700 tree/noaccess
 # the path of every record opens its file, a name that is not UTF-8 included
 mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
