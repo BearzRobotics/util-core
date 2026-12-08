@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Library: `ls.Options` no longer has the `align_variable_outer_quotes` and
+  `normalized` fields, which `normalize` set for itself.
 - `find -regex` and `locate -r` no longer use more memory for every name they
   test, and `find` no longer crashes on very long expressions.
 - `df --json` no longer prints freed memory as the `target` of a file whose

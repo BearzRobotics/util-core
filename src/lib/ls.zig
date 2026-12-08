@@ -1,32 +1,13 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! ls library: list directory contents (also the engine of dir and vdir).
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! Directory listings: `ls`, `dir` and `vdir`, and the same listing as data.
 //!
-//! References, consulted 2026-11-07: GNU coreutils manual "ls invocation"
-//! (9.7), POSIX.1-2024 ls, and GNU coreutils 9.6 src/ls.c (algorithms for
-//! column layout, sorting, quoting and the long format were studied there and
-//! rewritten). Behaviour is the C locale only: byte-wise name order, ASCII
-//! printability, `Mon DD HH:MM` dates. Not implemented: ACL/xattr details
-//! beyond detecting their presence and SELinux contexts other than reading
-//! security.selinux. Capability colouring (`ca=`) tests for the
-//! security.capability attribute.
+//! Written from the GNU coreutils manual ("ls invocation"), POSIX.1-2024 ls,
+//! ls(1) and dir_colors(5), this project's docs and decisions, and the output
+//! and system calls of the installed programs and of the previous build.
 //!
-//! Two ways to use it. `run` writes the listing as GNU ls prints it. `walk`
-//! and `list` return the same listing as data (`Entry`: name, directory,
-//! quoted display name, kind, size, blocks, mode, owner and group, times with
-//! nanoseconds, link target, inode, security context, `-F` indicator, colour
-//! class), sorted and filtered by the same code:
-//!
-//!     var l = try ls.list(env, .{ .sort_type = .size, .sort_reverse = true,
-//!         .ignore_mode = .dot_and_dotdot }, &.{"/etc"}, .none);
-//!     defer l.deinit();
-//!     for (l.entries) |e| std.debug.print("{s}\t{d}\n", .{ e.display_name, e.size });
-//!
-//! `run` lists the operands (or the current directory) according to an
-//! `Options` value and writes the result to a caller-supplied writer; entries
-//! that cannot be read are reported through the observer. Option parsing,
-//! the defaults that depend on a terminal or on environment variables other
-//! than LS_COLORS/TERM/COLORTERM/TZ, and the wording of diagnostics are in
-//! src/commands/ls.zig.
+//! One `Lister` serves a call. It collects the files of one batch (the
+//! operands, or one directory) with the column widths they need, sorts them,
+//! and then prints them, hands them to a collector or writes them as JSON.
 
 const std = @import("std");
 const winpath = @import("../winpath.zig");
@@ -45,25 +26,385 @@ const filevercmp = @import("../filevercmp.zig");
 const fnmatch = @import("../fnmatch.zig");
 const paths = @import("../paths.zig");
 const fileinfo = @import("../fileinfo.zig");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const OOM = Allocator.Error;
 
 pub const Env = common.Env;
 
 pub const Format = enum { long, one_per_line, many_per_line, horizontal, with_commas };
+
 pub const IndicatorStyle = enum(u8) { none, slash, file_type, classify };
+
 pub const SortType = enum(u8) { name, extension, width, size, version, time, none };
+
 pub const TimeType = enum(u8) { mtime, ctime, atime, btime };
+
 pub const Deref = enum { undefined, never, command_line_args, command_line_symlink_to_dir, always };
+
 pub const IgnoreMode = enum { default, dot_and_dotdot, minimal };
-const FileType = enum { unknown, fifo, chardev, directory, blockdev, normal, symbolic_link, sock, whiteout, arg_directory };
-const AclType = enum { none, unknown, lsm_context_only, yes };
 
-const filetype_letter = [_]u8{ '?', 'p', 'c', 'd', 'b', '-', 'l', 's', 'w', 'd' };
+/// What sort of file an entry is.
+pub const Kind = enum { unknown, file, directory, symlink, fifo, socket, char_device, block_device, whiteout };
 
-const NOT_AN_INODE: u64 = std.math.maxInt(u64);
+/// What to list and how. The defaults are those of `ls` writing to a pipe;
+/// the command sets what depends on its options, terminal and environment.
+pub const Options = struct {
+    format: Format = .one_per_line,
+    indicator_style: IndicatorStyle = .none,
+    /// Null until `normalize` chooses.
+    sort_type: ?SortType = null,
+    sort_reverse: bool = false,
+    directories_first: bool = false,
+    time_type: TimeType = .mtime,
+    /// A time was asked for by name (-c, -u, --time).
+    explicit_time: bool = false,
+    dereference: Deref = .undefined,
+    ignore_mode: IgnoreMode = .default,
+    /// Shell patterns (-I, -B).
+    ignore_patterns: []const []const u8 = &.{},
+    /// Shell patterns that -a and -A override (--hide).
+    hide_patterns: []const []const u8 = &.{},
+    recursive: bool = false,
+    immediate_dirs: bool = false,
+    print_inode: bool = false,
+    print_block_size: bool = false,
+    print_owner: bool = true,
+    print_group: bool = true,
+    print_author: bool = false,
+    print_scontext: bool = false,
+    numeric_ids: bool = false,
+    /// `human` options and unit for allocation counts.
+    human_output_opts: u32 = 0,
+    output_block_size: u64 = 1024,
+    /// The same for file sizes.
+    file_human_output_opts: u32 = 0,
+    file_output_block_size: u64 = 1,
+    /// For files that are not recent, and for recent ones.
+    long_time_format: [2][]const u8 = .{ "%b %e  %Y", "%b %e %H:%M" },
+    /// 0 is unlimited.
+    line_length: usize = 80,
+    /// 0 pads with spaces only.
+    tabsize: usize = 8,
+    filename_style: quotearg.Style = .literal,
+    qmark_funny_chars: bool = false,
+    /// Names are UTF-8: printable characters are shown and measured.
+    utf8: bool = false,
+    print_with_color: bool = false,
+    print_hyperlink: bool = false,
+    dired: bool = false,
+    json: bool = false,
+    /// With `json`: one object per line instead of an array.
+    json_lines: bool = false,
+    eolbyte: u8 = '\n',
+    /// Catch the signals that end or stop the process, to reset the colour
+    /// first. Process-wide, so only for the command.
+    restore_color_on_signal: bool = false,
 
-// Indicator numbers (LS_COLORS two-letter codes).
+    /// Settle what follows from other settings.
+    pub fn normalize(o: *Options) void {
+        if (o.json) {
+            // JSON has every field, as the long format does, and no markup.
+            o.format = .long;
+            o.dired = false;
+            o.print_hyperlink = false;
+        }
+        // Offsets into hyperlinked output would be of no use.
+        if (o.format != .long or o.print_hyperlink) o.dired = false;
+        if (o.sort_type == null)
+            o.sort_type = if (o.format != .long and o.explicit_time) .time else .name;
+    }
+};
+
+/// The LS_COLORS class of an entry (the two-letter code in parentheses).
+pub const ColorClass = enum(u8) {
+    normal = C_NORM,
+
+    file = C_FILE,
+
+    directory = C_DIR,
+
+    symlink = C_LINK,
+
+    fifo = C_FIFO,
+
+    socket = C_SOCK,
+
+    block_device = C_BLK,
+
+    char_device = C_CHR,
+
+    missing = C_MISSING,
+
+    orphan = C_ORPHAN,
+
+    executable = C_EXEC,
+
+    door = C_DOOR,
+
+    setuid = C_SETUID,
+
+    setgid = C_SETGID,
+
+    sticky = C_STICKY,
+
+    other_writable = C_OTHER_WRITABLE,
+
+    sticky_other_writable = C_STICKY_OTHER_WRITABLE,
+
+    capability = C_CAP,
+
+    multi_hardlink = C_MULTIHARDLINK,
+};
+
+pub const Time = struct { sec: i64, nsec: u32 };
+
+/// One listed file. All fields are plain data: nothing here depends on a
+/// terminal, a width or the column layout. Strings are valid as documented on
+/// `walk` and `Listing`.
+pub const Entry = struct {
+    /// The name as the file system reports it (the operand for a command-line
+    /// argument), unquoted.
+    name: []const u8,
+
+    /// The directory the entry was listed in, as given to `ls` or reached by
+    /// -R (a symbolic link operand shows the link's name); null for an operand
+    /// that is itself listed (a file, or a directory with `immediate_dirs`).
+    dir: ?[]const u8 = null,
+
+    /// `name` quoted or escaped as the text listing would show it
+    /// (`filename_style`, `qmark_funny_chars`, -F characters), without colour.
+    display_name: []const u8 = "",
+
+    kind: Kind = .unknown,
+
+    /// False when the metadata could not be read; the fields below are then
+    /// zero or null and only `name`, `dir`, `display_name` and `kind` (from
+    /// the directory entry, may be .unknown) are meaningful.
+    stat: ?sys.FileStat = null,
+
+    /// File size in bytes.
+    size: u64 = 0,
+
+    /// Allocated size in 512-byte units.
+    blocks: u64 = 0,
+
+    /// st_mode: file type and permission bits.
+    mode: u32 = 0,
+
+    nlink: u32 = 0,
+
+    uid: u32 = 0,
+
+    gid: u32 = 0,
+
+    /// Resolved names; null when unknown or when `numeric_ids` is set.
+    owner: ?[]const u8 = null,
+
+    group: ?[]const u8 = null,
+
+    inode: u64 = 0,
+
+    /// Device holding the file, and the device number of a device node
+    /// (major, minor).
+    dev: [2]u32 = .{ 0, 0 },
+
+    rdev: [2]u32 = .{ 0, 0 },
+
+    atime: ?Time = null,
+
+    mtime: ?Time = null,
+
+    ctime: ?Time = null,
+
+    /// Birth time, when the file system records one.
+    btime: ?Time = null,
+
+    /// The one selected by `Options.time_type` (-c, -u, --time).
+    time: ?Time = null,
+
+    /// Where a symbolic link points (as stored); null for other files.
+    link_target: ?[]const u8 = null,
+
+    /// True when the link target exists. Only determined with an indicator
+    /// style or colour; false otherwise.
+    link_target_ok: bool = false,
+
+    /// SELinux context (`security.selinux`), null when the file has none.
+    security_context: ?[]const u8 = null,
+
+    /// An ACL attribute is present (the `+` of the long format).
+    has_acl: bool = false,
+
+    /// File capabilities are set (`security.capability`); only checked when
+    /// `print_with_color` is set and LS_COLORS gives `ca` a colour.
+    has_capability: bool = false,
+
+    /// The type indicator `-F`/`-p`/`--file-type` would append (`/`, `*`, `@`,
+    /// `|`, `=`), or 0 for none or when `indicator_style` is `.none`.
+    indicator: u8 = 0,
+
+    /// Colour class and the SGR parameters from LS_COLORS (for example
+    /// "01;34"); only when `print_with_color` is set. The sequence is null when
+    /// LS_COLORS gives the class no colour; an extension rule (`*.tar`) can
+    /// replace the sequence of a plain file.
+    color_class: ?ColorClass = null,
+
+    color_sequence: ?[]const u8 = null,
+};
+
+/// Callback for `walk`: `func` is called once per entry, in the order the
+/// text listing prints them.
+pub const Collector = struct {
+    context: ?*anyopaque = null,
+
+    func: *const fn (context: ?*anyopaque, entry: *const Entry) void,
+};
+
+/// An owned, collected listing (see `list`).
+pub const Listing = struct {
+    arena: std.heap.ArenaAllocator,
+
+    /// Every entry in print order: command-line operands that are not
+    /// descended into first, then each directory's contents (sorted as
+    /// requested); `Entry.dir` tells the groups apart.
+    entries: []const Entry,
+
+    result: Result,
+
+    pub fn deinit(l: *Listing) void {
+        l.arena.deinit();
+    }
+};
+
+pub const FailureKind = enum { canonicalize, cannot_access, cannot_read_link, cannot_open_dir, cannot_determine_dev_ino, reading_directory };
+
+pub const Reason = union(enum) { errno: std.os.linux.E, err: anyerror };
+
+/// Problems that do not stop the listing.
+pub const Event = union(enum) {
+    /// A file or directory could not be examined or read; `ls` carries on and
+    /// the exit status becomes 1 (2 for command-line arguments).
+    failure: struct { kind: FailureKind, name: []const u8, reason: Reason },
+
+    /// A directory that contains itself (with -R).
+    already_listed: []const u8,
+
+    /// An allocation failed, so the listing is incomplete (exit status 2).
+    out_of_memory,
+
+    /// LS_COLORS holds an unknown two-letter code.
+    unrecognized_prefix: [2]u8,
+
+    /// LS_COLORS could not be parsed; colour is turned off.
+    unparsable_ls_colors,
+};
+
+pub const Result = struct {
+    /// GNU's exit status: 0, 1 (a problem below a directory) or 2 (a problem
+    /// with a command-line argument).
+    exit_status: u8,
+
+    /// Writing to the output failed (the listing is incomplete).
+    write_failed: bool,
+};
+
+/// List `operands` (the current directory when empty) as GNU ls does. The
+/// writer is flushed when done.
+pub fn run(env: Env, options: Options, operands: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event)) Result {
+    var o = options;
+    o.normalize();
+    var sink = Sink.init(writer);
+    var lister = Lister.init(env, o, observer);
+    defer lister.deinit();
+    lister.sink = &sink;
+    lister.listAll(operands);
+    sink.flush();
+    if (lister.catching) lister.stopCatching();
+    return .{ .exit_status = lister.status, .write_failed = sink.failed };
+}
+
+/// Produce the listing `run` would print, as data, and call `collector.func`
+/// for each entry instead of writing text. The same collection and sorting code
+/// as `run` is used, so `Options` mean the same: `sort_type`, `sort_reverse`,
+/// `ignore_mode` (-a/-A), `recursive`, `immediate_dirs`, `ignore_patterns`,
+/// `hide_patterns`, `dereference` (-L/-H), `time_type`, `numeric_ids`,
+/// `indicator_style`, `filename_style`, `print_with_color` (LS_COLORS from
+/// `env`). Layout options (`format`, widths, `human_output_opts`, `dired`,
+/// `json`, `print_hyperlink`, `eolbyte`) have no effect: every entry carries
+/// its full metadata, as with -l. A symbolic link operand is followed or not
+/// as the same options would do for the text listing of the format given.
+///
+/// The strings of an `Entry` are valid only during the call; copy what you
+/// keep (`list` does). Failures arrive through `observer`, the status in
+/// the result. Nothing is written to any stream and no signal handlers are
+/// installed.
+pub fn walk(env: Env, options: Options, operands: []const []const u8, observer: common.Observer(Event), collector: Collector) Result {
+    var o = options;
+    o.json = false;
+    o.normalize();
+    // The sort and the treatment of link operands follow the format asked
+    // for; what is collected is what the long format needs.
+    if (o.dereference == .undefined) o.dereference = defaultDereference(o);
+    o.format = .long;
+    o.dired = false;
+    o.print_hyperlink = false;
+    o.restore_color_on_signal = false;
+    var lister = Lister.init(env, o, observer);
+    defer lister.deinit();
+    lister.collector = collector;
+    lister.listAll(operands);
+    return .{ .exit_status = lister.status, .write_failed = false };
+}
+
+/// `walk` into memory. Usage:
+///
+///     var l = try ls.list(env, .{ .ignore_mode = .minimal, .sort_type = .size,
+///         .sort_reverse = true }, &.{"/etc"}, .none);
+///     defer l.deinit();
+///     for (l.entries) |e| std.debug.print("{s} {d} {s}\n", .{ e.name, e.size, @tagName(e.kind) });
+pub fn list(env: Env, options: Options, operands: []const []const u8, observer: common.Observer(Event)) error{OutOfMemory}!Listing {
+    var arena = std.heap.ArenaAllocator.init(env.gpa);
+    errdefer arena.deinit();
+    var keeper: Keeper = .{ .arena = arena.allocator() };
+    const result = walk(env, options, operands, observer, .{ .context = &keeper, .func = Keeper.add });
+    if (keeper.failed) return error.OutOfMemory;
+    // `arena` is copied only now, after the last allocation through it.
+    const entries = try keeper.entries.toOwnedSlice(keeper.arena);
+    return .{ .arena = arena, .entries = entries, .result = result };
+}
+
+/// Copies what `walk` shows into the arena of a `Listing`.
+const Keeper = struct {
+    arena: Allocator,
+    entries: std.ArrayList(Entry) = .empty,
+    failed: bool = false,
+
+    fn add(context: ?*anyopaque, entry: *const Entry) void {
+        const k: *Keeper = @ptrCast(@alignCast(context.?));
+        if (k.failed) return;
+        k.keep(entry) catch {
+            k.failed = true;
+        };
+    }
+
+    fn keep(k: *Keeper, entry: *const Entry) OOM!void {
+        var e = entry.*;
+        inline for (.{ "name", "display_name" }) |field| @field(e, field) = try k.arena.dupe(u8, @field(e, field));
+        inline for (.{ "dir", "owner", "group", "link_target", "security_context", "color_sequence" }) |field| {
+            if (@field(e, field)) |s| @field(e, field) = try k.arena.dupe(u8, s);
+        }
+        try k.entries.append(k.arena, e);
+    }
+};
+
+// The indicators of LS_COLORS: the framing sequences, then the classes in the
+// order of `ColorClass`, then the one that clears to the end of the line.
+const codes = [_]*const [2]u8{
+    "lc", "rc", "ec", "rs", "no", "fi", "di", "ln", "pi", "so", "bd", "cd",
+    "mi", "or", "ex", "do", "su", "sg", "st", "ow", "tw", "ca", "mh", "cl",
+};
 const C_LEFT = 0;
 const C_RIGHT = 1;
 const C_END = 2;
@@ -87,1832 +428,1174 @@ const C_OTHER_WRITABLE = 19;
 const C_STICKY_OTHER_WRITABLE = 20;
 const C_CAP = 21;
 const C_MULTIHARDLINK = 22;
-const C_CLR_TO_EOL = 23;
-const indicator_count = 24;
+const C_CLEAR = 23;
 
-const indicator_name = [indicator_count][2]u8{
-    .{ 'l', 'c' }, .{ 'r', 'c' }, .{ 'e', 'c' }, .{ 'r', 's' }, .{ 'n', 'o' },
-    .{ 'f', 'i' }, .{ 'd', 'i' }, .{ 'l', 'n' }, .{ 'p', 'i' }, .{ 's', 'o' },
-    .{ 'b', 'd' }, .{ 'c', 'd' }, .{ 'm', 'i' }, .{ 'o', 'r' }, .{ 'e', 'x' },
-    .{ 'd', 'o' }, .{ 's', 'u' }, .{ 's', 'g' }, .{ 's', 't' }, .{ 'o', 'w' },
-    .{ 't', 'w' }, .{ 'c', 'a' }, .{ 'm', 'h' }, .{ 'c', 'l' },
+const default_sequences = blk: {
+    var s: [codes.len]?[]const u8 = @splat(null);
+    s[C_LEFT] = "\x1b[";
+    s[C_RIGHT] = "m";
+    s[C_RESET] = "0";
+    s[C_DIR] = "01;34";
+    s[C_LINK] = "01;36";
+    s[C_FIFO] = "33";
+    s[C_SOCK] = "01;35";
+    s[C_BLK] = "01;33";
+    s[C_CHR] = "01;33";
+    s[C_EXEC] = "01;32";
+    s[C_DOOR] = "01;35";
+    s[C_SETUID] = "37;41";
+    s[C_SETGID] = "30;43";
+    s[C_STICKY] = "37;44";
+    s[C_OTHER_WRITABLE] = "34;42";
+    s[C_STICKY_OTHER_WRITABLE] = "30;42";
+    s[C_CLEAR] = "\x1b[K";
+    break :blk s;
 };
 
-const default_indicators = [indicator_count]?[]const u8{
-    "\x1b[", "m", null, "0", null, null, "01;34", "01;36", "33", "01;35",
-    "01;33", "01;33", null, null, "01;32", "01;35", "37;41", "30;43", "37;44", "34;42",
-    "30;42", null, null, "\x1b[K",
-};
-
-const ColorExt = struct {
-    ext: []const u8,
-    seq: []const u8 = "",
+/// A `*suffix=sequence` of LS_COLORS.
+const Extension = struct {
+    suffix: []const u8,
+    sequence: []const u8,
+    /// Not replaced by another definition.
+    live: bool = true,
+    /// Another case of the suffix has another colour.
     exact: bool = false,
-    ignored: bool = false,
 };
 
-const FileInfo = struct {
-    name: []const u8,
-    linkname: ?[]const u8 = null,
-    absolute_name: ?[]const u8 = null,
-    /// All zero when `stat_ok` is false, as in GNU: widths and sort keys are
-    /// taken from it either way.
-    st: sys.FileStat = std.mem.zeroes(sys.FileStat),
-    filetype: FileType = .unknown,
-    linkmode: u32 = 0,
-    scontext: []const u8 = "?",
-    stat_ok: bool = false,
-    linkok: bool = false,
-    acl_type: AclType = .none,
-    has_capability: bool = false,
-    /// Windows only, for the long format: see owners.zig.
-    owner_user: ?[]const u8 = null,
-    owner_group: ?[]const u8 = null,
-    quoted: i8 = -1,
-    width: usize = 0,
-};
+const Colors = struct {
+    sequences: [codes.len]?[]const u8 = default_sequences,
+    extensions: std.ArrayList(Extension) = .empty,
+    /// `ln=target`: a link looks like what it points to.
+    link_as_target: bool = false,
 
-const Pending = struct {
-    name: ?[]u8,
-    realname: ?[]u8,
-    command_line_arg: bool,
-};
-
-const DevIno = struct { dev: u64, ino: u64 };
-
-const ColumnInfo = struct {
-    valid_len: bool,
-    line_len: usize,
-    col_arr: []usize,
-};
-
-const MIN_COLUMN_WIDTH = 3;
-
-const Ts = struct { sec: i64, nsec: i64 };
-
-fn decLen(v: u64) usize {
-    var tmp: [24]u8 = undefined;
-    const t: []const u8 = std.fmt.bufPrint(&tmp, "{d}", .{v}) catch "";
-    return t.len;
-}
-
-const Ls = struct {
-    env: Env,
-    out: Sink,
-    observer: common.Observer(Event),
-    /// Per-directory storage (file names, link targets); reset by clearFiles.
-    arena: std.heap.ArenaAllocator,
-    /// Storage that lives for the whole run (LS_COLORS strings).
-    cfg: std.heap.ArenaAllocator,
-    gpa: Allocator,
-
-    // Options.
-    format: Format = .one_per_line,
-    time_type: TimeType = .mtime,
-    explicit_time: bool = false,
-    sort_type: SortType = .name,
-    sort_reverse: bool = false,
-    print_owner: bool = true,
-    print_author: bool = false,
-    print_group: bool = true,
-    numeric_ids: bool = false,
-    print_block_size: bool = false,
-    human_output_opts: u32 = 0,
-    output_block_size: u64 = 0,
-    file_human_output_opts: u32 = 0,
-    file_output_block_size: u64 = 1,
-    dired: bool = false,
-    /// --json: entries of every listed directory as one array (decision 0003).
-    json: bool = false,
-    json_dir: ?[]const u8 = null,
-    json_count: usize = 0,
-    json_lines: bool = false,
-    /// Structured listing (`walk`): entries go to this callback and nothing is
-    /// written to the output.
-    collect: ?Collector = null,
-    indicator_style: IndicatorStyle = .none,
-    print_with_color: bool = false,
-    print_hyperlink: bool = false,
-    used_color: bool = false,
-    /// Catch terminating signals and reset the colour before dying.
-    catch_signals: bool = false,
-    signals_installed: bool = false,
-    check_symlink_mode: bool = false,
-    print_inode: bool = false,
-    dereference: Deref = .undefined,
-    recursive: bool = false,
-    immediate_dirs: bool = false,
-    directories_first: bool = false,
-    ignore_mode: IgnoreMode = .default,
-    ignore_patterns: std.ArrayList([]const u8) = .empty,
-    hide_patterns: std.ArrayList([]const u8) = .empty,
-    qmark_funny_chars: bool = false,
-    utf8: bool = false,
-    filename_style: quotearg.Style = .literal,
-    filename_extra: quotearg.ExtraSet = .{},
-    dirname_extra: quotearg.ExtraSet = .{},
-    tabsize: usize = 8,
-    print_dir_name: bool = true,
-    line_length: usize = 80,
-    max_idx: usize = 0,
-    print_scontext: bool = false,
-    eolbyte: u8 = '\n',
-    long_time_format: [2][]const u8 = .{ "%b %e  %Y", "%b %e %H:%M" },
-    time_locale: ?*const localedata.Time = null,
-    /// For sizes written with the ' flag.
-    numeric_locale: ?localedata.Numeric = null,
-    /// What %b writes in a long listing: the locale's months at one width.
-    padded_months: ?[12][]const u8 = null,
-    align_variable_outer_quotes: bool = false,
-    format_needs_stat: bool = false,
-    format_needs_type: bool = false,
-    format_needs_capability: bool = false,
-
-    // Colors.
-    indicators: [indicator_count]?[]const u8 = default_indicators,
-    ext_list: std.ArrayList(ColorExt) = .empty,
-    color_symlink_as_referent: bool = false,
-
-    // State.
-    exit_status: u8 = 0,
-    oom: bool = false,
-    zone: tzmod.Zone = undefined,
-    zone_loaded: bool = false,
-    current_time_sec: i64 = std.math.minInt(i64),
-    current_time_nsec: i64 = -1,
-    db: ?userdb.Db = null,
-    /// Windows: the owners' names, which the user database does not have.
-    owner_names: owners.Cache = .{},
-    user_cache: std.AutoHashMap(u32, ?[]const u8),
-    group_cache: std.AutoHashMap(u32, ?[]const u8),
-    hostname: []const u8 = "",
-    rfc3986: [256]bool = @splat(false),
-
-    files: std.ArrayList(*FileInfo) = .empty,
-    cwd_some_quoted: bool = false,
-    any_has_acl: bool = false,
-    inode_number_width: usize = 0,
-    block_size_width: usize = 0,
-    nlink_width: usize = 0,
-    scontext_width: usize = 0,
-    owner_width: usize = 0,
-    group_width: usize = 0,
-    author_width: usize = 0,
-    major_device_number_width: usize = 0,
-    minor_device_number_width: usize = 0,
-    file_size_width: usize = 0,
-
-    pending: std.ArrayList(Pending) = .empty,
-    active: std.ArrayList(DevIno) = .empty,
-    loop_detect: bool = false,
-    first_dir: bool = true,
-
-    dired_pos: i64 = 0,
-    dired_offsets: std.ArrayList(i64) = .empty,
-    subdired_offsets: std.ArrayList(i64) = .empty,
-
-    /// No directory headers, totals or separators: --json and `walk`.
-    fn textless(s: *const Ls) bool {
-        return s.json or s.collect != null;
+    /// Defined, and something other than "no attributes".
+    fn colored(c: *const Colors, indicator: usize) bool {
+        const s = c.sequences[indicator] orelse return false;
+        return !(s.len == 0 or std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "00"));
     }
 
-    fn alloc(s: *Ls) Allocator {
-        return s.arena.allocator();
-    }
+    const ParseError = OOM || error{ Unparsable, BadLabel };
 
-    // ------------------------------------------------------------ output
-
-    fn put(s: *Ls, bytes: []const u8) void {
-        s.out.write(bytes);
-        s.dired_pos += @intCast(bytes.len);
-    }
-
-    fn putByte(s: *Ls, b: u8) void {
-        s.out.writeByte(b);
-        s.dired_pos += 1;
-    }
-
-    fn pad(s: *Ls, n: usize) void {
-        var k = n;
-        while (k > 0) : (k -= 1) s.putByte(' ');
-    }
-
-    fn putRight(s: *Ls, text: []const u8, width: usize) void {
-        if (text.len < width) s.pad(width - text.len);
-        s.put(text);
-    }
-
-    fn fmt(s: *Ls, comptime f: []const u8, args: anytype) void {
-        var tmp: [1024]u8 = undefined;
-        const t = std.fmt.bufPrint(&tmp, f, args) catch return;
-        s.put(t);
-    }
-
-    fn diredIndent(s: *Ls) void {
-        if (s.dired) s.put("  ");
-    }
-
-    fn pushDiredPos(s: *Ls, offs: *std.ArrayList(i64)) void {
-        if (s.dired) offs.append(s.gpa, s.dired_pos) catch {};
-    }
-
-    // ----------------------------------------------------------- failures
-
-    /// An allocation failed: the listing is incomplete. Reported once at the
-    /// end (`Event.out_of_memory`, exit status 2 as GNU's xalloc_die).
-    fn nomem(s: *Ls) void {
-        s.oom = true;
-    }
-
-    fn setExitStatus(s: *Ls, serious: bool) void {
-        if (serious) {
-            s.exit_status = 2;
-        } else if (s.exit_status == 0) s.exit_status = 1;
-    }
-
-    fn fileFailure(s: *Ls, serious: bool, kind: FailureKind, file: []const u8, reason: Reason) void {
-        s.observer.emit(.{ .failure = .{ .kind = kind, .name = file, .reason = reason } });
-        s.setExitStatus(serious);
-    }
-
-    // -------------------------------------------------------------- colors
-
-    fn isColored(s: *const Ls, t: usize) bool {
-        const str = s.indicators[t] orelse return false;
-        if (str.len == 0) return false;
-        if (str.len > 2) return true;
-        return str[0] != '0' or str[str.len - 1] != '0';
-    }
-
-    fn indicatorStr(s: *const Ls, t: usize) []const u8 {
-        return s.indicators[t] orelse "";
-    }
-
-    fn putIndicator(s: *Ls, ind: []const u8) void {
-        if (!s.used_color) {
-            s.used_color = true;
-            s.prepNonFilenameText();
-        }
-        s.out.write(ind);
-    }
-
-    fn prepNonFilenameText(s: *Ls) void {
-        if (s.indicators[C_END]) |e| {
-            s.putIndicator(e);
-        } else {
-            s.putIndicator(s.indicatorStr(C_LEFT));
-            s.putIndicator(s.indicatorStr(C_RESET));
-            s.putIndicator(s.indicatorStr(C_RIGHT));
-        }
-    }
-
-    /// GNU process_signals: a signal caught while colouring is acted on at the
-    /// next safe point: reset the colour, flush, then let the signal take its
-    /// default action (SIGTSTP stops us and the listing goes on after SIGCONT).
-    fn processSignals(s: *Ls) void {
-        if (!s.signals_installed) return;
-        while (sys.takeCaughtSignal()) |sig| {
-            if (s.used_color) {
-                s.used_color = false;
-                s.out.write(s.indicatorStr(C_LEFT));
-                s.out.write(s.indicatorStr(C_RIGHT));
-            }
-            s.out.flush();
-            sys.deliverCaughtSignal(sig);
-        }
-    }
-
-    fn restoreDefaultColor(s: *Ls) void {
-        s.putIndicator(s.indicatorStr(C_LEFT));
-        s.putIndicator(s.indicatorStr(C_RIGHT));
-    }
-
-    fn setNormalColor(s: *Ls) void {
-        if (s.print_with_color and s.isColored(C_NORM)) {
-            s.putIndicator(s.indicatorStr(C_LEFT));
-            s.putIndicator(s.indicatorStr(C_NORM));
-            s.putIndicator(s.indicatorStr(C_RIGHT));
-        }
-    }
-
-    fn printColorIndicator(s: *Ls, ind: ?[]const u8) bool {
-        if (ind) |i| {
-            if (s.isColored(C_NORM)) s.restoreDefaultColor();
-            s.putIndicator(s.indicatorStr(C_LEFT));
-            s.putIndicator(i);
-            s.putIndicator(s.indicatorStr(C_RIGHT));
-            return true;
-        }
-        return false;
-    }
-
-    fn knownTermType(s: *Ls) bool {
-        const term = s.env.getenv("TERM") orelse return false;
-        if (term.len == 0) return false;
-        const patterns = [_][]const u8{
-            "Eterm",   "ansi",   "*color*",    "con[0-9]*x[0-9]*", "cons25", "console", "cygwin", "*direct*",
-            "dtterm",  "gnome",  "hurd",       "jfbterm",          "konsole", "kterm",  "linux",  "linux-c",
-            "mlterm",  "putty",  "rxvt*",      "screen*",          "st",      "terminator", "tmux*", "vt100",
-            "vt220",   "xterm*",
-        };
-        for (patterns) |p| if (fnmatch.match(p, term, .{})) return true;
-        return false;
-    }
-
-    /// Decode one LS_COLORS string; returns the decoded bytes and advances
-    /// `pos`. null when the text is malformed.
-    fn getFunnyString(s: *Ls, text: []const u8, pos: *usize, equals_end: bool) ?[]const u8 {
-        var buf: std.ArrayList(u8) = .empty;
-        var p = pos.*;
-        const State = enum { gnd, backslash, octal, hex, caret, end, err };
-        var state: State = .gnd;
-        var num: u8 = 0;
-        const a = s.cfg.allocator();
-        while (state != .end and state != .err) {
-            const c: u8 = if (p < text.len) text[p] else 0;
-            switch (state) {
-                .gnd => switch (c) {
-                    ':', 0 => state = .end,
-                    '\\' => {
-                        state = .backslash;
-                        p += 1;
-                    },
-                    '^' => {
-                        state = .caret;
-                        p += 1;
-                    },
-                    '=' => if (equals_end) {
-                        state = .end;
-                    } else {
-                        buf.append(a, c) catch return null;
-                        p += 1;
-                    },
-                    else => {
-                        buf.append(a, c) catch return null;
-                        p += 1;
-                    },
-                },
-                .backslash => {
-                    switch (c) {
-                        '0'...'7' => {
-                            state = .octal;
-                            num = c - '0';
-                        },
-                        'x', 'X' => {
-                            state = .hex;
-                            num = 0;
-                        },
-                        'a' => num = 7,
-                        'b' => num = 8,
-                        'e' => num = 27,
-                        'f' => num = 12,
-                        'n' => num = '\n',
-                        'r' => num = '\r',
-                        't' => num = '\t',
-                        'v' => num = 11,
-                        '?' => num = 127,
-                        '_' => num = ' ',
-                        0 => state = .err,
-                        else => num = c,
-                    }
-                    if (state == .backslash) {
-                        buf.append(a, num) catch return null;
-                        state = .gnd;
-                    }
-                    p += 1;
-                },
-                .octal => {
-                    if (c < '0' or c > '7') {
-                        buf.append(a, num) catch return null;
-                        state = .gnd;
-                    } else {
-                        num = (num << 3) +% (c - '0');
-                        p += 1;
-                    }
-                },
-                .hex => {
-                    switch (c) {
-                        '0'...'9' => {
-                            num = (num << 4) +% (c - '0');
-                            p += 1;
-                        },
-                        'a'...'f' => {
-                            num = (num << 4) +% (c - 'a') +% 10;
-                            p += 1;
-                        },
-                        'A'...'F' => {
-                            num = (num << 4) +% (c - 'A') +% 10;
-                            p += 1;
-                        },
-                        else => {
-                            buf.append(a, num) catch return null;
-                            state = .gnd;
-                        },
-                    }
-                },
-                .caret => {
-                    state = .gnd;
-                    if (c >= '@' and c <= '~') {
-                        buf.append(a, c & 0o37) catch return null;
-                        p += 1;
-                    } else if (c == '?') {
-                        // GNU does not consume the '?' here, so it is then
-                        // read again as a literal character.
-                        buf.append(a, 127) catch return null;
-                    } else state = .err;
-                },
-                .end, .err => unreachable,
-            }
-        }
-        pos.* = p;
-        if (state == .err) return null;
-        return buf.items;
-    }
-
-    fn parseLsColor(s: *Ls) void {
-        const lsc = s.env.getenv("LS_COLORS");
-        if (lsc == null or lsc.?.len == 0) {
-            const ct = s.env.getenv("COLORTERM");
-            if (!(ct != null and ct.?.len > 0) and !s.knownTermType()) s.print_with_color = false;
-            return;
-        }
-        const text = lsc.?;
-        var p: usize = 0;
-        const St = enum { start, p2, p3, p4, done, fail };
-        var state: St = .start;
-        var label0: u8 = 0;
-        var label1: u8 = 0;
-        var cur_ext: usize = 0;
-        while (true) {
-            switch (state) {
-                .start => {
-                    const c: u8 = if (p < text.len) text[p] else 0;
-                    switch (c) {
-                        ':' => p += 1,
-                        '*' => {
-                            p += 1;
-                            cur_ext = s.ext_list.items.len;
-                            const e = s.getFunnyString(text, &p, true);
-                            if (e) |ee| {
-                                s.ext_list.append(s.gpa, .{ .ext = ee }) catch {};
-                                state = .p4;
-                            } else state = .fail;
-                        },
-                        0 => {
-                            state = .done;
-                        },
-                        else => {
-                            label0 = c;
-                            p += 1;
-                            state = .p2;
-                        },
-                    }
-                },
-                .p2 => {
-                    if (p < text.len) {
-                        label1 = text[p];
-                        p += 1;
-                        state = .p3;
-                    } else state = .fail;
-                },
-                .p3 => {
-                    state = .fail;
-                    const c: u8 = if (p < text.len) text[p] else 0;
-                    p += 1;
-                    if (c == '=') {
-                        for (indicator_name, 0..) |nm, i| {
-                            if (label0 == nm[0] and label1 == nm[1]) {
-                                if (s.getFunnyString(text, &p, false)) |v| {
-                                    s.indicators[i] = v;
-                                    state = .start;
-                                }
-                                break;
-                            }
-                        }
-                        if (state == .fail) {
-                            const lab = [_]u8{ label0, label1 };
-                            s.observer.emit(.{ .unrecognized_prefix = lab });
-                        }
-                    }
-                },
-                .p4 => {
-                    const c: u8 = if (p < text.len) text[p] else 0;
-                    p += 1;
-                    if (c == '=') {
-                        if (s.getFunnyString(text, &p, false)) |v| {
-                            s.ext_list.items[cur_ext].seq = v;
-                            state = .start;
-                        } else state = .fail;
-                    } else state = .fail;
-                },
-                .fail, .done => break,
-            }
-            if (state == .done) break;
-        }
-        if (state == .fail) {
-            s.observer.emit(.unparsable_ls_colors);
-            s.ext_list.clearRetainingCapacity();
-            s.print_with_color = false;
-        } else {
-            // Later definitions override earlier ones: GNU's list is
-            // head-first, i.e. our list read from the end.
-            const items = s.ext_list.items;
-            var ii = items.len;
-            while (ii > 0) {
-                ii -= 1;
-                const e1 = &items[ii];
-                var case_ignored = false;
-                var jj = ii;
-                while (jj > 0) {
-                    jj -= 1;
-                    const e2 = &items[jj];
-                    if (!e2.ignored and e1.ext.len == e2.ext.len) {
-                        if (std.mem.eql(u8, e1.ext, e2.ext)) {
-                            e2.ignored = true;
-                        } else if (std.ascii.eqlIgnoreCase(e1.ext, e2.ext)) {
-                            if (case_ignored) {
-                                e2.ignored = true;
-                            } else if (std.mem.eql(u8, e1.seq, e2.seq)) {
-                                e2.ignored = true;
-                                case_ignored = true;
-                            } else {
-                                e1.exact = true;
-                                e2.exact = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (s.indicators[C_LINK]) |l| if (std.mem.eql(u8, l, "target")) {
-            s.color_symlink_as_referent = true;
-        };
-    }
-
-    // ------------------------------------------------------------- quoting
-
-    fn needsQuoting(s: *Ls, name: []const u8) bool {
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(s.gpa);
-        quotearg.quoteIn(&buf, s.gpa, name, s.filename_style, &s.filename_extra, s.utf8) catch return false;
-        return !std.mem.eql(u8, buf.items, name);
-    }
-
-    const QName = struct { text: std.ArrayList(u8) = .empty, width: usize = 0, pad: bool = false, quoted: bool = false };
-
-    /// GNU quote_name_buf in the C locale.
-    fn quoteNameBuf(s: *Ls, name: []const u8, style: quotearg.Style, extra: *const quotearg.ExtraSet, needs_general: i8, q: *QName) void {
-        const needs_further = s.qmark_funny_chars and (style == .shell or style == .shell_always or style == .literal);
-        var quoted = false;
-        if (needs_general != 0) {
-            quotearg.quoteIn(&q.text, s.gpa, name, style, extra, s.utf8) catch {};
-            quoted = !std.mem.eql(u8, q.text.items, name);
-        } else {
-            q.text.appendSlice(s.gpa, name) catch {};
-        }
-        // Measure the characters, and with -q replace those not printable.
-        const text = q.text.items;
-        var from: usize = 0;
-        var to: usize = 0;
-        var w: usize = 0;
-        var odd = false;
-        while (from < text.len) {
-            var len: usize = 1;
-            var printable = text[from] >= 0x20 and text[from] <= 0x7e;
-            var columns: usize = @intFromBool(printable);
-            if (s.utf8 and text[from] >= 0x80) {
-                const d = unicode.decode(text, from);
-                odd = odd or !d.valid or !unicode.isPrint(d.cp);
-                if (d.valid) {
-                    len = d.len;
-                    printable = unicode.isPrint(d.cp);
-                    columns = unicode.width(d.cp);
-                }
-            }
-            if (s.utf8 and text[from] < 0x80) odd = odd or !printable;
-            if (needs_further and !printable) {
-                text[to] = '?';
-                to += 1;
-                w += 1;
-            } else {
-                std.mem.copyForwards(u8, text[to..][0..len], text[from..][0..len]);
-                to += len;
-                w += columns;
-            }
-            from += len;
-        }
-        q.text.items.len = to;
-        // GNU gives a name it cannot measure whole no width at all.
-        q.width = if (odd and !needs_further) 0 else w;
-        q.quoted = quoted;
-        q.pad = s.align_variable_outer_quotes and s.cwd_some_quoted and !quoted;
-    }
-
-    fn quoteNameWidth(s: *Ls, name: []const u8, needs_general: i8) usize {
-        var q: QName = .{};
-        defer q.text.deinit(s.gpa);
-        s.quoteNameBuf(name, s.filename_style, &s.filename_extra, needs_general, &q);
-        return q.width + @intFromBool(q.pad);
-    }
-
-    fn fileEscape(s: *Ls, str: []const u8, is_path: bool, out: *std.ArrayList(u8)) void {
-        for (str) |c| {
-            if (is_path and c == '/') {
-                out.append(s.gpa, '/') catch {};
-            } else if (s.rfc3986[c]) {
-                out.append(s.gpa, c) catch {};
-            } else {
-                var b: [3]u8 = undefined;
-                _ = std.fmt.bufPrint(&b, "%{x:0>2}", .{c}) catch {};
-                out.appendSlice(s.gpa, &b) catch {};
-            }
-        }
-    }
-
-    /// GNU quote_name. Returns the byte length printed (plus padding).
-    fn quoteName(s: *Ls, name: []const u8, style: quotearg.Style, extra: *const quotearg.ExtraSet, needs_general: i8, color: ?[]const u8, allow_pad: bool, stack: ?*std.ArrayList(i64), absolute_name: ?[]const u8) usize {
-        var q: QName = .{};
-        defer q.text.deinit(s.gpa);
-        s.quoteNameBuf(name, style, extra, needs_general, &q);
-        const buf = q.text.items;
-        if (q.pad and allow_pad) s.putByte(' ');
-        if (color != null) _ = s.printColorIndicator(color);
-        var skip_quotes = false;
-        if (absolute_name) |an| {
-            if (s.align_variable_outer_quotes and s.cwd_some_quoted and !q.pad and buf.len > 0) {
-                skip_quotes = true;
-                s.putByte(buf[0]);
-            }
-            var h: std.ArrayList(u8) = .empty;
-            defer h.deinit(s.gpa);
-            var n: std.ArrayList(u8) = .empty;
-            defer n.deinit(s.gpa);
-            s.fileEscape(s.hostname, false, &h);
-            s.fileEscape(an, true, &n);
-            s.out.write("\x1b]8;;file://");
-            s.out.write(h.items);
-            if (n.items.len == 0 or n.items[0] != '/') s.out.write("/");
-            s.out.write(n.items);
-            s.out.write("\x07");
-        }
-        if (stack) |st| s.pushDiredPos(st);
-        const body = if (skip_quotes) buf[1 .. buf.len - 1] else buf;
-        s.out.write(body);
-        s.dired_pos += @intCast(buf.len);
-        if (stack) |st| s.pushDiredPos(st);
-        if (absolute_name != null) {
-            s.out.write("\x1b]8;;\x07");
-            if (skip_quotes) s.out.writeByte(buf[buf.len - 1]);
-        }
-        return buf.len + @intFromBool(q.pad);
-    }
-
-    // ------------------------------------------------------------ user/group
-
-    fn getUser(s: *Ls, uid: u32) ?[]const u8 {
-        if (s.numeric_ids) return null;
-        if (s.user_cache.get(uid)) |v| return v;
-        if (s.db == null) s.db = userdb.Db.load(s.gpa, s.env.io);
-        const r: ?[]const u8 = if (s.db.?.userByUid(uid)) |u| u.name else null;
-        s.user_cache.put(uid, r) catch {};
-        return r;
-    }
-
-    fn getGroup(s: *Ls, gid: u32) ?[]const u8 {
-        if (s.numeric_ids) return null;
-        if (s.group_cache.get(gid)) |v| return v;
-        if (s.db == null) s.db = userdb.Db.load(s.gpa, s.env.io);
-        const r: ?[]const u8 = if (s.db.?.groupByGid(gid)) |g| g.name else null;
-        s.group_cache.put(gid, r) catch {};
-        return r;
-    }
-
-    /// The name to show for the owner of `f`; null shows the number.
-    fn userOf(s: *Ls, f: *const FileInfo) ?[]const u8 {
-        if (comptime owners.supported) {
-            if (!s.numeric_ids) return f.owner_user orelse "?";
-        }
-        return s.getUser(f.st.uid);
-    }
-
-    fn groupOf(s: *Ls, f: *const FileInfo) ?[]const u8 {
-        if (comptime owners.supported) {
-            if (!s.numeric_ids) return f.owner_group orelse "?";
-        }
-        return s.getGroup(f.st.gid);
-    }
-
-    fn idWidth(name: ?[]const u8, id: u64) usize {
-        if (name) |n| return n.len;
-        return decLen(id);
-    }
-
-    fn formatUserOrGroup(s: *Ls, name: ?[]const u8, id: u64, width: usize) void {
-        if (name) |n| {
-            const gap = if (n.len < width) width - n.len else 0;
-            s.put(n);
-            s.pad(gap + 1);
-        } else {
-            var tmp: [24]u8 = undefined;
-            const t = std.fmt.bufPrint(&tmp, "{d}", .{id}) catch "";
-            s.putRight(t, width);
-            s.putByte(' ');
-        }
-    }
-
-    // ---------------------------------------------------------------- stat
-
-    fn doStat(path: []const u8, follow: bool, st: *sys.FileStat, e: *std.os.linux.E) bool {
-        if (sys.fileStat(path, follow, e)) |v| {
-            st.* = v;
-            return true;
-        }
-        return false;
-    }
-
-    fn ensureZone(s: *Ls) void {
-        if (!s.zone_loaded) {
-            s.zone = tzmod.load(s.gpa, s.env.io, s.env.getenv("TZ"));
-            s.zone_loaded = true;
-        }
-    }
-
-    fn gettime(s: *Ls) void {
-        const ts = Io.Timestamp.now(s.env.io, .real);
-        const ns = ts.toNanoseconds();
-        s.current_time_sec = @intCast(@divFloor(ns, std.time.ns_per_s));
-        s.current_time_nsec = @intCast(@mod(ns, std.time.ns_per_s));
-    }
-
-    fn typeFromKind(k: Io.File.Kind) FileType {
-        return switch (k) {
-            .file => .normal,
-            .directory => .directory,
-            .sym_link => .symbolic_link,
-            .named_pipe => .fifo,
-            .unix_domain_socket => .sock,
-            .block_device => .blockdev,
-            .character_device => .chardev,
-            .whiteout => .whiteout,
-            else => .unknown,
-        };
-    }
-
-    fn typeFromMode(mode: u32) FileType {
-        return switch (mode & 0o170000) {
-            0o100000 => .normal,
-            0o040000 => .directory,
-            0o120000 => .symbolic_link,
-            0o010000 => .fifo,
-            0o140000 => .sock,
-            0o060000 => .blockdev,
-            0o020000 => .chardev,
-            else => .unknown,
-        };
-    }
-
-    fn attach(a: Allocator, dirname: []const u8, name: []const u8) ![]u8 {
+    /// Decode backslash and caret escapes up to ':' (or '=' in a suffix).
+    fn decode(arena: Allocator, text: []const u8, at: *usize, in_suffix: bool) (OOM || error{Unparsable})![]const u8 {
         var out: std.ArrayList(u8) = .empty;
-        if (!(dirname.len == 1 and dirname[0] == '.')) {
-            try out.appendSlice(a, dirname);
-            if (dirname.len > 0 and !winpath.isSep(dirname[dirname.len - 1])) try out.append(a, '/');
+        var i = at.*;
+        while (i < text.len and text[i] != ':' and !(in_suffix and text[i] == '=')) {
+            const c = text[i];
+            i += 1;
+            if (c == '\\') {
+                if (i == text.len) return error.Unparsable;
+                const e = text[i];
+                i += 1;
+                const byte: u8 = switch (e) {
+                    '0'...'7', 'x', 'X' => number: {
+                        const base: u8 = if (e >= '0' and e <= '7') 8 else 16;
+                        var value: u8 = if (base == 8) e - '0' else 0;
+                        while (i < text.len) : (i += 1) {
+                            const digit = std.fmt.charToDigit(text[i], base) catch break;
+                            value = value *% base +% digit;
+                        }
+                        break :number value;
+                    },
+                    'a' => 7,
+                    'b' => 8,
+                    'e' => 27,
+                    'f' => 12,
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'v' => 11,
+                    '?' => 127,
+                    '_' => ' ',
+                    else => e,
+                };
+                try out.append(arena, byte);
+            } else if (c == '^') {
+                if (i == text.len) return error.Unparsable;
+                switch (text[i]) {
+                    '@'...'~' => |k| {
+                        try out.append(arena, k & 0o37);
+                        i += 1;
+                    },
+                    // The '?' stays and is read again, as the installed ls does.
+                    '?' => try out.append(arena, 127),
+                    else => return error.Unparsable,
+                }
+            } else try out.append(arena, c);
         }
-        try out.appendSlice(a, name);
+        at.* = i;
         return out.items;
     }
 
-    /// GNU gobble_file: add `name` to the table; returns its block count.
-    fn gobbleFile(s: *Ls, name: []const u8, type_in: FileType, command_line_arg: bool, dirname: ?[]const u8) u64 {
-        const a = s.alloc();
-        var ftype = type_in;
-        const f = a.create(FileInfo) catch {
-            s.nomem();
-            return 0;
-        };
-        f.* = .{ .name = "" };
-        f.filetype = ftype;
-        f.quoted = -1;
-        if (!s.cwd_some_quoted and s.align_variable_outer_quotes) {
-            f.quoted = @intFromBool(s.needsQuoting(name));
-            if (f.quoted != 0) s.cwd_some_quoted = true;
-        }
-
-        const check_stat = command_line_arg or s.print_hyperlink or s.format_needs_stat or
-            (s.format_needs_type and ftype == .unknown) or
-            ((ftype == .directory or ftype == .unknown) and s.print_with_color and
-                (s.isColored(C_OTHER_WRITABLE) or s.isColored(C_STICKY) or s.isColored(C_STICKY_OTHER_WRITABLE))) or
-            ((s.print_inode or s.format_needs_type) and (ftype == .symbolic_link or ftype == .unknown) and
-                (s.dereference == .always or s.color_symlink_as_referent or s.check_symlink_mode)) or
-            s.print_inode or
-            ((ftype == .normal or ftype == .unknown) and
-                (s.indicator_style == .classify or
-                    (s.print_with_color and (s.isColored(C_EXEC) or s.isColored(C_SETUID) or s.isColored(C_SETGID) or s.format_needs_capability))));
-
-        var full_name: []const u8 = name;
-        if ((check_stat or s.print_scontext or s.format_needs_capability) and name.len > 0 and name[0] != '/' and dirname != null) {
-            full_name = attach(a, dirname.?, name) catch name;
-        }
-
-        var do_deref: bool = undefined;
-        if (!check_stat) {
-            do_deref = s.dereference == .always;
-        } else {
-            var err: std.os.linux.E = .SUCCESS;
-            var ok = false;
-            if (s.print_hyperlink) {
-                if (paths.resolve(s.env, full_name, .missing)) |abs| {
-                    defer s.gpa.free(abs);
-                    f.absolute_name = a.dupe(u8, abs) catch null;
-                } else |_| {}
-                if (f.absolute_name == null) s.fileFailure(command_line_arg, .canonicalize, full_name, .{ .errno = .NOENT });
-            }
-            var lstat_needed = false;
-            switch (s.dereference) {
-                .always => {
-                    ok = doStat(full_name, true, &f.st, &err);
-                    do_deref = true;
-                },
-                .command_line_args, .command_line_symlink_to_dir => {
-                    if (command_line_arg) {
-                        ok = doStat(full_name, true, &f.st, &err);
-                        do_deref = true;
-                        if (s.dereference == .command_line_args) {} else {
-                            const need_lstat = if (!ok) (err == .NOENT or err == .LOOP) else !f.st.isDir();
-                            if (need_lstat) lstat_needed = true;
-                        }
-                    } else lstat_needed = true;
-                },
-                else => lstat_needed = true,
-            }
-            if (lstat_needed) {
-                ok = doStat(full_name, false, &f.st, &err);
-                do_deref = false;
-            }
-            if (!ok) {
-                s.fileFailure(command_line_arg, .cannot_access, full_name, .{ .errno = err });
-                if (command_line_arg) return 0;
-                f.name = a.dupe(u8, name) catch name;
-                s.files.append(s.gpa, f) catch s.nomem();
-                return 0;
-            }
-            f.stat_ok = true;
-            f.filetype = typeFromMode(f.st.mode);
-            ftype = f.filetype;
-            if (s.format_needs_capability and f.st.isReg()) {
-                // File capabilities live in the security.capability attribute.
-                var cerr: std.os.linux.E = .SUCCESS;
-                var cbuf: [64]u8 = undefined;
-                f.has_capability = sys.getXattr(full_name, "security.capability", do_deref, &cbuf, &cerr) != null;
-            }
-        }
-
-        if (ftype == .directory and command_line_arg and !s.immediate_dirs) {
-            f.filetype = .arg_directory;
-            ftype = .arg_directory;
-        }
-
-        const get_scontext = (s.format == .long) or s.print_scontext;
-        if (get_scontext) {
-            // ACLs show as '+', a security context as '.'; both are detected
-            // through extended attributes.
-            var xerr: std.os.linux.E = .SUCCESS;
-            var tmp: [256]u8 = undefined;
-            const follow = do_deref;
-            var have_acl = false;
-            if (sys.getXattr(full_name, "system.posix_acl_access", follow, &tmp, &xerr) != null) have_acl = true;
-            if (!have_acl and f.stat_ok and f.st.isDir()) {
-                if (sys.getXattr(full_name, "system.posix_acl_default", follow, &tmp, &xerr) != null) have_acl = true;
-            }
-            var have_ctx = false;
-            if (sys.getXattr(full_name, "security.selinux", follow, &tmp, &xerr)) |n| {
-                var len = n;
-                while (len > 0 and tmp[len - 1] == 0) len -= 1;
-                f.scontext = a.dupe(u8, tmp[0..len]) catch "?";
-                have_ctx = true;
-            }
-            f.acl_type = if (!have_ctx and !have_acl) .none else if (have_ctx and !have_acl) .lsm_context_only else .yes;
-            if (f.acl_type != .none) s.any_has_acl = true;
-        }
-
-        if (ftype == .symbolic_link and (s.format == .long or s.check_symlink_mode)) {
-            var lbuf: [4096]u8 = undefined;
-            if (Io.Dir.cwd().readLink(s.env.io, full_name, &lbuf)) |n| {
-                f.linkname = a.dupe(u8, lbuf[0..n]) catch null;
-            } else |e| {
-                s.fileFailure(command_line_arg, .cannot_read_link, full_name, .{ .err = e });
-            }
-            if (f.linkname != null and f.quoted == 0 and s.needsQuoting(f.linkname.?)) f.quoted = -1;
-            if (f.linkname != null and (@intFromEnum(s.indicator_style) >= @intFromEnum(IndicatorStyle.file_type) or s.check_symlink_mode)) {
-                var lst: sys.FileStat = undefined;
-                var e2: std.os.linux.E = .SUCCESS;
-                if (doStat(full_name, true, &lst, &e2)) {
-                    f.linkok = true;
-                    f.linkmode = lst.mode;
-                }
-            }
-        }
-
-        if (comptime owners.supported) {
-            const shown = s.format == .long and (s.print_owner or s.print_group or s.print_author);
-            if (f.stat_ok and !s.numeric_ids and (shown or s.textless())) {
-                if (s.owner_names.lookup(s.gpa, full_name, do_deref)) |found| {
-                    f.owner_user = found.user;
-                    f.owner_group = found.group;
-                }
-            }
-        }
-
-        const blocks: u64 = if (f.stat_ok) f.st.blocks else 0;
-        if (s.format == .long or s.print_block_size) {
-            var hb: [human.longest]u8 = undefined;
-            const t = human.readableIn(blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
-            if (s.block_size_width < t.len) s.block_size_width = t.len;
-        }
-        if (s.format == .long) {
-            if (s.print_owner) {
-                const w = idWidth(s.userOf(f), f.st.uid);
-                if (s.owner_width < w) s.owner_width = w;
-            }
-            if (s.print_group) {
-                const w = idWidth(s.groupOf(f), f.st.gid);
-                if (s.group_width < w) s.group_width = w;
-            }
-            if (s.print_author) {
-                const w = idWidth(s.userOf(f), f.st.uid);
-                if (s.author_width < w) s.author_width = w;
-            }
-        }
-        if (s.print_scontext) {
-            if (s.scontext_width < f.scontext.len) s.scontext_width = f.scontext.len;
-        }
-        if (s.format == .long) {
-            const nl = decLen(f.st.nlink);
-            if (s.nlink_width < nl) s.nlink_width = nl;
-            if (ftype == .chardev or ftype == .blockdev) {
-                const mj = decLen(f.st.rdev_major);
-                if (s.major_device_number_width < mj) s.major_device_number_width = mj;
-                const mn = decLen(f.st.rdev_minor);
-                if (s.minor_device_number_width < mn) s.minor_device_number_width = mn;
-                const len = s.major_device_number_width + 2 + s.minor_device_number_width;
-                if (s.file_size_width < len) s.file_size_width = len;
+    /// Apply LS_COLORS. `label` receives the code at fault with BadLabel.
+    fn parse(c: *Colors, arena: Allocator, text: []const u8, label: *[2]u8) ParseError!void {
+        var i: usize = 0;
+        while (i < text.len) {
+            if (text[i] == ':') {
+                i += 1;
+            } else if (text[i] == '*') {
+                i += 1;
+                const suffix = try decode(arena, text, &i, true);
+                if (i == text.len or text[i] != '=') return error.Unparsable;
+                i += 1;
+                const sequence = try decode(arena, text, &i, false);
+                try c.extensions.append(arena, .{ .suffix = suffix, .sequence = sequence });
             } else {
-                var hb: [human.longest]u8 = undefined;
-                const t = human.readableIn(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size, s.numeric_locale);
-                if (s.file_size_width < t.len) s.file_size_width = t.len;
+                if (text.len - i < 3 or text[i + 2] != '=') return error.Unparsable;
+                label.* = text[i..][0..2].*;
+                i += 3;
+                const index = for (codes, 0..) |code, k| {
+                    if (std.mem.eql(u8, code, label)) break k;
+                } else return error.BadLabel;
+                c.sequences[index] = decode(arena, text, &i, false) catch |e| switch (e) {
+                    error.Unparsable => return error.BadLabel,
+                    error.OutOfMemory => return error.OutOfMemory,
+                };
             }
         }
-        if (s.print_inode) {
-            const il = decLen(f.st.ino);
-            if (s.inode_number_width < il) s.inode_number_width = il;
-        }
-        f.name = a.dupe(u8, name) catch name;
-        s.files.append(s.gpa, f) catch s.nomem();
-        return blocks;
+        c.link_as_target = if (c.sequences[C_LINK]) |s| std.mem.eql(u8, s, "target") else false;
+        c.settleCases();
     }
 
-    fn clearFiles(s: *Ls) void {
-        s.files.clearRetainingCapacity();
-        _ = s.arena.reset(.retain_capacity);
-        s.cwd_some_quoted = false;
-        s.any_has_acl = false;
-        s.inode_number_width = 0;
-        s.block_size_width = 0;
-        s.nlink_width = 0;
-        s.owner_width = 0;
-        s.group_width = 0;
-        s.author_width = 0;
-        s.scontext_width = 0;
-        s.major_device_number_width = 0;
-        s.minor_device_number_width = 0;
-        s.file_size_width = 0;
-    }
-
-    // ------------------------------------------------------------ ignoring
-
-    fn fileIgnored(s: *Ls, name: []const u8) bool {
-        if (s.ignore_mode != .minimal and name.len > 0 and name[0] == '.' and
-            (s.ignore_mode == .default or name.len == 1 or (name.len == 2 and name[1] == '.')))
-            return true;
-        if (s.ignore_mode == .default) {
-            for (s.hide_patterns.items) |p| if (fnmatch.match(p, name, .{ .period = true })) return true;
-        }
-        for (s.ignore_patterns.items) |p| if (fnmatch.match(p, name, .{ .period = true })) return true;
-        return false;
-    }
-
-    // -------------------------------------------------------------- sorting
-
-    fn isLinkedDirectory(f: *const FileInfo) bool {
-        return f.filetype == .directory or f.filetype == .arg_directory or (f.linkmode & 0o170000) == 0o040000;
-    }
-
-    fn isDirectory(f: *const FileInfo) bool {
-        return f.filetype == .directory or f.filetype == .arg_directory;
-    }
-
-    fn timeOf(f: *const FileInfo, t: TimeType) Ts {
-        return switch (t) {
-            .mtime => .{ .sec = f.st.mtime_s, .nsec = f.st.mtime_ns },
-            .ctime => .{ .sec = f.st.ctime_s, .nsec = f.st.ctime_ns },
-            .atime => .{ .sec = f.st.atime_s, .nsec = f.st.atime_ns },
-            .btime => if (f.st.has_btime) .{ .sec = f.st.btime_s, .nsec = f.st.btime_ns } else .{ .sec = -1, .nsec = -1 },
-        };
-    }
-
-    fn nameWidth(s: *Ls, f: *FileInfo) usize {
-        if (f.width != 0) return f.width;
-        return s.quoteNameWidth(f.name, f.quoted);
-    }
-
-    fn cmpBytes(a: []const u8, b: []const u8) i32 {
-        return switch (std.mem.order(u8, a, b)) {
-            .lt => -1,
-            .eq => 0,
-            .gt => 1,
-        };
-    }
-
-    fn cmpKey(s: *Ls, a: *FileInfo, b: *FileInfo) i32 {
-        switch (s.sort_type) {
-            .name => return cmpBytes(a.name, b.name),
-            .extension => {
-                const ea = if (std.mem.lastIndexOfScalar(u8, a.name, '.')) |i| a.name[i..] else "";
-                const eb = if (std.mem.lastIndexOfScalar(u8, b.name, '.')) |i| b.name[i..] else "";
-                const d = cmpBytes(ea, eb);
-                return if (d != 0) d else cmpBytes(a.name, b.name);
-            },
-            .width => {
-                const wa: i64 = @intCast(s.nameWidth(a));
-                const wb: i64 = @intCast(s.nameWidth(b));
-                const d: i64 = wa - wb;
-                if (d != 0) return if (d < 0) -1 else 1;
-                return cmpBytes(a.name, b.name);
-            },
-            .size => {
-                const sa: i64 = @bitCast(a.st.size);
-                const sb: i64 = @bitCast(b.st.size);
-                if (sb != sa) return if (sb > sa) 1 else -1;
-                return cmpBytes(a.name, b.name);
-            },
-            .version => {
-                const d = filevercmp.cmp(a.name, b.name);
-                if (d != 0) return d;
-                return cmpBytes(a.name, b.name);
-            },
-            .time => {
-                const ta = timeOf(a, s.time_type);
-                const tb = timeOf(b, s.time_type);
-                // newest first: compare b to a
-                var d: i32 = 0;
-                if (tb.sec != ta.sec) {
-                    d = if (tb.sec > ta.sec) 1 else -1;
-                } else if (tb.nsec != ta.nsec) d = if (tb.nsec > ta.nsec) 1 else -1;
-                if (d != 0) return d;
-                return cmpBytes(a.name, b.name);
-            },
-            .none => return 0,
-        }
-    }
-
-    fn lessThan(s: *Ls, a: *FileInfo, b: *FileInfo) bool {
-        if (s.directories_first) {
-            const da: i32 = @intFromBool(isLinkedDirectory(a));
-            const db_: i32 = @intFromBool(isLinkedDirectory(b));
-            // GNU: is_linked_directory(b) - is_linked_directory(a), ahead of
-            // the (possibly reversed) key comparison.
-            const diff = db_ - da;
-            if (diff != 0) return diff < 0;
-        }
-        return if (s.sort_reverse) s.cmpKey(b, a) < 0 else s.cmpKey(a, b) < 0;
-    }
-
-    fn updateCurrentFilesInfo(s: *Ls) void {
-        if (s.sort_type == .width or (s.line_length != 0 and (s.format == .many_per_line or s.format == .horizontal))) {
-            for (s.files.items) |f| f.width = s.nameWidth(f);
-        }
-    }
-
-    fn sortFiles(s: *Ls) void {
-        s.updateCurrentFilesInfo();
-        if (s.sort_type == .none) return;
-        const Ctx = struct {
-            s: *Ls,
-            fn less(c: @This(), a: *FileInfo, b: *FileInfo) bool {
-                return c.s.lessThan(a, b);
-            }
-        };
-        std.sort.block(*FileInfo, s.files.items, Ctx{ .s = s }, Ctx.less);
-    }
-
-    // --------------------------------------------------- queue / directories
-
-    fn queueDirectory(s: *Ls, name: ?[]const u8, realname: ?[]const u8, command_line_arg: bool) void {
-        const n = if (name) |x| s.gpa.dupe(u8, x) catch return s.nomem() else null;
-        const r = if (realname) |x| s.gpa.dupe(u8, x) catch return s.nomem() else null;
-        s.pending.append(s.gpa, .{ .name = n, .realname = r, .command_line_arg = command_line_arg }) catch s.nomem();
-    }
-
-    fn baseIsDotOrDotDot(name: []const u8) bool {
-        var end = name.len;
-        while (end > 1 and winpath.isSep(name[end - 1])) end -= 1;
-        const trimmed = name[0..end];
-        const base = if (winpath.lastSep(trimmed)) |i| trimmed[i + 1 ..] else trimmed;
-        return std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..");
-    }
-
-    fn extractDirsFromFiles(s: *Ls, dirname: ?[]const u8, command_line_arg: bool) void {
-        const ignore_dot_and_dotdot = dirname != null;
-        if (dirname != null and s.loop_detect) s.queueDirectory(null, dirname, false);
-        var i = s.files.items.len;
+    /// Suffixes match whatever their case, unless two spellings were given
+    /// different colours. Later definitions are looked at first, and one that
+    /// has itself been replaced still has its say about older spellings.
+    fn settleCases(c: *Colors) void {
+        const all = c.extensions.items;
+        var i = all.len;
         while (i > 0) {
             i -= 1;
-            const f = s.files.items[i];
-            if (isDirectory(f) and (!ignore_dot_and_dotdot or !baseIsDotOrDotDot(f.name))) {
-                if (dirname == null or (f.name.len > 0 and f.name[0] == '/')) {
-                    s.queueDirectory(f.name, f.linkname, command_line_arg);
-                } else {
-                    const d = dirname.?;
-                    var full: std.ArrayList(u8) = .empty;
-                    defer full.deinit(s.gpa);
-                    full.appendSlice(s.gpa, d) catch {};
-                    if (d.len == 0 or !winpath.isSep(d[d.len - 1])) full.append(s.gpa, '/') catch {};
-                    full.appendSlice(s.gpa, f.name) catch {};
-                    s.queueDirectory(full.items, f.linkname, command_line_arg);
+            const newer = &all[i];
+            var merged = false;
+            var j = i;
+            while (j > 0) {
+                j -= 1;
+                const older = &all[j];
+                if (!older.live) continue;
+                if (std.mem.eql(u8, newer.suffix, older.suffix)) {
+                    older.live = false;
+                } else if (std.ascii.eqlIgnoreCase(newer.suffix, older.suffix)) {
+                    if (merged) {
+                        older.live = false;
+                    } else if (std.mem.eql(u8, newer.sequence, older.sequence)) {
+                        older.live = false;
+                        merged = true;
+                    } else {
+                        newer.exact = true;
+                        older.exact = true;
+                    }
                 }
             }
         }
-        // Remove the arg_directory entries (they are listed as directories).
-        var j: usize = 0;
-        for (s.files.items) |f| {
-            s.files.items[j] = f;
-            if (f.filetype != .arg_directory) j += 1;
-        }
-        s.files.items.len = j;
     }
 
-    fn visitDir(s: *Ls, dev: u64, ino: u64) bool {
-        for (s.active.items) |d| if (d.dev == dev and d.ino == ino) return true;
+    fn extensionFor(c: *const Colors, name: []const u8) ?[]const u8 {
+        var i = c.extensions.items.len;
+        while (i > 0) {
+            i -= 1;
+            const x = &c.extensions.items[i];
+            if (!x.live or x.suffix.len > name.len) continue;
+            const end = name[name.len - x.suffix.len ..];
+            const same = if (x.exact) std.mem.eql(u8, end, x.suffix) else std.ascii.eqlIgnoreCase(end, x.suffix);
+            if (same) return x.sequence;
+        }
+        return null;
+    }
+};
+
+/// Whether the terminal is one the colour database knows, for when LS_COLORS
+/// says nothing.
+fn knownTerminal(env: Env) bool {
+    if (env.getenv("COLORTERM")) |c| if (c.len > 0) return true;
+    const term = env.getenv("TERM") orelse return false;
+    if (term.len == 0) return false;
+    var lines = std.mem.splitScalar(u8, @embedFile("dircolors.db"), '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "TERM ")) continue;
+        if (fnmatch.match(std.mem.trim(u8, line[5..], " \t\r"), term, .{})) return true;
+    }
+    return false;
+}
+
+const format_mask = 0o170000;
+
+fn kindOfMode(mode: u32) Kind {
+    return switch (mode & format_mask) {
+        0o010000 => .fifo,
+        0o020000 => .char_device,
+        0o040000 => .directory,
+        0o060000 => .block_device,
+        0o100000 => .file,
+        0o120000 => .symlink,
+        0o140000 => .socket,
+        else => .unknown,
+    };
+}
+
+/// The d_type of a directory entry.
+fn kindOfEntry(dtype: u8) Kind {
+    return switch (dtype) {
+        1 => .fifo,
+        2 => .char_device,
+        4 => .directory,
+        6 => .block_device,
+        8 => .file,
+        10 => .symlink,
+        12 => .socket,
+        14 => .whiteout,
+        else => .unknown,
+    };
+}
+
+/// One file of a batch. All but the name and kind is filled in only when
+/// something asks for it.
+const File = struct {
+    name: []const u8,
+    kind: Kind,
+    /// Columns the quoted name takes.
+    width: u32 = 0,
+    /// Quoting changed the name.
+    quoted: bool = false,
+    has_acl: bool = false,
+    has_capability: bool = false,
+    st: ?sys.FileStat = null,
+    link: ?[]const u8 = null,
+    /// Mode of what a link points to; 0 when it was not looked at.
+    link_mode: u32 = 0,
+    context: ?[]const u8 = null,
+    /// Canonical name, for hyperlinks.
+    absolute: ?[]const u8 = null,
+    /// Windows account names.
+    owner: ?[]const u8 = null,
+    group: ?[]const u8 = null,
+
+    fn stat(f: *const File) ?*const sys.FileStat {
+        return if (f.st) |*s| s else null;
+    }
+
+    fn mode(f: *const File) u32 {
+        return if (f.st) |s| s.mode else 0;
+    }
+
+    fn leadsToDirectory(f: *const File) bool {
+        return f.kind == .directory or kindOfMode(f.link_mode) == .directory;
+    }
+};
+
+/// Column widths and totals of one batch of files.
+const Widths = struct {
+    inode: usize = 0,
+    blocks: usize = 0,
+    context: usize = 0,
+    nlink: usize = 0,
+    owner: usize = 0,
+    group: usize = 0,
+    size: usize = 0,
+    major: usize = 0,
+    minor: usize = 0,
+    total_blocks: u64 = 0,
+    any_acl: bool = false,
+    any_quoted: bool = false,
+};
+
+const DirId = struct { major: u32, minor: u32, ino: u64 };
+
+const Pending = union(enum) {
+    list: struct { path: []u8, operand: bool },
+    /// The directory and all below it are done.
+    leave: DirId,
+};
+
+/// An owner or group as shown: a name, or a number set to the right.
+const Account = struct {
+    text: []const u8,
+    numeric: bool = false,
+};
+
+fn defaultDereference(o: Options) Deref {
+    return if (o.immediate_dirs or o.indicator_style == .classify or o.format == .long)
+        .never
+    else
+        .command_line_symlink_to_dir;
+}
+
+fn isDotOrDotDot(name: []const u8) bool {
+    return std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..");
+}
+
+fn asciiWidth(text: []const u8) usize {
+    var n: usize = 0;
+    for (text) |c| n += @intFromBool(std.ascii.isPrint(c));
+    return n;
+}
+
+fn digits(n: u64) usize {
+    var buf: [20]u8 = undefined;
+    return std.fmt.printInt(&buf, n, 10, .lower, .{});
+}
+
+const spaces: [64]u8 = @splat(' ');
+
+/// Seconds in half a Gregorian year: older times are shown with the year.
+const recent_span = 31556952 / 2;
+
+const Lister = struct {
+    env: Env,
+    opts: Options,
+    observer: common.Observer(Event),
+    sink: ?*Sink = null,
+    collector: ?Collector = null,
+    status: u8 = 0,
+    reported_oom: bool = false,
+
+    /// Strings and records of the current batch.
+    batch: std.heap.ArenaAllocator,
+    /// What lives as long as the call.
+    keep: std.heap.ArenaAllocator,
+    files: std.ArrayList(File) = .empty,
+    widths: Widths = .{},
+    pending: std.ArrayList(Pending) = .empty,
+    active: std.AutoHashMapUnmanaged(DirId, void) = .empty,
+
+    quoted: std.ArrayList(u8) = .empty,
+    path: std.ArrayList(u8) = .empty,
+    scratch: std.ArrayList(u8) = .empty,
+    extra_chars: quotearg.ExtraSet = .{},
+    dir_extra_chars: quotearg.ExtraSet = .{},
+
+    colors: ?Colors = null,
+    used_color: bool = false,
+    catching: bool = false,
+
+    /// Bytes written, for --dired.
+    position: u64 = 0,
+    dired: std.ArrayList(u64) = .empty,
+    subdired: std.ArrayList(u64) = .empty,
+    printed_block: bool = false,
+    json_count: usize = 0,
+
+    users: ?userdb.Db = null,
+    user_names: std.AutoHashMapUnmanaged(u32, ?[]const u8) = .empty,
+    group_names: std.AutoHashMapUnmanaged(u32, ?[]const u8) = .empty,
+    windows_names: owners.Cache = .{},
+    zone: ?tzmod.Zone = null,
+    time_locale: ?*const localedata.Time = null,
+    /// Month names of the locale padded to one width.
+    months: ?[12][]const u8 = null,
+    numeric: ?localedata.Numeric = null,
+    now: ?Time = null,
+    unknown_time_width: ?usize = null,
+    host: ?[]const u8 = null,
+
+    fn init(env: Env, options: Options, observer: common.Observer(Event)) Lister {
+        var l: Lister = .{
+            .env = env,
+            .opts = options,
+            .observer = observer,
+            .batch = .init(env.gpa),
+            .keep = .init(env.gpa),
+        };
+        if (l.opts.dereference == .undefined) l.opts.dereference = defaultDereference(l.opts);
+        const marks: []const u8 = switch (l.opts.indicator_style) {
+            .none, .slash => "",
+            .file_type => "*=>@|",
+            .classify => "=>@|",
+        };
+        for (marks) |c| l.extra_chars.add(c);
+        l.dir_extra_chars = l.extra_chars;
+        l.dir_extra_chars.add(':');
+        // A name ends at a space when read back; a header ends at its colon.
+        if (l.opts.filename_style == .escape) l.extra_chars.add(' ');
+        return l;
+    }
+
+    fn deinit(l: *Lister) void {
+        const gpa = l.env.gpa;
+        for (l.pending.items) |p| switch (p) {
+            .list => |d| gpa.free(d.path),
+            .leave => {},
+        };
+        l.pending.deinit(gpa);
+        l.active.deinit(gpa);
+        l.files.deinit(gpa);
+        l.quoted.deinit(gpa);
+        l.path.deinit(gpa);
+        l.scratch.deinit(gpa);
+        l.dired.deinit(gpa);
+        l.subdired.deinit(gpa);
+        l.user_names.deinit(gpa);
+        l.group_names.deinit(gpa);
+        l.windows_names.deinit();
+        if (l.users) |*u| u.deinit();
+        if (l.zone) |*z| z.deinit();
+        l.batch.deinit();
+        l.keep.deinit();
+    }
+
+    // ------------------------------------------------------------ problems
+
+    fn raise(l: *Lister, serious: bool) void {
+        l.status = if (serious) 2 else @max(l.status, 1);
+    }
+
+    fn fail(l: *Lister, kind: FailureKind, name: []const u8, reason: Reason, operand: bool) void {
+        l.observer.emit(.{ .failure = .{ .kind = kind, .name = name, .reason = reason } });
+        l.raise(operand);
+    }
+
+    fn outOfMemory(l: *Lister) void {
+        l.raise(true);
+        if (l.reported_oom) return;
+        l.reported_oom = true;
+        l.observer.emit(.out_of_memory);
+    }
+
+    // --------------------------------------------------------------- setup
+
+    fn setUpColors(l: *Lister) void {
+        if (!l.opts.print_with_color) return;
+        if (l.opts.restore_color_on_signal) {
+            sys.catchSignals();
+            l.catching = true;
+        }
+        const spec = l.env.getenv("LS_COLORS") orelse "";
+        var colors: Colors = .{};
+        var label: [2]u8 = undefined;
+        if (spec.len == 0 and !knownTerminal(l.env)) {
+            l.opts.print_with_color = false;
+            return;
+        }
+        colors.parse(l.keep.allocator(), spec, &label) catch |e| {
+            switch (e) {
+                error.OutOfMemory => l.outOfMemory(),
+                error.BadLabel => l.observer.emit(.{ .unrecognized_prefix = label }),
+                error.Unparsable => {},
+            }
+            if (e != error.OutOfMemory) l.observer.emit(.unparsable_ls_colors);
+            l.opts.print_with_color = false;
+            return;
+        };
+        // Terminals disagree on the colour of what a TAB skips over.
+        l.opts.tabsize = 0;
+        l.colors = colors;
+    }
+
+    fn stopCatching(l: *Lister) void {
+        const caught = sys.takeCaughtSignal();
+        sys.restoreCaughtSignals();
+        l.catching = false;
+        if (caught) |sig| sys.deliverCaughtSignal(sig);
+    }
+
+    /// Act on a caught signal, with the terminal's colour put back first.
+    fn checkSignal(l: *Lister) void {
+        if (!l.catching) return;
+        const sig = sys.takeCaughtSignal() orelse return;
+        if (l.used_color) {
+            l.indicator(C_LEFT);
+            l.indicator(C_RIGHT);
+        }
+        if (l.sink) |s| s.flush();
+        sys.deliverCaughtSignal(sig);
+    }
+
+    // ------------------------------------------------------------- the walk
+
+    fn listAll(l: *Lister, operands: []const []const u8) void {
+        l.setUpColors();
+        const gpa = l.env.gpa;
+        // Room to finish what has been collected if memory runs out.
+        l.quoted.ensureTotalCapacity(gpa, 16 * 1024) catch {};
+        l.path.ensureTotalCapacity(gpa, 8 * 1024) catch {};
+
+        const dot = [_][]const u8{"."};
+        for (if (operands.len == 0) &dot else operands) |name| {
+            l.collect(name, .unknown, null) catch {
+                l.outOfMemory();
+                break;
+            };
+        }
+        l.sort();
+        if (!l.opts.immediate_dirs) l.takeDirectories(null);
+        l.show(null);
+        // A blank line parts the files from the directories that follow.
+        if (l.files.items.len > 0 and l.pending.items.len > 0 and l.text()) l.write("\n");
+
+        const headers = l.opts.recursive or operands.len > 1;
+        while (l.pending.pop()) |next| switch (next) {
+            .leave => |id| _ = l.active.remove(id),
+            .list => |d| {
+                l.listDirectory(d.path, d.operand, headers);
+                gpa.free(d.path);
+            },
+        };
+        l.finish();
+    }
+
+    fn push(l: *Lister, path: []const u8, operand: bool) OOM!void {
+        const copy = try l.env.gpa.dupe(u8, path);
+        errdefer l.env.gpa.free(copy);
+        try l.pending.append(l.env.gpa, .{ .list = .{ .path = copy, .operand = operand } });
+    }
+
+    /// Queue the directories of the sorted batch, the first on top. Those
+    /// among the operands leave the batch; below a directory they stay.
+    fn takeDirectories(l: *Lister, dir: ?[]const u8) void {
+        var i = l.files.items.len;
+        while (i > 0) {
+            i -= 1;
+            const f = l.files.items[i];
+            if (f.kind != .directory) continue;
+            if (dir) |d| {
+                if (isDotOrDotDot(f.name)) continue;
+                const joined = l.join(d, f.name) catch return l.outOfMemory();
+                l.push(joined, false) catch return l.outOfMemory();
+            } else l.push(f.name, true) catch return l.outOfMemory();
+        }
+        if (dir != null) return;
+        var kept: usize = 0;
+        for (l.files.items) |f| {
+            if (f.kind == .directory) continue;
+            l.files.items[kept] = f;
+            kept += 1;
+        }
+        l.files.shrinkRetainingCapacity(kept);
+    }
+
+    /// `dir`/`name` in the path buffer.
+    fn join(l: *Lister, dir: []const u8, name: []const u8) OOM![]const u8 {
+        l.path.clearRetainingCapacity();
+        try l.path.appendSlice(l.env.gpa, dir);
+        if (dir.len > 0 and !winpath.isSep(dir[dir.len - 1])) try l.path.append(l.env.gpa, '/');
+        try l.path.appendSlice(l.env.gpa, name);
+        return l.path.items;
+    }
+
+    /// The path by which to reach a listed file.
+    fn accessPath(l: *Lister, dir: ?[]const u8, name: []const u8) OOM![]const u8 {
+        const d = dir orelse return name;
+        if (std.mem.eql(u8, d, ".")) return name;
+        return l.join(d, name);
+    }
+
+    fn ignored(l: *const Lister, name: []const u8) bool {
+        const o = &l.opts;
+        if (name.len > 0 and name[0] == '.') switch (o.ignore_mode) {
+            .default => return true,
+            .dot_and_dotdot => if (isDotOrDotDot(name)) return true,
+            .minimal => {},
+        };
+        if (o.ignore_mode == .default) {
+            for (o.hide_patterns) |p| if (fnmatch.match(p, name, .{ .period = true })) return true;
+        }
+        for (o.ignore_patterns) |p| if (fnmatch.match(p, name, .{ .period = true })) return true;
         return false;
     }
 
-    fn printDir(s: *Ls, name: []const u8, realname: ?[]const u8, command_line_arg: bool) void {
-        var dir = Io.Dir.cwd().openDir(s.env.io, name, .{ .iterate = true }) catch |e| {
-            s.fileFailure(command_line_arg, .cannot_open_dir, name, .{ .err = e });
+    fn newBatch(l: *Lister) void {
+        l.files.clearRetainingCapacity();
+        _ = l.batch.reset(.retain_capacity);
+        l.widths = .{};
+    }
+
+    fn listDirectory(l: *Lister, path: []const u8, operand: bool, header: bool) void {
+        // Directories with nothing to print must not hold a signal back.
+        l.checkSignal();
+        l.newBatch();
+        var err: sys.E = .SUCCESS;
+        const fd = sys.openFd(path, sys.O.RDONLY | sys.O.DIRECTORY, 0, &err) orelse
+            return l.fail(.cannot_open_dir, path, .{ .errno = err }, operand);
+        var open = true;
+        defer if (open) {
+            _ = sys.closeFd(fd);
+        };
+
+        if (l.opts.recursive) {
+            const st = sys.fileStat(path, true, &err) orelse
+                return l.fail(.cannot_determine_dev_ino, path, .{ .errno = err }, operand);
+            const id: DirId = .{ .major = st.dev_major, .minor = st.dev_minor, .ino = st.ino };
+            // Without inode numbers there is nothing to tell directories by.
+            if (st.ino != 0) {
+                const slot = l.active.getOrPut(l.env.gpa, id) catch return l.outOfMemory();
+                if (slot.found_existing) {
+                    l.observer.emit(.{ .already_listed = path });
+                    return l.raise(true);
+                }
+                l.pending.append(l.env.gpa, .{ .leave = id }) catch return l.outOfMemory();
+            }
+        }
+
+        if (header and l.text()) l.writeHeader(path, operand);
+
+        const entries: []sys.RawEntry = sys.readDirFd(l.env.gpa, fd, &err) orelse none: {
+            if (err == .NOMEM) l.outOfMemory() else l.fail(.reading_directory, path, .{ .errno = err }, operand);
+            break :none &.{};
+        };
+        defer sys.freeDirEntries(l.env.gpa, entries);
+        _ = sys.closeFd(fd);
+        open = false;
+
+        // Unsorted names one per line need not be held back.
+        const o = &l.opts;
+        const at_once = o.format == .one_per_line and o.sort_type.? == .none and
+            !o.print_block_size and !o.recursive;
+        for (entries) |e| {
+            if (l.ignored(e.name)) continue;
+            l.collect(e.name, kindOfEntry(e.dtype), path) catch {
+                l.outOfMemory();
+                break;
+            };
+            if (at_once) {
+                l.widths = .{};
+                l.show(path);
+                l.files.clearRetainingCapacity();
+                _ = l.batch.reset(.retain_capacity);
+            }
+        }
+        l.sort();
+        if (l.opts.recursive) l.takeDirectories(path);
+        if ((o.format == .long or o.print_block_size) and !at_once and l.text()) l.writeTotal();
+        l.show(path);
+        l.printed_block = true;
+    }
+
+    // ----------------------------------------------------------- collecting
+
+    /// Whether symbolic links have to be looked through.
+    fn checksLinks(l: *const Lister) bool {
+        if (l.opts.directories_first) return true;
+        const c = if (l.colors) |*c| c else return false;
+        return c.colored(C_ORPHAN) or (c.colored(C_EXEC) and c.link_as_target) or
+            (c.colored(C_MISSING) and l.opts.format == .long);
+    }
+
+    fn anyColored(l: *const Lister, which: []const usize) bool {
+        const c = if (l.colors) |*c| c else return false;
+        for (which) |i| if (c.colored(i)) return true;
+        return false;
+    }
+
+    /// Whether a directory entry of this kind must be stat'ed.
+    fn needsStat(l: *const Lister, kind: Kind) bool {
+        const o = &l.opts;
+        const sort_by = o.sort_type.?;
+        if (o.format == .long or o.print_hyperlink or o.print_inode or o.print_block_size or
+            sort_by == .time or sort_by == .size) return true;
+        const needs_type = o.recursive or l.colors != null or o.print_scontext or
+            o.directories_first or o.indicator_style != .none;
+        if (kind == .unknown and needs_type) return true;
+        return switch (kind) {
+            .directory => l.anyColored(&.{ C_OTHER_WRITABLE, C_STICKY, C_STICKY_OTHER_WRITABLE }),
+            .symlink => needs_type and (o.dereference == .always or l.checksLinks() or
+                (if (l.colors) |*c| c.link_as_target else false)),
+            .file => o.indicator_style == .classify or
+                l.anyColored(&.{ C_EXEC, C_SETUID, C_SETGID, C_CAP, C_MULTIHARDLINK }),
+            else => false,
+        };
+    }
+
+    /// Add one file to the batch. `dir` is null for an operand. An operand
+    /// that cannot be examined is left out.
+    fn collect(l: *Lister, name: []const u8, entry_kind: Kind, dir: ?[]const u8) OOM!void {
+        const o = &l.opts;
+        const operand = dir == null;
+        const path = try l.accessPath(dir, name);
+        var f: File = .{ .name = name, .kind = entry_kind };
+
+        if (o.print_hyperlink) f.absolute = try l.canonical(path, operand);
+
+        // Whether what is said about the file is about what a link points to.
+        var follow = o.dereference == .always;
+        var failed = false;
+        if (operand or l.needsStat(entry_kind)) {
+            var err: sys.E = .SUCCESS;
+            var st: ?sys.FileStat = null;
+            if (!operand or o.dereference == .never or o.dereference == .always) {
+                st = sys.fileStat(path, follow, &err);
+            } else {
+                follow = true;
+                st = sys.fileStat(path, true, &err);
+                if (o.dereference == .command_line_symlink_to_dir) {
+                    const retry = if (st) |s| !s.isDir() else err == .NOENT or err == .LOOP;
+                    if (retry) {
+                        follow = false;
+                        st = sys.fileStat(path, false, &err);
+                    }
+                }
+            }
+            if (st) |s| {
+                f.st = s;
+                f.kind = kindOfMode(s.mode);
+            } else {
+                l.fail(.cannot_access, path, .{ .errno = err }, operand);
+                if (operand) return;
+                failed = true;
+            }
+        }
+
+        if (!failed) {
+            if (o.format == .long or o.print_scontext) try l.readAttributes(&f, path, follow);
+            if (f.kind == .file and f.stat() != null and l.anyColored(&.{C_CAP})) {
+                var value: [64]u8 = undefined;
+                var err: sys.E = .SUCCESS;
+                f.has_capability = sys.getXattr(path, "security.capability", follow, &value, &err) != null;
+            }
+            if (f.stat() != null and f.kind == .symlink and (o.format == .long or l.checksLinks()))
+                try l.readTarget(&f, path, operand);
+        }
+        if (owners.supported and o.format == .long and !o.numeric_ids and f.stat() != null) {
+            if (l.windows_names.lookup(l.env.gpa, path, follow)) |names| {
+                f.owner = names.user;
+                f.group = names.group;
+            }
+        }
+
+        try l.measure(&f);
+        try l.files.append(l.env.gpa, f);
+    }
+
+    fn canonical(l: *Lister, path: []const u8, operand: bool) OOM!?[]const u8 {
+        const full = paths.resolve(l.env, path, .missing) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            // Under the names the error texts are known by.
+            const reason: anyerror = switch (e) {
+                error.NotFound => error.FileNotFound,
+                error.Loop => error.SymLinkLoop,
+                else => e,
+            };
+            l.fail(.canonicalize, path, .{ .err = reason }, operand);
+            return null;
+        };
+        defer l.env.gpa.free(full);
+        return try l.batch.allocator().dupe(u8, full);
+    }
+
+    /// The ACL and security context attributes.
+    fn readAttributes(l: *Lister, f: *File, path: []const u8, follow: bool) OOM!void {
+        var value: [256]u8 = undefined;
+        var err: sys.E = .SUCCESS;
+        f.has_acl = sys.getXattr(path, "system.posix_acl_access", follow, &value, &err) != null or
+            (f.kind == .directory and sys.getXattr(path, "system.posix_acl_default", follow, &value, &err) != null);
+        if (sys.getXattr(path, "security.selinux", follow, &value, &err)) |n| {
+            var context: []const u8 = value[0..n];
+            if (context.len > 0 and context[context.len - 1] == 0) context = context[0 .. context.len - 1];
+            f.context = try l.batch.allocator().dupe(u8, context);
+        }
+    }
+
+    fn readTarget(l: *Lister, f: *File, path: []const u8, operand: bool) OOM!void {
+        var buf: [4096]u8 = undefined;
+        const n = Io.Dir.cwd().readLink(l.env.io, path, &buf) catch |e|
+            return l.fail(.cannot_read_link, path, .{ .err = e }, operand);
+        f.link = try l.batch.allocator().dupe(u8, buf[0..n]);
+        const marked = l.opts.indicator_style == .file_type or l.opts.indicator_style == .classify;
+        if (!marked and !l.checksLinks()) return;
+        var err: sys.E = .SUCCESS;
+        if (sys.fileStat(path, true, &err)) |target| f.link_mode = target.mode;
+    }
+
+    // -------------------------------------------------------------- measures
+
+    /// Quote `name` into `l.quoted`. True when quoting changed it.
+    fn quote(l: *Lister, name: []const u8, extra: *const quotearg.ExtraSet) bool {
+        l.quoted.clearRetainingCapacity();
+        quotearg.quoteIn(&l.quoted, l.env.gpa, name, l.opts.filename_style, extra, l.opts.utf8) catch {
+            l.outOfMemory();
+            l.quoted.clearRetainingCapacity();
+            l.quoted.appendSliceBounded(name[0..@min(name.len, l.quoted.capacity)]) catch {};
+        };
+        const q = l.quoted.items;
+        const changed = q.len != name.len or (q.len > 0 and q[0] != name[0]);
+        if (l.opts.qmark_funny_chars) l.hideUnprintable();
+        return changed;
+    }
+
+    /// Put '?' for what a terminal would not show.
+    fn hideUnprintable(l: *Lister) void {
+        const q = l.quoted.items;
+        if (!l.opts.utf8) {
+            for (q) |*c| if (!std.ascii.isPrint(c.*)) {
+                c.* = '?';
+            };
             return;
-        };
-        defer dir.close(s.env.io);
-
-        if (s.loop_detect) {
-            var st: sys.FileStat = undefined;
-            var err: std.os.linux.E = .SUCCESS;
-            if (!doStat(name, true, &st, &err)) {
-                s.fileFailure(command_line_arg, .cannot_determine_dev_ino, name, .{ .errno = err });
-                return;
-            }
-            const dev = (@as(u64, st.dev_major) << 32) | st.dev_minor;
-            if (s.visitDir(dev, st.ino)) {
-                s.observer.emit(.{ .already_listed = name });
-                s.setExitStatus(true);
-                return;
-            }
-            s.active.append(s.gpa, .{ .dev = dev, .ino = st.ino }) catch s.nomem();
         }
-
-        s.clearFiles();
-        s.json_dir = realname orelse name;
-        defer s.json_dir = null;
-
-        if (!s.textless() and (s.recursive or s.print_dir_name)) {
-            if (!s.first_dir) s.putByte('\n');
-            s.first_dir = false;
-            s.diredIndent();
-            var absolute: ?[]u8 = null;
-            defer if (absolute) |x| s.gpa.free(x);
-            if (s.print_hyperlink) {
-                absolute = paths.resolve(s.env, name, .missing) catch null;
-                if (absolute == null) s.fileFailure(command_line_arg, .canonicalize, name, .{ .errno = .NOENT });
-            }
-            _ = s.quoteName(realname orelse name, s.filename_style, &s.dirname_extra, -1, null, true, &s.subdired_offsets, absolute);
-            s.put(":\n");
-        }
-
-        var total_blocks: u64 = 0;
-        // Raw getdents order, "." and ".." included, as readdir returns it.
-        var derr: std.os.linux.E = .SUCCESS;
-        const raw = sys.readDirRaw(s.gpa, name, &derr);
-        defer if (raw) |rs| {
-            for (rs) |x| s.gpa.free(x.name);
-            s.gpa.free(rs);
-        };
-        if (raw == null) {
-            s.fileFailure(command_line_arg, .reading_directory, name, .{ .errno = derr });
-        } else for (raw.?) |entry| {
-            s.processSignals();
-            if (s.fileIgnored(entry.name)) continue;
-            const kind: Io.File.Kind = switch (entry.dtype) {
-                4 => .directory,
-                8 => .file,
-                10 => .sym_link,
-                1 => .named_pipe,
-                2 => .character_device,
-                6 => .block_device,
-                12 => .unix_domain_socket,
-                14 => .whiteout,
-                else => .unknown,
-            };
-            total_blocks += s.gobbleFile(entry.name, typeFromKind(kind), false, name);
-            if (s.format == .one_per_line and s.sort_type == .none and !s.print_block_size and !s.recursive) {
-                s.sortFiles();
-                s.printCurrentFiles();
-                s.clearFiles();
-            }
-        }
-
-        s.sortFiles();
-        if (s.recursive) s.extractDirsFromFiles(name, false);
-
-        if (!s.textless() and (s.format == .long or s.print_block_size)) {
-            var hb: [human.longest]u8 = undefined;
-            const t = human.readableIn(total_blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
-            s.diredIndent();
-            s.put("total ");
-            s.put(t);
-            s.putByte(s.eolbyte);
-        }
-        if (s.files.items.len > 0) s.printCurrentFiles();
-    }
-
-    // ------------------------------------------------------------- printing
-
-    fn getTypeIndicator(s: *const Ls, stat_ok: bool, mode: u32, ftype: FileType) u8 {
-        const fmt_ = mode & 0o170000;
-        if (if (stat_ok) fmt_ == 0o100000 else ftype == .normal) {
-            if (stat_ok and s.indicator_style == .classify and (mode & 0o111) != 0) return '*';
-            return 0;
-        }
-        if (if (stat_ok) fmt_ == 0o040000 else (ftype == .directory or ftype == .arg_directory)) return '/';
-        if (s.indicator_style == .slash) return 0;
-        if (if (stat_ok) fmt_ == 0o120000 else ftype == .symbolic_link) return '@';
-        if (if (stat_ok) fmt_ == 0o010000 else ftype == .fifo) return '|';
-        if (if (stat_ok) fmt_ == 0o140000 else ftype == .sock) return '=';
-        return 0;
-    }
-
-    fn printTypeIndicator(s: *Ls, stat_ok: bool, mode: u32, ftype: FileType) bool {
-        const c = s.getTypeIndicator(stat_ok, mode, ftype);
-        if (c != 0) s.putByte(c);
-        return c != 0;
-    }
-
-    fn fileOrLinkMode(s: *const Ls, f: *const FileInfo) u32 {
-        return if (s.color_symlink_as_referent and f.linkok) f.linkmode else f.st.mode;
-    }
-
-    const ColorChoice = struct { t: usize, have_ext: bool, ext_seq: ?[]const u8 };
-
-    fn getColorIndicator(s: *Ls, f: *const FileInfo, symlink_target: bool) ?[]const u8 {
-        const c = s.colorChoice(f, symlink_target);
-        if (c.have_ext) return c.ext_seq;
-        return s.indicators[c.t];
-    }
-
-    /// The LS_COLORS class of a file (and its extension override), shared by
-    /// the text writer and the entry model.
-    fn colorChoice(s: *Ls, f: *const FileInfo, symlink_target: bool) ColorChoice {
-        var name: []const u8 = undefined;
-        var mode: u32 = undefined;
-        var linkok: i32 = undefined;
-        if (symlink_target) {
-            name = f.linkname.?;
-            mode = f.linkmode;
-            linkok = if (f.linkok) 0 else -1;
-        } else {
-            name = f.name;
-            mode = s.fileOrLinkMode(f);
-            linkok = @intFromBool(f.linkok);
-        }
-        var t: usize = undefined;
-        if (linkok == -1 and s.isColored(C_MISSING)) {
-            t = C_MISSING;
-        } else if (!f.stat_ok) {
-            const fi = [_]usize{ C_ORPHAN, C_FIFO, C_CHR, C_DIR, C_BLK, C_FILE, C_LINK, C_SOCK, C_FILE, C_DIR };
-            t = fi[@intFromEnum(f.filetype)];
-        } else {
-            switch (mode & 0o170000) {
-                0o100000 => {
-                    t = C_FILE;
-                    if ((mode & 0o4000) != 0 and s.isColored(C_SETUID)) {
-                        t = C_SETUID;
-                    } else if ((mode & 0o2000) != 0 and s.isColored(C_SETGID)) {
-                        t = C_SETGID;
-                    } else if (f.has_capability) {
-                        t = C_CAP;
-                    } else if ((mode & 0o111) != 0 and s.isColored(C_EXEC)) {
-                        t = C_EXEC;
-                    } else if (f.st.nlink > 1 and s.isColored(C_MULTIHARDLINK)) {
-                        t = C_MULTIHARDLINK;
-                    }
-                },
-                0o040000 => {
-                    t = C_DIR;
-                    if ((mode & 0o1000) != 0 and (mode & 0o002) != 0 and s.isColored(C_STICKY_OTHER_WRITABLE)) {
-                        t = C_STICKY_OTHER_WRITABLE;
-                    } else if ((mode & 0o002) != 0 and s.isColored(C_OTHER_WRITABLE)) {
-                        t = C_OTHER_WRITABLE;
-                    } else if ((mode & 0o1000) != 0 and s.isColored(C_STICKY)) {
-                        t = C_STICKY;
-                    }
-                },
-                0o120000 => t = C_LINK,
-                0o010000 => t = C_FIFO,
-                0o140000 => t = C_SOCK,
-                0o060000 => t = C_BLK,
-                0o020000 => t = C_CHR,
-                else => t = C_ORPHAN,
-            }
-        }
-        var ext_seq: ?[]const u8 = null;
-        var have_ext = false;
-        if (t == C_FILE) {
-            var i = s.ext_list.items.len;
-            while (i > 0) {
-                i -= 1;
-                const e = s.ext_list.items[i];
-                if (e.ignored) continue;
-                if (e.ext.len <= name.len) {
-                    const tail = name[name.len - e.ext.len ..];
-                    const hit = if (e.exact) std.mem.eql(u8, tail, e.ext) else std.ascii.eqlIgnoreCase(tail, e.ext);
-                    if (hit) {
-                        have_ext = true;
-                        ext_seq = e.seq;
-                        break;
-                    }
-                }
-            }
-        }
-        if (t == C_LINK and linkok == 0) {
-            if (s.color_symlink_as_referent or s.isColored(C_ORPHAN)) t = C_ORPHAN;
-        }
-        return .{ .t = t, .have_ext = have_ext, .ext_seq = ext_seq };
-    }
-
-    fn printNameWithQuoting(s: *Ls, f: *const FileInfo, symlink_target: bool, stack: ?*std.ArrayList(i64), start_col: usize) usize {
-        s.processSignals();
-        const name = if (symlink_target) f.linkname.? else f.name;
-        const color: ?[]const u8 = if (s.print_with_color) s.getColorIndicator(f, symlink_target) else null;
-        const used_color_this_time = s.print_with_color and (color != null or s.isColored(C_NORM));
-        const len = s.quoteName(name, s.filename_style, &s.filename_extra, f.quoted, color, !symlink_target, stack, f.absolute_name);
-        if (used_color_this_time) {
-            s.prepNonFilenameText();
-            if (s.line_length != 0 and len > 0 and (start_col / s.line_length != (start_col + len - 1) / s.line_length)) {
-                s.putIndicator(s.indicatorStr(C_CLR_TO_EOL));
-            }
-        }
-        return len;
-    }
-
-    fn formatInode(f: *const FileInfo, buf: *[24]u8) []const u8 {
-        if (f.stat_ok and f.st.ino != NOT_AN_INODE) return std.fmt.bufPrint(buf, "{d}", .{f.st.ino}) catch "?";
-        return "?";
-    }
-
-    fn printFileNameAndFrills(s: *Ls, f: *FileInfo, start_col: usize) usize {
-        s.setNormalColor();
-        var nb: [24]u8 = undefined;
-        if (s.print_inode) {
-            const t = formatInode(f, &nb);
-            s.putRight(t, if (s.format == .with_commas) 0 else s.inode_number_width);
-            s.putByte(' ');
-        }
-        if (s.print_block_size) {
-            var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
-            s.putRight(t, if (s.format == .with_commas) 0 else s.block_size_width);
-            s.putByte(' ');
-        }
-        if (s.print_scontext) {
-            s.putRight(f.scontext, if (s.format == .with_commas) 0 else s.scontext_width);
-            s.putByte(' ');
-        }
-        var width = s.printNameWithQuoting(f, false, null, start_col);
-        if (s.indicator_style != .none) {
-            width += @intFromBool(s.printTypeIndicator(f.stat_ok, f.st.mode, f.filetype));
-        }
-        return width;
-    }
-
-    fn lengthOfFileNameAndFrills(s: *Ls, f: *FileInfo) usize {
-        var len: usize = 0;
-        if (s.print_inode) {
-            len += 1 + (if (s.format == .with_commas) decLen(f.st.ino) else s.inode_number_width);
-        }
-        if (s.print_block_size) {
-            var hb: [human.longest]u8 = undefined;
-            len += 1 + (if (s.format == .with_commas)
-                blk: {
-                const t: []const u8 = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
-                break :blk t.len;
-            }
-            else
-                s.block_size_width);
-        }
-        if (s.print_scontext) len += 1 + (if (s.format == .with_commas) f.scontext.len else s.scontext_width);
-        len += s.nameWidth(f);
-        if (s.indicator_style != .none) {
-            if (s.getTypeIndicator(f.stat_ok, f.st.mode, f.filetype) != 0) len += 1;
-        }
-        return len;
-    }
-
-    fn indent(s: *Ls, from_in: usize, to: usize) void {
-        var from = from_in;
-        while (from < to) {
-            if (s.tabsize != 0 and to / s.tabsize > (from + 1) / s.tabsize) {
-                s.putByte('\t');
-                from += s.tabsize - from % s.tabsize;
+        var from: usize = 0;
+        var to: usize = 0;
+        while (from < q.len) {
+            const d = unicode.decode(q, from);
+            const len: usize = if (d.valid) d.len else 1;
+            if (d.valid and unicode.isPrint(d.cp)) {
+                std.mem.copyForwards(u8, q[to..][0..len], q[from..][0..len]);
+                to += len;
             } else {
-                s.putByte(' ');
-                from += 1;
+                q[to] = '?';
+                to += 1;
             }
+            from += len;
         }
+        l.quoted.shrinkRetainingCapacity(to);
     }
 
-    fn calculateColumns(s: *Ls, by_columns: bool, infos: *std.ArrayList(ColumnInfo)) usize {
-        const n = s.files.items.len;
-        const max_cols = if (s.max_idx > 0 and s.max_idx < n) s.max_idx else n;
+    /// Columns taken by `text`. In UTF-8 a name with anything unprintable has
+    /// no known width and counts as none.
+    fn columns(l: *const Lister, shown: []const u8) usize {
+        return if (l.opts.utf8) utf8Width(shown) else asciiWidth(shown);
+    }
+
+    fn utf8Width(shown: []const u8) usize {
         var i: usize = 0;
-        while (i < max_cols) : (i += 1) {
-            const arr = s.gpa.alloc(usize, i + 1) catch return 1;
-            @memset(arr, MIN_COLUMN_WIDTH);
-            infos.append(s.gpa, .{ .valid_len = true, .line_len = (i + 1) * MIN_COLUMN_WIDTH, .col_arr = arr }) catch return 1;
+        var n: usize = 0;
+        while (i < shown.len) {
+            const d = unicode.decode(shown, i);
+            if (!d.valid or !unicode.isPrint(d.cp)) return 0;
+            n += unicode.width(d.cp);
+            i += d.len;
         }
-        for (s.files.items, 0..) |f, filesno| {
-            const name_length = s.lengthOfFileNameAndFrills(f);
-            var k: usize = 0;
-            while (k < max_cols) : (k += 1) {
-                const ci = &infos.items[k];
-                if (ci.valid_len) {
-                    const idx = if (by_columns) filesno / ((n + k) / (k + 1)) else filesno % (k + 1);
-                    const real_length = name_length + (if (idx == k) @as(usize, 0) else 2);
-                    if (ci.col_arr[idx] < real_length) {
-                        ci.line_len += real_length - ci.col_arr[idx];
-                        ci.col_arr[idx] = real_length;
-                        ci.valid_len = ci.line_len < s.line_length;
-                    }
-                }
-            }
-        }
-        var cols = max_cols;
-        while (cols > 1) : (cols -= 1) {
-            if (infos.items[cols - 1].valid_len) break;
-        }
-        return cols;
+        return n;
     }
 
-    fn freeColumns(s: *Ls, infos: *std.ArrayList(ColumnInfo)) void {
-        for (infos.items) |ci| s.gpa.free(ci.col_arr);
-        infos.deinit(s.gpa);
-    }
-
-    fn printManyPerLine(s: *Ls) void {
-        var infos: std.ArrayList(ColumnInfo) = .empty;
-        defer s.freeColumns(&infos);
-        const cols = s.calculateColumns(true, &infos);
-        const line_fmt = infos.items[cols - 1];
-        const n = s.files.items.len;
-        const rows = n / cols + @intFromBool(n % cols != 0);
-        var row: usize = 0;
-        while (row < rows) : (row += 1) {
-            var col: usize = 0;
-            var filesno = row;
-            var pos: usize = 0;
-            while (true) {
-                const f = s.files.items[filesno];
-                const name_length = s.lengthOfFileNameAndFrills(f);
-                const max_name_length = line_fmt.col_arr[col];
-                col += 1;
-                _ = s.printFileNameAndFrills(f, pos);
-                if (n - rows <= filesno) break;
-                filesno += rows;
-                s.indent(pos + name_length, pos + max_name_length);
-                pos += max_name_length;
-            }
-            s.putByte(s.eolbyte);
-        }
-    }
-
-    fn printHorizontal(s: *Ls) void {
-        var infos: std.ArrayList(ColumnInfo) = .empty;
-        defer s.freeColumns(&infos);
-        const cols = s.calculateColumns(false, &infos);
-        const line_fmt = infos.items[cols - 1];
-        var pos: usize = 0;
-        var f = s.files.items[0];
-        var name_length = s.lengthOfFileNameAndFrills(f);
-        var max_name_length = line_fmt.col_arr[0];
-        _ = s.printFileNameAndFrills(f, 0);
-        var filesno: usize = 1;
-        while (filesno < s.files.items.len) : (filesno += 1) {
-            const col = filesno % cols;
-            if (col == 0) {
-                s.putByte(s.eolbyte);
-                pos = 0;
-            } else {
-                s.indent(pos + name_length, pos + max_name_length);
-                pos += max_name_length;
-            }
-            f = s.files.items[filesno];
-            _ = s.printFileNameAndFrills(f, pos);
-            name_length = s.lengthOfFileNameAndFrills(f);
-            max_name_length = line_fmt.col_arr[col];
-        }
-        s.putByte(s.eolbyte);
-    }
-
-    fn printWithSeparator(s: *Ls, sep: u8) void {
-        var pos: usize = 0;
-        for (s.files.items, 0..) |f, filesno| {
-            const len: usize = if (s.line_length != 0) s.lengthOfFileNameAndFrills(f) else 0;
-            if (filesno != 0) {
-                var separator: u8 = undefined;
-                if (s.line_length == 0 or (pos + len + 2 < s.line_length)) {
-                    pos += 2;
-                    separator = ' ';
-                } else {
-                    pos = 0;
-                    separator = s.eolbyte;
-                }
-                s.putByte(sep);
-                s.putByte(separator);
-            }
-            _ = s.printFileNameAndFrills(f, pos);
-            pos += len;
-        }
-        s.putByte(s.eolbyte);
-    }
-
-    fn modeString(mode: u32, buf: *[12]u8) void {
-        buf[0] = switch (mode & 0o170000) {
-            0o100000 => '-',
-            0o040000 => 'd',
-            0o060000 => 'b',
-            0o020000 => 'c',
-            0o120000 => 'l',
-            0o010000 => 'p',
-            0o140000 => 's',
-            else => '?',
-        };
-        buf[1] = if (mode & 0o400 != 0) 'r' else '-';
-        buf[2] = if (mode & 0o200 != 0) 'w' else '-';
-        buf[3] = if (mode & 0o4000 != 0) (if (mode & 0o100 != 0) @as(u8, 's') else 'S') else if (mode & 0o100 != 0) 'x' else '-';
-        buf[4] = if (mode & 0o040 != 0) 'r' else '-';
-        buf[5] = if (mode & 0o020 != 0) 'w' else '-';
-        buf[6] = if (mode & 0o2000 != 0) (if (mode & 0o010 != 0) @as(u8, 's') else 'S') else if (mode & 0o010 != 0) 'x' else '-';
-        buf[7] = if (mode & 0o004 != 0) 'r' else '-';
-        buf[8] = if (mode & 0o002 != 0) 'w' else '-';
-        buf[9] = if (mode & 0o1000 != 0) (if (mode & 0o001 != 0) @as(u8, 't') else 'T') else if (mode & 0o001 != 0) 'x' else '-';
-        buf[10] = ' ';
-        buf[11] = 0;
-    }
-
-    /// strftime into `out`; false when the year does not fit a struct tm.
-    fn formatTime(s: *Ls, out: *std.ArrayList(u8), format: []const u8, sec: i64, nsec: u32) bool {
-        s.ensureZone();
-        var tm = tzmod.localtime(&s.zone, sec);
-        tm.locale = s.time_locale;
-        if (tm.year - 1900 > std.math.maxInt(i32) or tm.year - 1900 < std.math.minInt(i32)) return false;
-        var text = format;
-        var replaced: std.ArrayList(u8) = .empty;
-        defer replaced.deinit(s.gpa);
-        if (s.padded_months) |months| {
-            var i: usize = 0;
-            while (i < format.len) : (i += 1) {
-                if (format[i] == '%' and i + 1 < format.len) {
-                    i += 1;
-                    const part = if (format[i] == 'b') months[tm.mon - 1] else format[i - 1 .. i + 1];
-                    replaced.appendSlice(s.gpa, part) catch return false;
-                } else replaced.append(s.gpa, format[i]) catch return false;
-            }
-            text = replaced.items;
-        }
-        strftime.format(out, s.gpa, text, &tm, sec, nsec) catch return false;
-        return true;
-    }
-
-    fn longTimeExpectedWidth(s: *Ls) usize {
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(s.gpa);
-        if (!s.formatTime(&out, s.long_time_format[0], 0, 0)) return 0;
-        var w: usize = 0;
-        for (out.items) |c| {
-            if (c >= 0x20 and c <= 0x7e) w += 1;
-        }
-        return w;
-    }
-
-    fn printLongFormat(s: *Ls, f: *FileInfo) void {
-        var modebuf: [12]u8 = undefined;
-        if (f.stat_ok) {
-            modeString(f.st.mode, &modebuf);
-        } else {
-            modebuf[0] = filetype_letter[@intFromEnum(f.filetype)];
-            @memset(modebuf[1..11], '?');
-            modebuf[11] = 0;
-        }
-        var mode_len: usize = 11;
-        if (!s.any_has_acl) {
-            mode_len = 10;
-        } else switch (f.acl_type) {
-            .lsm_context_only => modebuf[10] = '.',
-            .yes => modebuf[10] = '+',
-            .unknown => modebuf[10] = '?',
-            .none => {},
-        }
-        mode_len = if (!s.any_has_acl) 10 else 11;
-
-        const when: Ts = timeOf(f, s.time_type);
-        var btime_ok = true;
-        if (s.time_type == .btime and when.sec == -1 and when.nsec == -1) btime_ok = false;
-
-        var nb: [24]u8 = undefined;
-        s.diredIndent();
-        var mark: i64 = s.dired_pos;
-        if (s.print_inode) {
-            const t = formatInode(f, &nb);
-            s.putRight(t, s.inode_number_width);
-            s.putByte(' ');
-        }
-
-        if (s.print_block_size) {
-            var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.blocks, &hb, s.human_output_opts, 512, s.output_block_size, s.numeric_locale);
-            s.putRight(t, s.block_size_width);
-            s.putByte(' ');
-        }
-
-        s.put(modebuf[0..mode_len]);
-        s.putByte(' ');
-        {
-            const t = if (!f.stat_ok) "?" else (std.fmt.bufPrint(&nb, "{d}", .{f.st.nlink}) catch "?");
-            s.putRight(t, s.nlink_width);
-            s.putByte(' ');
-        }
-
-        const had_ids = s.print_owner or s.print_group or s.print_author or s.print_scontext;
-        if (s.print_owner) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.userOf(f), f.st.uid, s.owner_width);
-        if (s.print_group) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.groupOf(f), f.st.gid, s.group_width);
-        if (s.print_author) s.formatUserOrGroup(if (!f.stat_ok) "?" else s.userOf(f), f.st.uid, s.author_width);
-        if (s.print_scontext) s.formatUserOrGroup(f.scontext, 0, s.scontext_width);
-        if (had_ids) mark = s.dired_pos;
-
-        if (f.stat_ok and ((f.st.mode & 0o170000) == 0o020000 or (f.st.mode & 0o170000) == 0o060000)) {
-            var mb: [24]u8 = undefined;
-            var nb2: [24]u8 = undefined;
-            const mj = std.fmt.bufPrint(&mb, "{d}", .{f.st.rdev_major}) catch "";
-            const mn = std.fmt.bufPrint(&nb2, "{d}", .{f.st.rdev_minor}) catch "";
-            const blanks = @as(isize, @intCast(s.file_size_width)) - @as(isize, @intCast(s.major_device_number_width + 2 + s.minor_device_number_width));
-            const mjw = s.major_device_number_width + @as(usize, @intCast(@max(0, blanks)));
-            s.putRight(mj, mjw);
-            s.put(", ");
-            s.putRight(mn, s.minor_device_number_width);
-            s.putByte(' ');
-        } else {
-            var hb: [human.longest]u8 = undefined;
-            const t = if (!f.stat_ok) "?" else human.readableIn(f.st.size, &hb, s.file_human_output_opts, 1, s.file_output_block_size, s.numeric_locale);
-            s.putRight(t, s.file_size_width);
-            s.putByte(' ');
-        }
-
-        var time_text: std.ArrayList(u8) = .empty;
-        defer time_text.deinit(s.gpa);
-        var formatted = false;
-        if (f.stat_ok and btime_ok) {
-            if (s.current_time_sec == std.math.minInt(i64) or tsCmp(s.current_time_sec, s.current_time_nsec, when.sec, when.nsec) < 0) s.gettime();
-            const six_months_ago_sec = s.current_time_sec - 31556952 / 2;
-            const recent = tsCmp(six_months_ago_sec, s.current_time_nsec, when.sec, when.nsec) < 0 and
-                tsCmp(when.sec, when.nsec, s.current_time_sec, s.current_time_nsec) < 0;
-            const fmt_str = s.long_time_format[@intFromBool(recent)];
-            formatted = s.formatTime(&time_text, fmt_str, when.sec, @intCast(@max(0, when.nsec)));
-        }
-        if (formatted) {
-            s.put(time_text.items);
-            s.putByte(' ');
-        } else {
-            var tb: [32]u8 = undefined;
-            const t = if (!f.stat_ok or !btime_ok) "?" else (std.fmt.bufPrint(&tb, "{d}", .{when.sec}) catch "?");
-            s.putRight(t, s.longTimeExpectedWidth());
-            s.putByte(' ');
-        }
-
-        const start_col: usize = @intCast(s.dired_pos - mark);
-        const w = s.printNameWithQuoting(f, false, &s.dired_offsets, start_col);
-        if (f.filetype == .symbolic_link) {
-            if (f.linkname != null) {
-                s.put(" -> ");
-                _ = s.printNameWithQuoting(f, true, null, start_col + w + 4);
-                if (s.indicator_style != .none) _ = s.printTypeIndicator(true, f.linkmode, .unknown);
-            }
-        } else if (s.indicator_style != .none) {
-            _ = s.printTypeIndicator(f.stat_ok, f.st.mode, f.filetype);
-        }
-    }
-
-    fn tsCmp(as: i64, an: i64, bs: i64, bn: i64) i32 {
-        if (as != bs) return if (as < bs) -1 else 1;
-        if (an != bn) return if (an < bn) -1 else 1;
-        return 0;
-    }
-
-    fn dumpOffsets(s: *Ls, prefix: []const u8, offs: *std.ArrayList(i64)) void {
-        if (offs.items.len == 0) return;
-        s.out.write(prefix);
-        for (offs.items) |v| s.out.print(" {d}", .{v});
-        s.out.writeByte('\n');
-    }
-
-    /// --json: one object per listed file, in the order the text form would
-    /// print them. The array brackets are written by the first/last entry.
-    fn printJsonFiles(s: *Ls) void {
-        for (s.files.items) |f| {
-            var aw: Io.Writer.Allocating = .init(s.gpa);
-            defer aw.deinit();
-            const e = s.makeEntry(f, "");
-            const ok = if (e.stat) |*st|
-                fileinfo.writeJsonIn(&aw.writer, e.dir, e.name, st, e.link_target, e.owner, e.group)
-            else
-                fileinfo.writeJsonUnknownIn(&aw.writer, e.dir, e.name);
-            ok catch continue;
-            if (!s.json_lines) s.put(if (s.json_count == 0) "[\n" else ",\n");
-            s.put(aw.written());
-            if (s.json_lines) s.put("\n");
-            s.json_count += 1;
-        }
-    }
-
-    // ------------------------------------------------------- entry model
-
-    fn kindOf(f: *const FileInfo) Kind {
-        if (f.stat_ok) {
-            return switch (f.st.mode & 0o170000) {
-                0o100000 => .file,
-                0o040000 => .directory,
-                0o120000 => .symlink,
-                0o010000 => .fifo,
-                0o140000 => .socket,
-                0o020000 => .char_device,
-                0o060000 => .block_device,
-                else => .unknown,
-            };
-        }
-        return switch (f.filetype) {
-            .normal => .file,
-            .directory, .arg_directory => .directory,
-            .symbolic_link => .symlink,
-            .fifo => .fifo,
-            .sock => .socket,
-            .chardev => .char_device,
-            .blockdev => .block_device,
-            .whiteout => .whiteout,
-            .unknown => .unknown,
+    /// Whether unquoted names are indented to line up with quoted ones.
+    fn aligns(l: *const Lister) bool {
+        const o = &l.opts;
+        const layout = o.format == .long or
+            ((o.format == .many_per_line or o.format == .horizontal) and o.line_length != 0);
+        return layout and switch (o.filename_style) {
+            .shell, .shell_escape, .c_maybe => true,
+            else => false,
         };
     }
 
-    /// The `Entry` for a collected file. Slices point into the current
-    /// directory's storage (and `display`); valid until the directory's list
-    /// is cleared.
-    fn makeEntry(s: *Ls, f: *const FileInfo, display: []const u8) Entry {
-        var e: Entry = .{
-            .name = f.name,
-            .dir = s.json_dir,
-            .display_name = display,
-            .kind = kindOf(f),
-            .stat = if (f.stat_ok) f.st else null,
-            .link_target = f.linkname,
-            .link_target_ok = f.linkok,
-            .security_context = if (std.mem.eql(u8, f.scontext, "?")) null else f.scontext,
-            .has_acl = f.acl_type == .yes,
-            .has_capability = f.has_capability,
+    fn padded(l: *const Lister, f: File) bool {
+        return l.widths.any_quoted and !f.quoted and l.aligns();
+    }
+
+    fn sizeText(l: *Lister, buf: *[human.longest]u8, size: u64) []const u8 {
+        return human.readableIn(size, buf, l.opts.file_human_output_opts, 1, l.opts.file_output_block_size, l.numeric);
+    }
+
+    fn blockText(l: *Lister, buf: *[human.longest]u8, blocks: u64) []const u8 {
+        return human.readableIn(blocks, buf, l.opts.human_output_opts, 512, l.opts.output_block_size, l.numeric);
+    }
+
+    /// Account for one more file of the batch.
+    fn measure(l: *Lister, f: *File) OOM!void {
+        const o = &l.opts;
+        const w = &l.widths;
+        if (l.text() or o.sort_type.? == .width) {
+            f.quoted = l.quote(f.name, &l.extra_chars);
+            f.width = std.math.cast(u32, l.columns(l.quoted.items)) orelse std.math.maxInt(u32);
+            w.any_quoted = w.any_quoted or f.quoted;
+        }
+        if (!l.text()) return;
+        if ((o.human_output_opts | o.file_human_output_opts) & human.group_digits != 0 and l.numeric == null)
+            l.numeric = localedata.numeric(l.env.io, l.keep.allocator(), l.env.environ);
+
+        const st = f.stat();
+        var buf: [human.longest]u8 = undefined;
+        // A file that could not be examined adds nothing to these two, even
+        // though a "?" is then printed for it.
+        if (o.print_inode) w.inode = @max(w.inode, if (st) |s| digits(s.ino) else 0);
+        if (o.print_block_size or o.format == .long) {
+            const blocks = if (st) |s| s.blocks else 0;
+            w.total_blocks +|= blocks;
+            if (o.print_block_size)
+                w.blocks = @max(w.blocks, if (st != null) l.blockText(&buf, blocks).len else 0);
+        }
+        if (o.print_scontext or o.format == .long) w.context = @max(w.context, l.contextOf(f.*).len);
+        if (o.format != .long) return;
+        w.any_acl = w.any_acl or f.has_acl or f.context != null;
+        w.nlink = @max(w.nlink, if (st) |s| digits(s.nlink) else 1);
+        var id_buf: [20]u8 = undefined;
+        if (o.print_owner or o.print_author)
+            // Account names are measured in bytes.
+            w.owner = @max(w.owner, l.account(f.*, .user, &id_buf).text.len);
+        if (o.print_group) w.group = @max(w.group, l.account(f.*, .group, &id_buf).text.len);
+        if (st) |s| {
+            if (f.kind == .char_device or f.kind == .block_device) {
+                w.major = @max(w.major, digits(s.rdev_major));
+                w.minor = @max(w.minor, digits(s.rdev_minor));
+                w.size = @max(w.size, w.major + 2 + w.minor);
+            } else w.size = @max(w.size, l.sizeText(&buf, s.size).len);
+        } else w.size = @max(w.size, 1);
+    }
+
+    fn contextOf(l: *const Lister, f: File) []const u8 {
+        _ = l;
+        return f.context orelse "?";
+    }
+
+    const Who = enum { user, group };
+
+    fn nameOf(l: *Lister, who: Who, id: u32) ?[]const u8 {
+        const map = if (who == .user) &l.user_names else &l.group_names;
+        if (map.get(id)) |known| return known;
+        if (l.users == null) l.users = userdb.Db.load(l.env.gpa, l.env.io);
+        const db = &l.users.?;
+        const found: ?[]const u8 = switch (who) {
+            .user => if (db.userByUid(id)) |u| u.name else null,
+            .group => if (db.groupByGid(id)) |g| g.name else null,
         };
-        if (s.indicator_style != .none) {
-            const c = s.getTypeIndicator(f.stat_ok, f.st.mode, f.filetype);
-            if (c != 0) e.indicator = c;
+        map.put(l.env.gpa, id, found) catch {};
+        return found;
+    }
+
+    /// The resolved name, or null with `numeric_ids` and when there is none.
+    fn accountName(l: *Lister, f: File, who: Who, st: *const sys.FileStat) ?[]const u8 {
+        if (l.opts.numeric_ids) return null;
+        if (owners.supported) {
+            return if (who == .user) f.owner else f.group;
         }
-        if (s.print_with_color) {
-            const c = s.colorChoice(f, false);
-            e.color_class = @enumFromInt(c.t);
-            e.color_sequence = if (c.have_ext) c.ext_seq else s.indicators[c.t];
+        return l.nameOf(who, if (who == .user) st.uid else st.gid);
+    }
+
+    fn account(l: *Lister, f: File, who: Who, buf: *[20]u8) Account {
+        const st = f.stat() orelse return .{ .text = "?" };
+        if (l.accountName(f, who, st)) |name| return .{ .text = name };
+        if (owners.supported and !l.opts.numeric_ids) return .{ .text = "?" };
+        const n = std.fmt.printInt(buf, if (who == .user) st.uid else st.gid, 10, .lower, .{});
+        return .{ .text = buf[0..n], .numeric = true };
+    }
+
+    // --------------------------------------------------------------- sorting
+
+    fn timeOf(l: *const Lister, st: *const sys.FileStat) ?Time {
+        return switch (l.opts.time_type) {
+            .mtime => .{ .sec = st.mtime_s, .nsec = st.mtime_ns },
+            .ctime => .{ .sec = st.ctime_s, .nsec = st.ctime_ns },
+            .atime => .{ .sec = st.atime_s, .nsec = st.atime_ns },
+            .btime => if (st.has_btime) .{ .sec = st.btime_s, .nsec = st.btime_ns } else null,
+        };
+    }
+
+    fn sortTime(l: *const Lister, f: File) Time {
+        const st = f.stat() orelse return .{ .sec = 0, .nsec = 0 };
+        // A time the file system does not record counts as the oldest.
+        return l.timeOf(st) orelse .{ .sec = std.math.minInt(i64), .nsec = 0 };
+    }
+
+    fn extension(name: []const u8) []const u8 {
+        const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return "";
+        return name[dot..];
+    }
+
+    fn compare(l: *const Lister, a: File, b: File) std.math.Order {
+        const by_name = std.mem.order(u8, a.name, b.name);
+        const first: std.math.Order = switch (l.opts.sort_type.?) {
+            .name, .none => .eq,
+            .extension => std.mem.order(u8, extension(a.name), extension(b.name)),
+            .width => std.math.order(
+                @as(u64, a.width) + @intFromBool(l.padded(a)),
+                @as(u64, b.width) + @intFromBool(l.padded(b)),
+            ),
+            // Largest and newest first.
+            .size => std.math.order(
+                if (b.stat()) |s| s.size else 0,
+                if (a.stat()) |s| s.size else 0,
+            ),
+            .time => newer: {
+                const x = l.sortTime(a);
+                const y = l.sortTime(b);
+                const sec = std.math.order(y.sec, x.sec);
+                break :newer if (sec != .eq) sec else std.math.order(y.nsec, x.nsec);
+            },
+            .version => std.math.order(filevercmp.cmp(a.name, b.name), 0),
+        };
+        return if (first != .eq) first else by_name;
+    }
+
+    fn before(l: *const Lister, a: File, b: File) bool {
+        if (l.opts.directories_first) {
+            const x = a.leadsToDirectory();
+            if (x != b.leadsToDirectory()) return x;
         }
-        if (f.stat_ok) {
-            const st = &f.st;
+        return l.compare(a, b) == if (l.opts.sort_reverse) std.math.Order.gt else .lt;
+    }
+
+    fn indexBefore(l: *const Lister, a: u32, b: u32) bool {
+        return l.before(l.files.items[a], l.files.items[b]);
+    }
+
+    /// Sort indices and then move each file once: the records are large.
+    fn sort(l: *Lister) void {
+        if (l.opts.sort_type.? == .none) return;
+        const files = l.files.items;
+        const from = l.batch.allocator().alloc(u32, files.len) catch
+            return std.mem.sort(File, files, @as(*const Lister, l), before);
+        for (from, 0..) |*index, i| index.* = @intCast(i);
+        std.mem.sort(u32, from, @as(*const Lister, l), indexBefore);
+        // Follow each cycle of the permutation, marking places as filled.
+        for (0..files.len) |start| {
+            if (from[start] == start) continue;
+            const first = files[start];
+            var to = start;
+            while (from[to] != start) {
+                const next = from[to];
+                files[to] = files[next];
+                from[to] = @intCast(to);
+                to = next;
+            }
+            files[to] = first;
+            from[to] = @intCast(to);
+        }
+    }
+
+    // ---------------------------------------------------------------- output
+
+    /// Whether this call produces the text listing.
+    fn text(l: *const Lister) bool {
+        return l.sink != null and !l.opts.json;
+    }
+
+    fn write(l: *Lister, bytes: []const u8) void {
+        const s = l.sink orelse return;
+        s.write(bytes);
+        l.position += bytes.len;
+    }
+
+    fn writeByte(l: *Lister, byte: u8) void {
+        l.write(&.{byte});
+    }
+
+    fn pad(l: *Lister, n: usize) void {
+        var left = n;
+        while (left > 0) {
+            const k = @min(left, spaces.len);
+            l.write(spaces[0..k]);
+            left -= k;
+        }
+    }
+
+    /// A number, or the "?" standing for one. Measured in bytes, as account
+    /// names are, even where a locale groups digits with a wider character.
+    fn right(l: *Lister, value: []const u8, width: usize) void {
+        l.pad(width -| value.len);
+        l.write(value);
+    }
+
+    fn number(l: *Lister, n: u64, width: usize) void {
+        var buf: [20]u8 = undefined;
+        l.right(buf[0..std.fmt.printInt(&buf, n, 10, .lower, .{})], width);
+    }
+
+    fn indent(l: *Lister) void {
+        if (l.opts.dired) l.write("  ");
+    }
+
+    fn mark(l: *Lister, offsets: *std.ArrayList(u64)) void {
+        if (l.opts.dired) offsets.append(l.env.gpa, l.position) catch l.outOfMemory();
+    }
+
+    fn writeHeader(l: *Lister, path: []const u8, operand: bool) void {
+        if (l.printed_block) l.write("\n");
+        l.printed_block = true;
+        const link = if (l.opts.print_hyperlink)
+            l.canonical(path, operand) catch null
+        else
+            null;
+        _ = l.quote(path, &l.dir_extra_chars);
+        l.indent();
+        l.mark(&l.subdired);
+        l.writeLinked(l.quoted.items, link, false);
+        l.mark(&l.subdired);
+        l.write(":\n");
+    }
+
+    fn writeTotal(l: *Lister) void {
+        var buf: [human.longest]u8 = undefined;
+        l.indent();
+        l.write("total ");
+        l.write(l.blockText(&buf, l.widths.total_blocks));
+        l.writeByte(l.opts.eolbyte);
+    }
+
+    fn finish(l: *Lister) void {
+        if (l.sink == null) return;
+        if (l.opts.json) {
+            if (!l.opts.json_lines) l.write(if (l.json_count == 0) "[]\n" else "\n]\n");
+            return;
+        }
+        if (l.used_color) {
+            const c = &l.colors.?;
+            const plain = std.mem.eql(u8, c.sequences[C_LEFT] orelse "", default_sequences[C_LEFT].?) and
+                std.mem.eql(u8, c.sequences[C_RIGHT] orelse "", default_sequences[C_RIGHT].?);
+            if (!plain) {
+                l.indicator(C_LEFT);
+                l.indicator(C_RIGHT);
+            }
+        }
+        if (l.opts.dired) {
+            l.writeOffsets("//DIRED//", l.dired.items);
+            l.writeOffsets("//SUBDIRED//", l.subdired.items);
+            const style = for (quotearg.style_values, quotearg.style_names) |v, n| {
+                if (v == l.opts.filename_style) break n;
+            } else unreachable;
+            l.write("//DIRED-OPTIONS// --quoting-style=");
+            l.write(style);
+            l.write("\n");
+        }
+    }
+
+    fn writeOffsets(l: *Lister, title: []const u8, offsets: []const u64) void {
+        if (offsets.len == 0) return;
+        l.write(title);
+        for (offsets) |n| {
+            l.write(" ");
+            l.number(n, 0);
+        }
+        l.write("\n");
+    }
+
+    /// Print, hand over or encode the sorted batch.
+    fn show(l: *Lister, dir: ?[]const u8) void {
+        if (l.files.items.len == 0) return;
+        if (!l.text()) {
+            for (l.files.items) |f| {
+                l.checkSignal();
+                const e = l.entry(f, dir);
+                if (l.collector) |c| c.func(c.context, &e) else l.writeJson(f, &e);
+            }
+            return;
+        }
+        switch (l.opts.format) {
+            .one_per_line => l.onePerLine(),
+            .long => for (l.files.items) |f| l.longLine(f),
+            .many_per_line => l.inColumns(true),
+            .horizontal => l.inColumns(false),
+            .with_commas => l.separated(','),
+        }
+    }
+
+    fn onePerLine(l: *Lister) void {
+        for (l.files.items) |f| {
+            l.writeItem(f, 0);
+            l.writeByte(l.opts.eolbyte);
+        }
+    }
+
+    // ----------------------------------------------------------------- data
+
+    fn entry(l: *Lister, f: File, dir: ?[]const u8) Entry {
+        var e: Entry = .{ .name = f.name, .dir = dir, .kind = f.kind };
+        if (l.collector != null) {
+            _ = l.quote(f.name, &l.extra_chars);
+            e.display_name = l.quoted.items;
+            e.indicator = l.indicatorChar(f.kind, f.mode());
+        }
+        e.link_target = f.link;
+        e.link_target_ok = f.link_mode != 0;
+        e.security_context = f.context;
+        e.has_acl = f.has_acl;
+        e.has_capability = f.has_capability;
+        if (f.stat()) |st| {
+            e.stat = st.*;
             e.size = st.size;
             e.blocks = st.blocks;
             e.mode = st.mode;
             e.nlink = st.nlink;
             e.uid = st.uid;
             e.gid = st.gid;
-            // Windows names come with the file, not from its uid.
-            e.owner = if (comptime owners.supported) f.owner_user else s.getUser(st.uid);
-            e.group = if (comptime owners.supported) f.owner_group else s.getGroup(st.gid);
+            e.owner = l.accountName(f, .user, st);
+            e.group = l.accountName(f, .group, st);
             e.inode = st.ino;
             e.dev = .{ st.dev_major, st.dev_minor };
             e.rdev = .{ st.rdev_major, st.rdev_minor };
@@ -1920,571 +1603,550 @@ const Ls = struct {
             e.mtime = .{ .sec = st.mtime_s, .nsec = st.mtime_ns };
             e.ctime = .{ .sec = st.ctime_s, .nsec = st.ctime_ns };
             if (st.has_btime) e.btime = .{ .sec = st.btime_s, .nsec = st.btime_ns };
-            e.time = switch (s.time_type) {
-                .mtime => e.mtime,
-                .ctime => e.ctime,
-                .atime => e.atime,
-                .btime => e.btime,
-            };
+            e.time = l.timeOf(st);
+        }
+        if (l.collector != null and l.colors != null) {
+            const paint = l.paintOf(f, false);
+            e.color_class = paint.class;
+            e.color_sequence = paint.sequence;
         }
         return e;
     }
 
-    fn emitEntries(s: *Ls, c: Collector) void {
-        for (s.files.items) |f| {
-            var q: QName = .{};
-            defer q.text.deinit(s.gpa);
-            s.quoteNameBuf(f.name, s.filename_style, &s.filename_extra, -1, &q);
-            const e = s.makeEntry(f, q.text.items);
-            c.func(c.context, &e);
+    fn writeJson(l: *Lister, f: File, e: *const Entry) void {
+        const s = l.sink.?;
+        if (!l.opts.json_lines) s.write(if (l.json_count == 0) "[\n" else ",\n");
+        l.json_count += 1;
+        if (!s.failed) {
+            const written = if (f.stat()) |st|
+                fileinfo.writeJsonIn(s.w, e.dir, e.name, st, e.link_target, e.owner, e.group)
+            else
+                fileinfo.writeJsonUnknownIn(s.w, e.dir, e.name);
+            written catch {
+                s.failed = true;
+            };
+        }
+        if (l.opts.json_lines) s.write("\n");
+    }
+
+    // --------------------------------------------------------------- colours
+
+    const Paint = struct { class: ColorClass, sequence: ?[]const u8 };
+
+    /// The colour of a file's name, or of the target shown after it.
+    fn paintOf(l: *const Lister, f: File, target: bool) Paint {
+        const c = &l.colors.?;
+        const link_ok = f.link_mode != 0;
+        const name = if (target) f.link.? else f.name;
+        if (target and !link_ok and c.colored(C_MISSING))
+            return .{ .class = .missing, .sequence = c.sequences[C_MISSING] };
+        const st = f.stat();
+        const mode = if (target) f.link_mode else if (c.link_as_target and link_ok) f.link_mode else f.mode();
+        const kind = if (!target and st == null) f.kind else kindOfMode(mode);
+        var class: ColorClass = switch (kind) {
+            .file => regular: {
+                if (st == null) break :regular .file;
+                if (mode & 0o4000 != 0 and c.colored(C_SETUID)) break :regular .setuid;
+                if (mode & 0o2000 != 0 and c.colored(C_SETGID)) break :regular .setgid;
+                if (f.has_capability and c.colored(C_CAP)) break :regular .capability;
+                if (mode & 0o111 != 0 and c.colored(C_EXEC)) break :regular .executable;
+                if (st.?.nlink > 1 and c.colored(C_MULTIHARDLINK)) break :regular .multi_hardlink;
+                break :regular .file;
+            },
+            .directory => directory: {
+                const sticky = mode & 0o1000 != 0;
+                const writable = mode & 0o002 != 0;
+                if (sticky and writable and c.colored(C_STICKY_OTHER_WRITABLE)) break :directory .sticky_other_writable;
+                if (writable and c.colored(C_OTHER_WRITABLE)) break :directory .other_writable;
+                if (sticky and c.colored(C_STICKY)) break :directory .sticky;
+                break :directory .directory;
+            },
+            .symlink => .symlink,
+            .fifo => .fifo,
+            .socket => .socket,
+            .block_device => .block_device,
+            .char_device => .char_device,
+            .unknown => .orphan,
+            .whiteout => .file,
+        };
+        if (class == .file) {
+            if (c.extensionFor(name)) |s| return .{ .class = class, .sequence = s };
+        }
+        if (class == .symlink and !link_ok and (c.link_as_target or c.colored(C_ORPHAN))) class = .orphan;
+        return .{ .class = class, .sequence = c.sequences[@backingInt(class)] };
+    }
+
+    /// Write one of the sequences as it is.
+    fn indicator(l: *Lister, which: usize) void {
+        if (l.colors.?.sequences[which]) |s| l.control(s);
+    }
+
+    /// Terminal control: not part of the text whose offsets --dired reports.
+    fn control(l: *Lister, bytes: []const u8) void {
+        if (l.sink) |s| s.write(bytes);
+    }
+
+    /// Back to the terminal's own colour.
+    fn resetColor(l: *Lister) void {
+        if (l.colors.?.sequences[C_END] != null) return l.indicator(C_END);
+        l.indicator(C_LEFT);
+        l.indicator(C_RESET);
+        l.indicator(C_RIGHT);
+    }
+
+    fn startColor(l: *Lister, sequence: []const u8) void {
+        // Clear whatever was in effect before the first colour of all.
+        if (!l.used_color) {
+            l.used_color = true;
+            l.resetColor();
+        }
+        l.indicator(C_LEFT);
+        l.control(sequence);
+        l.indicator(C_RIGHT);
+    }
+
+    /// The `no=` sequence, if it does anything.
+    fn normalColor(l: *const Lister) ?[]const u8 {
+        const c = if (l.colors) |*c| c else return null;
+        return if (c.colored(C_NORM)) c.sequences[C_NORM] else null;
+    }
+
+    // ----------------------------------------------------------------- names
+
+    /// Write a quoted name, as a hyperlink when there is a target for one.
+    /// With `outside`, its quote marks are left out of the link.
+    fn writeLinked(l: *Lister, name: []const u8, link: ?[]const u8, outside: bool) void {
+        const target = link orelse return l.write(name);
+        const skip: usize = @intFromBool(outside and name.len >= 2);
+        l.write(name[0..skip]);
+        l.write("\x1b]8;;file://");
+        l.write(l.host orelse host: {
+            const u = sys.uname();
+            l.host = l.keep.allocator().dupe(u8, u.nodename()) catch "";
+            break :host l.host.?;
+        });
+        if (target.len == 0 or !winpath.isSep(target[0])) l.write("/");
+        for (target) |ch| {
+            if (std.ascii.isAlphanumeric(ch) or std.mem.indexOfScalar(u8, "-._~/", ch) != null) {
+                l.writeByte(ch);
+            } else if (builtin.os.tag == .windows and ch == '\\') {
+                l.writeByte('/');
+            } else {
+                const hex = "0123456789abcdef";
+                l.write(&.{ '%', hex[ch >> 4], hex[ch & 15] });
+            }
+        }
+        l.write("\x07");
+        l.write(name[skip .. name.len - skip]);
+        l.write("\x1b]8;;\x07");
+        l.write(name[name.len - skip ..]);
+    }
+
+    /// The name of `f`, or with `target` what it links to, coloured and
+    /// linked. `column` is where it is taken to start, for telling whether
+    /// it wraps. Returns the length written.
+    fn writeName(l: *Lister, f: File, target: bool, column: u64) usize {
+        l.checkSignal();
+        const link = f.absolute;
+        const changed = l.quote(if (target) f.link.? else f.name, &l.extra_chars);
+        // A target is never indented, but where its own quoting would have
+        // had it indented the space still counts towards its length.
+        const indent_due = l.widths.any_quoted and l.aligns() and !(if (target) changed else f.quoted);
+        if (indent_due and !target) l.write(" ");
+
+        var sequence: ?[]const u8 = null;
+        const normal = l.normalColor();
+        if (l.colors != null) {
+            sequence = l.paintOf(f, target).sequence;
+            if (sequence) |s| {
+                if (normal != null) {
+                    l.indicator(C_LEFT);
+                    l.indicator(C_RIGHT);
+                }
+                l.startColor(s);
+            }
+        }
+        const outside = changed and l.widths.any_quoted and l.aligns();
+        if (!target) l.mark(&l.dired);
+        l.writeLinked(l.quoted.items, link, outside);
+        if (!target) l.mark(&l.dired);
+
+        // Wrapping is judged on bytes, not columns.
+        const taken = l.quoted.items.len + @intFromBool(indent_due);
+        if (sequence != null or normal != null) {
+            l.resetColor();
+            // A coloured name that wrapped leaves its background on the rest
+            // of the screen line.
+            const width = l.opts.line_length;
+            if (width != 0 and column / width != (column +| taken -| 1) / width)
+                l.indicator(C_CLEAR);
+        }
+        return taken;
+    }
+
+    fn indicatorChar(l: *const Lister, kind: Kind, mode: u32) u8 {
+        const style = l.opts.indicator_style;
+        if (style == .none) return 0;
+        if (kind == .directory) return '/';
+        if (style == .slash) return 0;
+        return switch (kind) {
+            .file => if (style == .classify and mode & 0o111 != 0) '*' else 0,
+            .symlink => '@',
+            .fifo => '|',
+            .socket => '=',
+            else => 0,
+        };
+    }
+
+    // ---------------------------------------------------------- short formats
+
+    const Frills = struct { inode: usize, blocks: usize, context: usize };
+
+    /// Widths of what precedes a name; the comma format does not pad.
+    fn frills(l: *Lister, f: File) Frills {
+        const o = &l.opts;
+        const st = f.stat();
+        const tight = o.format == .with_commas;
+        var buf: [human.longest]u8 = undefined;
+        var r: Frills = .{ .inode = l.widths.inode, .blocks = l.widths.blocks, .context = l.widths.context };
+        if (tight) r = .{
+            .inode = if (st) |s| digits(s.ino) else 1,
+            .blocks = if (!o.print_block_size) 0 else if (st) |s| l.blockText(&buf, s.blocks).len else 1,
+            .context = l.contextOf(f).len,
+        };
+        return r;
+    }
+
+    /// Columns the whole item takes.
+    fn itemWidth(l: *Lister, f: File) usize {
+        const o = &l.opts;
+        const x = l.frills(f);
+        var n: usize = f.width;
+        if (o.print_inode) n += x.inode + 1;
+        if (o.print_block_size) n += x.blocks + 1;
+        if (o.print_scontext) n += x.context + 1;
+        n += @intFromBool(l.padded(f));
+        n += @intFromBool(l.indicatorChar(f.kind, f.mode()) != 0);
+        return n;
+    }
+
+    fn writeInodeAndBlocks(l: *Lister, f: File, x: Frills) void {
+        const o = &l.opts;
+        const st = f.stat();
+        var buf: [human.longest]u8 = undefined;
+        if (o.print_inode) {
+            if (st) |s| l.number(s.ino, x.inode) else l.right("?", x.inode);
+            l.write(" ");
+        }
+        if (o.print_block_size) {
+            l.right(if (st) |s| l.blockText(&buf, s.blocks) else "?", x.blocks);
+            l.write(" ");
         }
     }
 
-    fn printCurrentFiles(s: *Ls) void {
-        if (s.collect) |c| return s.emitEntries(c);
-        if (s.json) return s.printJsonFiles();
-        switch (s.format) {
-            .one_per_line => for (s.files.items) |f| {
-                _ = s.printFileNameAndFrills(f, 0);
-                s.putByte(s.eolbyte);
-            },
-            .many_per_line => if (s.line_length == 0) s.printWithSeparator(' ') else s.printManyPerLine(),
-            .horizontal => if (s.line_length == 0) s.printWithSeparator(' ') else s.printHorizontal(),
-            .with_commas => s.printWithSeparator(','),
-            .long => for (s.files.items) |f| {
-                s.setNormalColor();
-                s.printLongFormat(f);
-                s.putByte(s.eolbyte);
-            },
+    /// One name with its frills, starting at `column`.
+    fn writeItem(l: *Lister, f: File, column: usize) void {
+        if (l.normalColor()) |s| l.startColor(s);
+        const x = l.frills(f);
+        l.writeInodeAndBlocks(f, x);
+        if (l.opts.print_scontext) {
+            const context = l.contextOf(f);
+            l.pad(x.context -| context.len);
+            l.write(context);
+            l.write(" ");
         }
+        // Wrapping is judged from where the item starts, without its frills.
+        _ = l.writeName(f, false, column);
+        const c = l.indicatorChar(f.kind, f.mode());
+        if (c != 0) l.writeByte(c);
     }
 
-
-    /// The part of `ls` after the options are settled.
-    fn listAll(s: *Ls, operands: []const []const u8) u8 {
-        const env = s.env;
-        s.max_idx = s.line_length / MIN_COLUMN_WIDTH;
-        if (s.line_length % MIN_COLUMN_WIDTH != 0) s.max_idx += 1;
-        s.filename_extra = .{};
-        s.dirname_extra = .{};
-        if (s.filename_style == .escape) s.filename_extra.add(' ');
-        if (@intFromEnum(s.indicator_style) >= @intFromEnum(IndicatorStyle.file_type)) {
-            const chars = "*=>@|";
-            for (chars[@intFromEnum(s.indicator_style) - @intFromEnum(IndicatorStyle.file_type) ..]) |c| s.filename_extra.add(c);
-        }
-        s.dirname_extra.add(':');
-
-        if (s.print_with_color) s.parseLsColor();
-        if (s.print_with_color) s.tabsize = 0;
-        if (s.print_with_color and s.catch_signals) {
-            sys.catchSignals();
-            s.signals_installed = true;
-        }
-
-        if (s.directories_first) {
-            s.check_symlink_mode = true;
-        } else if (s.print_with_color) {
-            if (s.isColored(C_ORPHAN) or (s.isColored(C_EXEC) and s.color_symlink_as_referent) or (s.isColored(C_MISSING) and s.format == .long))
-                s.check_symlink_mode = true;
-        }
-
-        if (s.dereference == .undefined) {
-            s.dereference = if (s.immediate_dirs or s.indicator_style == .classify or s.format == .long) .never else .command_line_symlink_to_dir;
-        }
-        if (s.recursive) s.loop_detect = true;
-
-        s.format_needs_stat = s.sort_type == .time or s.sort_type == .size or s.format == .long or s.print_block_size or s.print_hyperlink;
-        s.format_needs_type = !s.format_needs_stat and (s.recursive or s.print_with_color or s.print_scontext or s.directories_first or s.indicator_style != .none);
-        s.format_needs_capability = s.print_with_color and s.isColored(C_CAP);
-
-        if (s.print_hyperlink) {
-            for (0..256) |i| {
-                const c: u8 = @intCast(i);
-                s.rfc3986[i] = std.ascii.isAlphanumeric(c) or c == '~' or c == '-' or c == '.' or c == '_';
-            }
-            s.hostname = s.cfg.allocator().dupe(u8, sys.uname().nodename()) catch "";
-        }
-
-        s.clearFiles();
-
-        if (operands.len == 0) {
-            if (s.immediate_dirs) {
-                _ = s.gobbleFile(".", .directory, true, null);
-            } else s.queueDirectory(".", null, true);
-        } else {
-            for (operands) |name| _ = s.gobbleFile(name, .unknown, true, null);
-        }
-
-        if (s.files.items.len > 0) {
-            s.sortFiles();
-            if (!s.immediate_dirs) s.extractDirsFromFiles(null, true);
-        }
-
-        if (s.files.items.len > 0) {
-            s.printCurrentFiles();
-            if (s.pending.items.len > 0 and !s.textless()) s.putByte('\n');
-        } else if (operands.len <= 1 and s.pending.items.len == 1) {
-            s.print_dir_name = false;
-        }
-
-        while (s.pending.pop()) |pd| {
-            defer {
-                if (pd.name) |n| env.gpa.free(n);
-                if (pd.realname) |n| env.gpa.free(n);
-            }
-            if (s.loop_detect) {
-                if (pd.name == null) {
-                    _ = s.active.pop();
-                    continue;
+    /// Commas (or, for columns with no width limit, spaces), wrapping lines.
+    fn separated(l: *Lister, separator: u8) void {
+        const limit = l.opts.line_length;
+        var at: usize = 0;
+        for (l.files.items, 0..) |f, i| {
+            const n = l.itemWidth(f);
+            if (i > 0) {
+                l.writeByte(separator);
+                if (limit == 0 or at +| n +| 2 < limit) {
+                    l.write(" ");
+                    at += 2;
+                } else {
+                    l.writeByte(l.opts.eolbyte);
+                    at = 0;
                 }
             }
-            s.printDir(pd.name.?, pd.realname, pd.command_line_arg);
-            s.print_dir_name = true;
+            l.writeItem(f, at);
+            at +|= n;
         }
-
-        if (s.print_with_color and s.used_color) {
-            const lc = s.indicators[C_LEFT] orelse "";
-            const rc = s.indicators[C_RIGHT] orelse "";
-            if (!(std.mem.eql(u8, lc, "\x1b[") and std.mem.eql(u8, rc, "m"))) s.restoreDefaultColor();
-        }
-
-        if (s.json and !s.json_lines) s.put(if (s.json_count == 0) "[]\n" else "\n]\n");
-        if (s.oom) {
-            s.observer.emit(.out_of_memory);
-            s.exit_status = 2;
-        }
-
-        if (s.dired) {
-            s.dumpOffsets("//DIRED//", &s.dired_offsets);
-            s.dumpOffsets("//SUBDIRED//", &s.subdired_offsets);
-            s.out.print("//DIRED-OPTIONS// --quoting-style={s}\n", .{quotearg.style_names[@intFromEnum(s.filename_style)]});
-        }
-        return s.exit_status;
+        l.writeByte(l.opts.eolbyte);
     }
-};
 
-// ------------------------------------------------------------------ API
-
-/// Everything `ls` can be told. Fields are the final, resolved settings; the
-/// defaults give GNU's behaviour for a non-terminal standard output.
-pub const Options = struct {
-    format: Format = .one_per_line,
-    time_type: TimeType = .mtime,
-    /// A time option (-c, -u, --time) was given: sorts by that time unless the
-    /// format is long.
-    explicit_time: bool = false,
-    /// Null: by name, or by time when `explicit_time` and the format is not
-    /// long (resolved by `normalize`).
-    sort_type: ?SortType = null,
-    sort_reverse: bool = false,
-    print_owner: bool = true,
-    print_author: bool = false,
-    print_group: bool = true,
-    numeric_ids: bool = false,
-    print_block_size: bool = false,
-    /// Block-size display (`human_output_opts` are human.zig option bits).
-    human_output_opts: u32 = 0,
-    output_block_size: u64 = 1024,
-    file_human_output_opts: u32 = 0,
-    file_output_block_size: u64 = 1,
-    dired: bool = false,
-    /// Extension (decision 0003): the entries of every listed directory as
-    /// one JSON array; layout, quoting, colour and size-unit options then have
-    /// no effect (it behaves like -l with lstat).
-    json: bool = false,
-    /// With `json`: one object per line, without the array.
-    json_lines: bool = false,
-    indicator_style: IndicatorStyle = .none,
-    /// Colour with LS_COLORS (the library reads LS_COLORS, TERM and COLORTERM
-    /// from the environment and may turn this off, as GNU does).
-    print_with_color: bool = false,
-    print_hyperlink: bool = false,
-    /// Catch SIGHUP/INT/PIPE/QUIT/TERM/ALRM/TSTP while colouring and reset the
-    /// terminal colour before the signal takes effect (as GNU ls does). Off by
-    /// default because it changes process-wide signal actions (restored when
-    /// `run` returns); the command-line wrapper turns it on.
-    restore_color_on_signal: bool = false,
-    print_inode: bool = false,
-    dereference: Deref = .undefined,
-    recursive: bool = false,
-    immediate_dirs: bool = false,
-    directories_first: bool = false,
-    ignore_mode: IgnoreMode = .default,
-    /// --ignore (-I) and --hide patterns (shell wildcards).
-    ignore_patterns: []const []const u8 = &.{},
-    hide_patterns: []const []const u8 = &.{},
-    /// Replace unprintable bytes in names by '?' (-q).
-    qmark_funny_chars: bool = false,
-    /// Names are UTF-8: printable characters are shown and measured as such.
-    utf8: bool = false,
-    filename_style: quotearg.Style = .literal,
-    tabsize: usize = 8,
-    /// Width of the output for the column formats; 0 means no limit.
-    line_length: usize = 80,
-    print_scontext: bool = false,
-    /// Line terminator (--zero: 0).
-    eolbyte: u8 = '\n',
-    /// strftime formats for recent and old files in the long format.
-    long_time_format: [2][]const u8 = .{ "%b %e  %Y", "%b %e %H:%M" },
-    /// Derived by `normalize`: names with outer quotes are padded to line up.
-    align_variable_outer_quotes: bool = false,
-    normalized: bool = false,
-
-    /// Compute the settings derived from the others (alignment of quoted
-    /// names, the effect of `json` on format/hyperlink/dired, the default
-    /// sort). `run` calls it when the caller has not; calling it twice is
-    /// harmless.
-    pub fn normalize(o: *Options) void {
-        if (o.normalized) return;
-        o.normalized = true;
-        o.align_variable_outer_quotes = (o.format == .long or ((o.format == .many_per_line or o.format == .horizontal) and o.line_length != 0)) and
-            (o.filename_style == .shell or o.filename_style == .shell_escape or o.filename_style == .c_maybe);
-        if (o.json) {
-            // Same stat behaviour as -l (lstat by default, every field known).
-            o.format = .long;
-            o.print_hyperlink = false;
-            o.dired = false;
+    /// Move from column `from` to column `to`.
+    fn advance(l: *Lister, from: usize, to: usize) void {
+        var at = from;
+        const tab = l.opts.tabsize;
+        while (at < to) {
+            if (tab != 0 and to / tab > (at + 1) / tab) {
+                l.write("\t");
+                at += tab - at % tab;
+            } else {
+                l.write(" ");
+                at += 1;
+            }
         }
-        o.dired = o.dired and o.format == .long and !o.print_hyperlink;
-        if (o.sort_type == null) o.sort_type = if (o.format != .long and o.explicit_time) .time else .name;
     }
-};
 
-// ------------------------------------------------------- structured listing
+    /// No column is narrower than a one-letter name and its gap.
+    const narrowest = 3;
 
-/// The type of a listed file.
-pub const Kind = enum { unknown, file, directory, symlink, fifo, socket, char_device, block_device, whiteout };
+    const Layout = struct { rows: usize, columns: []const usize };
 
-/// The LS_COLORS class of an entry (the two-letter code in parentheses).
-pub const ColorClass = enum(u8) {
-    normal = C_NORM, // no
-    file = C_FILE, // fi
-    directory = C_DIR, // di
-    symlink = C_LINK, // ln
-    fifo = C_FIFO, // pi
-    socket = C_SOCK, // so
-    block_device = C_BLK, // bd
-    char_device = C_CHR, // cd
-    missing = C_MISSING, // mi
-    orphan = C_ORPHAN, // or
-    executable = C_EXEC, // ex
-    door = C_DOOR, // do
-    setuid = C_SETUID, // su
-    setgid = C_SETGID, // sg
-    sticky = C_STICKY, // st
-    other_writable = C_OTHER_WRITABLE, // ow
-    sticky_other_writable = C_STICKY_OTHER_WRITABLE, // tw
-    capability = C_CAP, // ca
-    multi_hardlink = C_MULTIHARDLINK, // mh
-};
-
-pub const Time = struct { sec: i64, nsec: u32 };
-
-/// One listed file. All fields are plain data: nothing here depends on a
-/// terminal, a width or the column layout. Strings are valid as documented on
-/// `walk` and `Listing`.
-pub const Entry = struct {
-    /// The name as the file system reports it (the operand for a command-line
-    /// argument), unquoted.
-    name: []const u8,
-    /// The directory the entry was listed in, as given to `ls` or reached by
-    /// -R (a symbolic link operand shows the link's name); null for an operand
-    /// that is itself listed (a file, or a directory with `immediate_dirs`).
-    dir: ?[]const u8 = null,
-    /// `name` quoted or escaped as the text listing would show it
-    /// (`filename_style`, `qmark_funny_chars`, -F characters), without colour.
-    display_name: []const u8 = "",
-    kind: Kind = .unknown,
-    /// False when the metadata could not be read; the fields below are then
-    /// zero or null and only `name`, `dir`, `display_name` and `kind` (from
-    /// the directory entry, may be .unknown) are meaningful.
-    stat: ?sys.FileStat = null,
-    /// File size in bytes.
-    size: u64 = 0,
-    /// Allocated size in 512-byte units.
-    blocks: u64 = 0,
-    /// st_mode: file type and permission bits.
-    mode: u32 = 0,
-    nlink: u32 = 0,
-    uid: u32 = 0,
-    gid: u32 = 0,
-    /// Resolved names; null when unknown or when `numeric_ids` is set.
-    owner: ?[]const u8 = null,
-    group: ?[]const u8 = null,
-    inode: u64 = 0,
-    /// Device holding the file, and the device number of a device node
-    /// (major, minor).
-    dev: [2]u32 = .{ 0, 0 },
-    rdev: [2]u32 = .{ 0, 0 },
-    atime: ?Time = null,
-    mtime: ?Time = null,
-    ctime: ?Time = null,
-    /// Birth time, when the file system records one.
-    btime: ?Time = null,
-    /// The one selected by `Options.time_type` (-c, -u, --time).
-    time: ?Time = null,
-    /// Where a symbolic link points (as stored); null for other files.
-    link_target: ?[]const u8 = null,
-    /// True when the link target exists. Only determined with an indicator
-    /// style or colour; false otherwise.
-    link_target_ok: bool = false,
-    /// SELinux context (`security.selinux`), null when the file has none.
-    security_context: ?[]const u8 = null,
-    /// An ACL attribute is present (the `+` of the long format).
-    has_acl: bool = false,
-    /// File capabilities are set (`security.capability`); only checked when
-    /// `print_with_color` is set and LS_COLORS gives `ca` a colour.
-    has_capability: bool = false,
-    /// The type indicator `-F`/`-p`/`--file-type` would append (`/`, `*`, `@`,
-    /// `|`, `=`), or 0 for none or when `indicator_style` is `.none`.
-    indicator: u8 = 0,
-    /// Colour class and the SGR parameters from LS_COLORS (for example
-    /// "01;34"); only when `print_with_color` is set. The sequence is null when
-    /// LS_COLORS gives the class no colour; an extension rule (`*.tar`) can
-    /// replace the sequence of a plain file.
-    color_class: ?ColorClass = null,
-    color_sequence: ?[]const u8 = null,
-};
-
-/// Callback for `walk`: `func` is called once per entry, in the order the
-/// text listing prints them.
-pub const Collector = struct {
-    context: ?*anyopaque = null,
-    func: *const fn (context: ?*anyopaque, entry: *const Entry) void,
-};
-
-/// An owned, collected listing (see `list`).
-pub const Listing = struct {
-    arena: std.heap.ArenaAllocator,
-    /// Every entry in print order: command-line operands that are not
-    /// descended into first, then each directory's contents (sorted as
-    /// requested); `Entry.dir` tells the groups apart.
-    entries: []const Entry,
-    result: Result,
-
-    pub fn deinit(l: *Listing) void {
-        l.arena.deinit();
-        l.* = undefined;
+    /// The most columns that fit the line, filled downwards or across.
+    fn fit(l: *Lister, down: bool) OOM!Layout {
+        const n = l.files.items.len;
+        const limit = l.opts.line_length;
+        const arena = l.batch.allocator();
+        const lengths = try arena.alloc(usize, n);
+        var sum: u64 = 0;
+        for (lengths, l.files.items) |*len, f| {
+            len.* = l.itemWidth(f);
+            sum += len.* + 2;
+        }
+        var count = @min(n, limit / narrowest + @intFromBool(limit % narrowest != 0));
+        count = @max(count, 1);
+        const widths = try arena.alloc(usize, count);
+        while (count > 1) : (count -= 1) {
+            const rows = (n + count - 1) / count;
+            // Even evenly spread these names would be too wide.
+            if (sum / rows > @as(u64, limit) + 2) continue;
+            const trial = widths[0..count];
+            @memset(trial, narrowest);
+            var line = count * narrowest;
+            for (lengths, 0..) |len, i| {
+                const col = if (down) i / rows else i % count;
+                const need = len + @as(usize, if (col == count - 1) 0 else 2);
+                if (need <= trial[col]) continue;
+                line += need - trial[col];
+                trial[col] = need;
+                if (line >= limit) break;
+            }
+            if (line < limit) return .{ .rows = rows, .columns = trial };
+        }
+        widths[0] = 0;
+        return .{ .rows = n, .columns = widths[0..1] };
     }
-};
 
-pub const FailureKind = enum { canonicalize, cannot_access, cannot_read_link, cannot_open_dir, cannot_determine_dev_ino, reading_directory };
-pub const Reason = union(enum) { errno: std.os.linux.E, err: anyerror };
-
-/// Problems that do not stop the listing.
-pub const Event = union(enum) {
-    /// A file or directory could not be examined or read; `ls` carries on and
-    /// the exit status becomes 1 (2 for command-line arguments).
-    failure: struct { kind: FailureKind, name: []const u8, reason: Reason },
-    /// A directory that contains itself (with -R).
-    already_listed: []const u8,
-    /// An allocation failed, so the listing is incomplete (exit status 2).
-    out_of_memory,
-    /// LS_COLORS holds an unknown two-letter code.
-    unrecognized_prefix: [2]u8,
-    /// LS_COLORS could not be parsed; colour is turned off.
-    unparsable_ls_colors,
-};
-
-pub const Result = struct {
-    /// GNU's exit status: 0, 1 (a problem below a directory) or 2 (a problem
-    /// with a command-line argument).
-    exit_status: u8,
-    /// Writing to the output failed (the listing is incomplete).
-    write_failed: bool,
-};
-
-/// List `operands` (the current directory when empty) as GNU ls does. The
-/// writer is flushed when done.
-pub fn run(env: Env, options: Options, operands: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event)) Result {
-    var o = options;
-    o.normalize();
-    return runImpl(env, o, operands, writer, observer, null);
-}
-
-/// Produce the listing `run` would print, as data, and call `collector.func`
-/// for each entry instead of writing text. The same collection and sorting code
-/// as `run` is used, so `Options` mean the same: `sort_type`, `sort_reverse`,
-/// `ignore_mode` (-a/-A), `recursive`, `immediate_dirs`, `ignore_patterns`,
-/// `hide_patterns`, `dereference` (-L/-H), `time_type`, `numeric_ids`,
-/// `indicator_style`, `filename_style`, `print_with_color` (LS_COLORS from
-/// `env`). Layout options (`format`, widths, `human_output_opts`, `dired`,
-/// `json`, `print_hyperlink`, `eolbyte`) have no effect: every entry carries
-/// its full metadata, as with -l. A symbolic link operand is followed or not
-/// as the same options would do for the text listing of the format given.
-///
-/// The strings of an `Entry` are valid only during the call; copy what you
-/// keep (`list` does). Failures arrive through `observer`, the status in
-/// the result. Nothing is written to any stream and no signal handlers are
-/// installed.
-pub fn walk(env: Env, options: Options, operands: []const []const u8, observer: common.Observer(Event), collector: Collector) Result {
-    var o = options;
-    o.json = false;
-    o.normalize();
-    if (o.dereference == .undefined) {
-        o.dereference = if (o.immediate_dirs or o.indicator_style == .classify or o.format == .long) .never else .command_line_symlink_to_dir;
+    fn inColumns(l: *Lister, down: bool) void {
+        if (l.opts.line_length == 0) return l.separated(' ');
+        const files = l.files.items;
+        const layout = l.fit(down) catch {
+            l.outOfMemory();
+            return l.onePerLine();
+        };
+        const count = layout.columns.len;
+        const lines = if (down) layout.rows else (files.len + count - 1) / count;
+        for (0..lines) |row| {
+            var at: usize = 0;
+            var col: usize = 0;
+            var i = if (down) row else row * count;
+            while (true) {
+                const f = files[i];
+                const n = l.itemWidth(f);
+                l.writeItem(f, at);
+                if (down) i += layout.rows else i += 1;
+                if (i >= files.len or (!down and col + 1 == count)) break;
+                l.advance(at + n, at + layout.columns[col]);
+                at += layout.columns[col];
+                col += 1;
+            }
+            l.writeByte(l.opts.eolbyte);
+        }
     }
-    // Gather every field, as -l does; nothing is printed.
-    o.format = .long;
-    o.print_hyperlink = false;
-    o.dired = false;
-    o.restore_color_on_signal = false;
-    var buf: [64]u8 = undefined;
-    var sink = Io.Writer.Discarding.init(&buf);
-    return runImpl(env, o, operands, &sink.writer, observer, collector);
-}
 
-const Collect = struct {
-    arena: *std.heap.ArenaAllocator,
-    list: std.ArrayList(Entry) = .empty,
-    failed: bool = false,
+    // ------------------------------------------------------------ long format
 
-    fn dup(c: *Collect, bytes: []const u8) []const u8 {
-        return c.arena.allocator().dupe(u8, bytes) catch {
-            c.failed = true;
-            return "";
+    fn writeAccount(l: *Lister, a: Account, width: usize) void {
+        if (a.numeric) l.pad(width -| a.text.len);
+        l.write(a.text);
+        if (!a.numeric) l.pad(width -| a.text.len);
+        l.write(" ");
+    }
+
+    fn longLine(l: *Lister, f: File) void {
+        const o = &l.opts;
+        const w = l.widths;
+        const st = f.stat();
+        var buf: [human.longest]u8 = undefined;
+        if (l.normalColor()) |s| l.startColor(s);
+        l.indent();
+        l.writeInodeAndBlocks(f, .{ .inode = w.inode, .blocks = w.blocks, .context = w.context });
+
+        var mode: [10]u8 = "??????????".*;
+        if (st) |s| {
+            _ = fileinfo.modeString(s.mode, &mode);
+        } else mode[0] = switch (f.kind) {
+            .unknown => '?',
+            .fifo => 'p',
+            .char_device => 'c',
+            .directory => 'd',
+            .block_device => 'b',
+            .file => '-',
+            .symlink => 'l',
+            .socket => 's',
+            .whiteout => 'w',
+        };
+        l.write(&mode);
+        if (w.any_acl) {
+            l.write(if (f.has_acl) "+" else if (f.context != null) "." else " ");
+        }
+        l.write(" ");
+        if (st) |s| l.number(s.nlink, w.nlink) else l.right("?", w.nlink);
+        l.write(" ");
+
+        var id: [20]u8 = undefined;
+        if (o.print_owner) l.writeAccount(l.account(f, .user, &id), w.owner);
+        if (o.print_group) l.writeAccount(l.account(f, .group, &id), w.group);
+        if (o.print_author) l.writeAccount(l.account(f, .user, &id), w.owner);
+        if (o.print_scontext) {
+            const context = l.contextOf(f);
+            l.write(context);
+            l.pad(w.context -| context.len);
+            l.write(" ");
+        }
+
+        // As the installed ls does, wrapping is judged as if the line began
+        // at the size.
+        const from_size = l.position;
+        if (st != null and (f.kind == .char_device or f.kind == .block_device)) {
+            l.number(st.?.rdev_major, w.size -| (2 + w.minor));
+            l.write(", ");
+            l.number(st.?.rdev_minor, w.minor);
+        } else l.right(if (st) |s| l.sizeText(&buf, s.size) else "?", w.size);
+        l.write(" ");
+
+        l.writeTime(if (st) |s| l.timeOf(s) else null);
+        l.write(" ");
+
+        var column = l.position - from_size;
+        column += l.writeName(f, false, column);
+        const target = f.link;
+        var c: u8 = 0;
+        if (target != null) {
+            l.write(" -> ");
+            _ = l.writeName(f, true, column + 4);
+            c = l.indicatorChar(kindOfMode(f.link_mode), f.link_mode);
+        } else if (f.kind != .symlink) {
+            // A link whose target is not shown gets no mark: in this format
+            // the mark is the target's.
+            c = l.indicatorChar(f.kind, f.mode());
+        }
+        if (c != 0) l.writeByte(c);
+        l.writeByte(o.eolbyte);
+    }
+
+    // ------------------------------------------------------------------ times
+
+    fn clock(l: *const Lister) Time {
+        const ns = Io.Clock.now(.real, l.env.io).nanoseconds;
+        return .{
+            .sec = @intCast(@divFloor(ns, std.time.ns_per_s)),
+            .nsec = @intCast(@mod(ns, std.time.ns_per_s)),
         };
     }
 
-    fn add(context: ?*anyopaque, e: *const Entry) void {
-        const c: *Collect = @ptrCast(@alignCast(context.?));
-        var n = e.*;
-        n.name = c.dup(e.name);
-        n.dir = if (e.dir) |d| c.dup(d) else null;
-        n.display_name = c.dup(e.display_name);
-        if (e.owner) |x| n.owner = c.dup(x);
-        if (e.group) |x| n.group = c.dup(x);
-        if (e.link_target) |x| n.link_target = c.dup(x);
-        if (e.security_context) |x| n.security_context = c.dup(x);
-        if (e.color_sequence) |x| n.color_sequence = c.dup(x);
-        c.list.append(c.arena.allocator(), n) catch {
-            c.failed = true;
-        };
+    fn earlier(a: Time, b: Time) bool {
+        return a.sec < b.sec or (a.sec == b.sec and a.nsec < b.nsec);
+    }
+
+    /// Less than half a year old and not in the future.
+    fn isRecent(l: *Lister, when: Time) bool {
+        var now = l.now orelse l.clock();
+        // The file may have been written since the clock was read.
+        if (earlier(now, when)) now = l.clock();
+        l.now = now;
+        return earlier(.{ .sec = now.sec - recent_span, .nsec = now.nsec }, when) and earlier(when, now);
+    }
+
+    fn loadZone(l: *Lister) *const tzmod.Zone {
+        if (l.zone == null) {
+            l.zone = tzmod.load(l.env.gpa, l.env.io, l.env.getenv("TZ"));
+            l.time_locale = localedata.time(l.env.io, l.keep.allocator(), l.env.environ);
+            if (l.time_locale) |t| l.months = l.padMonths(t) catch null;
+        }
+        return &l.zone.?;
+    }
+
+    fn padMonths(l: *Lister, t: *const localedata.Time) OOM![12][]const u8 {
+        // Locale data is UTF-8, whatever the character type in force.
+        var widest: usize = 0;
+        for (t.abmon) |m| widest = @max(widest, utf8Width(m));
+        var months: [12][]const u8 = undefined;
+        for (&months, t.abmon) |*out, m| {
+            const n = widest - utf8Width(m);
+            const month = try l.keep.allocator().alloc(u8, m.len + n);
+            @memcpy(month[0..m.len], m);
+            @memset(month[m.len..], ' ');
+            out.* = month;
+        }
+        return months;
+    }
+
+    /// strftime into `l.scratch`, with a bare %b taking the padded month.
+    fn formatTime(l: *Lister, format: []const u8, tm: *const tzmod.Tm, when: Time) OOM!void {
+        const gpa = l.env.gpa;
+        l.scratch.clearRetainingCapacity();
+        var done: usize = 0;
+        if (l.months) |months| {
+            var i: usize = 0;
+            while (i + 1 < format.len) {
+                if (format[i] != '%') {
+                    i += 1;
+                    continue;
+                }
+                if (format[i + 1] == 'b') {
+                    try strftime.format(&l.scratch, gpa, format[done..i], tm, when.sec, when.nsec);
+                    try l.scratch.appendSlice(gpa, months[tm.mon - 1]);
+                    done = i + 2;
+                }
+                i += 2;
+            }
+        }
+        try strftime.format(&l.scratch, gpa, format[done..], tm, when.sec, when.nsec);
+    }
+
+    /// The width given to a time that cannot be formatted: that of 1970.
+    fn unknownTimeWidth(l: *Lister) usize {
+        if (l.unknown_time_width) |w| return w;
+        var tm = tzmod.localtime(l.loadZone(), 0);
+        tm.locale = l.time_locale;
+        l.formatTime(l.opts.long_time_format[0], &tm, .{ .sec = 0, .nsec = 0 }) catch l.outOfMemory();
+        l.unknown_time_width = asciiWidth(l.scratch.items);
+        return l.unknown_time_width.?;
+    }
+
+    fn writeTime(l: *Lister, time: ?Time) void {
+        const when = time orelse return l.right("?", l.unknownTimeWidth());
+        var tm = tzmod.localtime(l.loadZone(), when.sec);
+        if (!tzmod.fitsStructTm(&tm)) {
+            var buf: [24]u8 = undefined;
+            const seconds = std.fmt.bufPrint(&buf, "{d}", .{when.sec}) catch unreachable;
+            return l.right(seconds, l.unknownTimeWidth());
+        }
+        tm.locale = l.time_locale;
+        const format = l.opts.long_time_format[@intFromBool(l.isRecent(when))];
+        l.formatTime(format, &tm, when) catch l.outOfMemory();
+        l.write(l.scratch.items);
     }
 };
 
-/// `walk` into memory. Usage:
-///
-///     var l = try ls.list(env, .{ .ignore_mode = .minimal, .sort_type = .size,
-///         .sort_reverse = true }, &.{"/etc"}, .none);
-///     defer l.deinit();
-///     for (l.entries) |e| std.debug.print("{s} {d} {s}\n", .{ e.name, e.size, @tagName(e.kind) });
-pub fn list(env: Env, options: Options, operands: []const []const u8, observer: common.Observer(Event)) error{OutOfMemory}!Listing {
-    var l: Listing = .{ .arena = std.heap.ArenaAllocator.init(env.gpa), .entries = &.{}, .result = undefined };
-    errdefer l.arena.deinit();
-    var c: Collect = .{ .arena = &l.arena };
-    l.result = walk(env, options, operands, observer, .{ .context = &c, .func = Collect.add });
-    if (c.failed) return error.OutOfMemory;
-    l.entries = c.list.items;
-    return l;
+fn mkfile(tmp: *std.testing.TmpDir, env: Env, name: []const u8, data: []const u8) !void {
+    try tmp.dir.writeFile(env.io, .{ .sub_path = name, .data = data });
 }
 
-/// The abbreviated months padded to one width, so that the columns of a long
-/// listing line up.
-fn alignedMonths(arena: std.mem.Allocator, found: *const localedata.Time) ?[12][]const u8 {
-    var widest: usize = 0;
-    var widths: [12]usize = @splat(0);
-    for (found.abmon, 0..) |name, m| {
-        var i: usize = 0;
-        while (i < name.len) {
-            const d = unicode.decode(name, i);
-            widths[m] += if (d.valid) unicode.width(d.cp) else 1;
-            i += d.len;
-        }
-        widest = @max(widest, widths[m]);
-    }
-    var aligned: [12][]const u8 = undefined;
-    for (&aligned, found.abmon, widths) |*padded, name, width| {
-        const text = arena.alloc(u8, name.len + widest - width) catch return null;
-        @memset(text, ' ');
-        @memcpy(text[0..name.len], name);
-        padded.* = text;
-    }
-    return aligned;
-}
-
-fn runImpl(env: Env, o: Options, operands: []const []const u8, writer: *Io.Writer, observer: common.Observer(Event), collect: ?Collector) Result {
-    var s: Ls = .{
-        .collect = collect,
-        .env = env,
-        .out = Sink.init(writer),
-        .observer = observer,
-        .arena = std.heap.ArenaAllocator.init(env.gpa),
-        .cfg = std.heap.ArenaAllocator.init(env.gpa),
-        .gpa = env.gpa,
-        .user_cache = std.AutoHashMap(u32, ?[]const u8).init(env.gpa),
-        .group_cache = std.AutoHashMap(u32, ?[]const u8).init(env.gpa),
-        .format = o.format,
-        .time_type = o.time_type,
-        .explicit_time = o.explicit_time,
-        .sort_type = o.sort_type orelse .name,
-        .sort_reverse = o.sort_reverse,
-        .print_owner = o.print_owner,
-        .print_author = o.print_author,
-        .print_group = o.print_group,
-        .numeric_ids = o.numeric_ids,
-        .print_block_size = o.print_block_size,
-        .human_output_opts = o.human_output_opts,
-        .output_block_size = o.output_block_size,
-        .file_human_output_opts = o.file_human_output_opts,
-        .file_output_block_size = o.file_output_block_size,
-        .dired = o.dired,
-        .json = o.json,
-        .json_lines = o.json_lines,
-        .indicator_style = o.indicator_style,
-        .print_with_color = o.print_with_color,
-        .print_hyperlink = o.print_hyperlink,
-        .catch_signals = o.restore_color_on_signal,
-        .print_inode = o.print_inode,
-        .dereference = o.dereference,
-        .recursive = o.recursive,
-        .immediate_dirs = o.immediate_dirs,
-        .directories_first = o.directories_first,
-        .ignore_mode = o.ignore_mode,
-        .qmark_funny_chars = o.qmark_funny_chars,
-        .utf8 = o.utf8,
-        .filename_style = o.filename_style,
-        .tabsize = o.tabsize,
-        .line_length = o.line_length,
-        .print_scontext = o.print_scontext,
-        .eolbyte = o.eolbyte,
-        .long_time_format = o.long_time_format,
-        .align_variable_outer_quotes = o.align_variable_outer_quotes,
-    };
-    if ((o.human_output_opts | o.file_human_output_opts) & human.group_digits != 0) {
-        s.numeric_locale = localedata.numeric(env.io, s.cfg.allocator(), env.environ);
-    }
-    if (o.format == .long) {
-        s.time_locale = localedata.time(env.io, s.cfg.allocator(), env.environ);
-        if (s.time_locale) |l| s.padded_months = alignedMonths(s.cfg.allocator(), l);
-    }
-    defer {
-        s.arena.deinit();
-        s.cfg.deinit();
-        s.ext_list.deinit(env.gpa);
-        s.files.deinit(env.gpa);
-        s.ignore_patterns.deinit(env.gpa);
-        s.hide_patterns.deinit(env.gpa);
-        for (s.pending.items) |p| {
-            if (p.name) |n| env.gpa.free(n);
-            if (p.realname) |n| env.gpa.free(n);
-        }
-        s.pending.deinit(env.gpa);
-        s.active.deinit(env.gpa);
-        s.dired_offsets.deinit(env.gpa);
-        s.subdired_offsets.deinit(env.gpa);
-        s.user_cache.deinit();
-        s.group_cache.deinit();
-        if (s.signals_installed) sys.restoreCaughtSignals();
-        if (s.db) |*d| d.deinit();
-        s.owner_names.deinit();
-        if (s.zone_loaded) s.zone.deinit();
-    }
-    s.ignore_patterns.appendSlice(env.gpa, o.ignore_patterns) catch {};
-    s.hide_patterns.appendSlice(env.gpa, o.hide_patterns) catch {};
-    const status = s.listAll(operands);
-    s.out.flush();
-    return .{ .exit_status = status, .write_failed = s.out.failed };
+fn testDir(tmp: *std.testing.TmpDir, buf: []u8, env: Env) ![]const u8 {
+    return buf[0..try tmp.dir.realPath(env.io, buf)];
 }
 
 test "normalize resolves the default sort and json overrides" {
@@ -2516,17 +2178,6 @@ test "run lists a directory in name order" {
     const r = run(env, .{}, &.{path_buf[0..n]}, &aw.writer, .none);
     try std.testing.expectEqual(@as(u8, 0), r.exit_status);
     try std.testing.expectEqualStrings("a\nb\n", aw.written());
-}
-
-fn testDir(tmp: *std.testing.TmpDir, path_buf: *[4096]u8, env: Env) ![]const u8 {
-    const n = try tmp.dir.realPath(env.io, path_buf);
-    return path_buf[0..n];
-}
-
-fn mkfile(tmp: *std.testing.TmpDir, env: Env, name: []const u8, data: []const u8) !void {
-    const f = try tmp.dir.createFile(env.io, name, .{});
-    defer f.close(env.io);
-    try f.writeStreamingAll(env.io, data);
 }
 
 test "list returns entries as data in sorted order" {
