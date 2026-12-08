@@ -1,97 +1,36 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! dd library: convert and copy a file.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! The copy done by dd: open, skip and seek, read, convert, write, report.
 //!
-//! References, consulted 2026-11-07: GNU coreutils manual "dd invocation"
-//! (9.7) and GNU coreutils 9.6 src/dd.c.
-//!
-//! The caller parses the operands into a `Job` (`Job.init`, then the option
-//! fields) and calls `run`. The job reads from `in_fd` and writes to
-//! `out_fd` (or opens `input_file` / `output_file` itself) and closes both
-//! when it is done. Diagnostics and the statistics go through the observer:
-//! `diag` is the GNU message text without the program-name prefix, `raw`
-//! is text for standard error exactly as it is (statistics, progress).
-//!
-//! A caller that owns the process may call `catchSignals`, so that SIGUSR1
-//! prints the statistics during a run and SIGINT prints them before ending
-//! the process, as with GNU dd.
+//! Written from the POSIX dd specification, the GNU manual's "dd invocation"
+//! node, Linux man pages, and the observed behaviour (output, messages and
+//! system calls) of the previous build of this command. The character set
+//! tables were read back from that build by converting all 256 byte values.
+//! The author also remembered roughly how GNU dd goes about this; behaviour
+//! was settled by observation.
 
 const std = @import("std");
-const Io = std.Io;
+const builtin = @import("builtin");
 const common = @import("common.zig");
 const quote = @import("../quote.zig");
 const sys = @import("../sys.zig");
 const human = @import("../human.zig");
 const fmt_float = @import("../fmt_float.zig");
-const E = std.os.linux.E;
+
+const Io = std.Io;
+const E = sys.E;
+const is_windows = builtin.os.tag == .windows;
+const ns_per_s = std.time.ns_per_s;
 
 pub const Env = common.Env;
 
 pub const Event = union(enum) {
+    /// A diagnostic, without the program name.
     diag: []const u8,
+    /// Statistics, to be written to standard error as they are.
     raw: []const u8,
 };
+
 pub const Observer = common.Observer(Event);
-
-/// Why a copy stopped early: `Quit` after the usual clean-up (GNU's quit()),
-/// `Abort` at once.
-const Fail = error{ Quit, Abort };
-
-const ascii_to_ebcdic = [256]u8{
-    0x00, 0x01, 0x02, 0x03, 0x37, 0x2d, 0x2e, 0x2f, 0x16, 0x05, 0x25, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-    0x10, 0x11, 0x12, 0x13, 0x3c, 0x3d, 0x32, 0x26, 0x18, 0x19, 0x3f, 0x27, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x40, 0x5a, 0x7f, 0x7b, 0x5b, 0x6c, 0x50, 0x7d, 0x4d, 0x5d, 0x5c, 0x4e, 0x6b, 0x60, 0x4b, 0x61,
-    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0x7a, 0x5e, 0x4c, 0x7e, 0x6e, 0x6f,
-    0x7c, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6,
-    0xd7, 0xd8, 0xd9, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xad, 0xe0, 0xbd, 0x9a, 0x6d,
-    0x79, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96,
-    0x97, 0x98, 0x99, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xc0, 0x4f, 0xd0, 0x5f, 0x07,
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x15, 0x06, 0x17, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x09, 0x0a, 0x1b,
-    0x30, 0x31, 0x1a, 0x33, 0x34, 0x35, 0x36, 0x08, 0x38, 0x39, 0x3a, 0x3b, 0x04, 0x14, 0x3e, 0xe1,
-    0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
-    0x58, 0x59, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75,
-    0x76, 0x77, 0x78, 0x80, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x6a, 0x9b, 0x9c, 0x9d, 0x9e,
-    0x9f, 0xa0, 0xaa, 0xab, 0xac, 0x4a, 0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-    0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xa1, 0xbe, 0xbf, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf, 0xda, 0xdb,
-    0xdc, 0xdd, 0xde, 0xdf, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
-};
-
-const ebcdic_to_ascii = [256]u8{
-    0x00, 0x01, 0x02, 0x03, 0x9c, 0x09, 0x86, 0x7f, 0x97, 0x8d, 0x8e, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-    0x10, 0x11, 0x12, 0x13, 0x9d, 0x85, 0x08, 0x87, 0x18, 0x19, 0x92, 0x8f, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x80, 0x81, 0x82, 0x83, 0x84, 0x0a, 0x17, 0x1b, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x05, 0x06, 0x07,
-    0x90, 0x91, 0x16, 0x93, 0x94, 0x95, 0x96, 0x04, 0x98, 0x99, 0x9a, 0x9b, 0x14, 0x15, 0x9e, 0x1a,
-    0x20, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xd5, 0x2e, 0x3c, 0x28, 0x2b, 0x7c,
-    0x26, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0x21, 0x24, 0x2a, 0x29, 0x3b, 0x7e,
-    0x2d, 0x2f, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xcb, 0x2c, 0x25, 0x5f, 0x3e, 0x3f,
-    0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xc0, 0xc1, 0xc2, 0x60, 0x3a, 0x23, 0x40, 0x27, 0x3d, 0x22,
-    0xc3, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9,
-    0xca, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x5e, 0xcc, 0xcd, 0xce, 0xcf, 0xd0,
-    0xd1, 0xe5, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0xd2, 0xd3, 0xd4, 0x5b, 0xd6, 0xd7,
-    0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0x5d, 0xe6, 0xe7,
-    0x7b, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed,
-    0x7d, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52, 0xee, 0xef, 0xf0, 0xf1, 0xf2, 0xf3,
-    0x5c, 0x9f, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
-    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
-};
-
-const ascii_to_ibm = [256]u8{
-    0x00, 0x01, 0x02, 0x03, 0x37, 0x2d, 0x2e, 0x2f, 0x16, 0x05, 0x25, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-    0x10, 0x11, 0x12, 0x13, 0x3c, 0x3d, 0x32, 0x26, 0x18, 0x19, 0x3f, 0x27, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x40, 0x5a, 0x7f, 0x7b, 0x5b, 0x6c, 0x50, 0x7d, 0x4d, 0x5d, 0x5c, 0x4e, 0x6b, 0x60, 0x4b, 0x61,
-    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0x7a, 0x5e, 0x4c, 0x7e, 0x6e, 0x6f,
-    0x7c, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6,
-    0xd7, 0xd8, 0xd9, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xad, 0xe0, 0xbd, 0x5f, 0x6d,
-    0x79, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96,
-    0x97, 0x98, 0x99, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xc0, 0x4f, 0xd0, 0xa1, 0x07,
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x15, 0x06, 0x17, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x09, 0x0a, 0x1b,
-    0x30, 0x31, 0x1a, 0x33, 0x34, 0x35, 0x36, 0x08, 0x38, 0x39, 0x3a, 0x3b, 0x04, 0x14, 0x3e, 0xe1,
-    0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
-    0x58, 0x59, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75,
-    0x76, 0x77, 0x78, 0x80, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e,
-    0x9f, 0xa0, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-    0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf, 0xda, 0xdb,
-    0xdc, 0xdd, 0xde, 0xdf, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
-};
 
 pub const C_ASCII: u32 = 1 << 0;
 pub const C_EBCDIC: u32 = 1 << 1;
@@ -111,7 +50,10 @@ pub const C_NOCREAT: u32 = 1 << 14;
 pub const C_SPARSE: u32 = 1 << 15;
 pub const C_TWOBUFS: u32 = 1 << 16;
 
-pub const Sym = struct { name: []const u8, value: u32 };
+pub const Sym = struct {
+    name: []const u8,
+    value: u32,
+};
 
 pub const conversions = [_]Sym{
     .{ .name = "ascii", .value = C_ASCII | C_UNBLOCK | C_TWOBUFS },
@@ -132,7 +74,6 @@ pub const conversions = [_]Sym{
     .{ .name = "fsync", .value = C_FSYNC },
 };
 
-// O_* values for the target (sys.O), plus private bits for the dd-only flags.
 pub const O_APPEND = sys.O.APPEND;
 pub const O_DIRECT = sys.O.DIRECT;
 pub const O_DIRECTORY = sys.O.DIRECTORY;
@@ -148,6 +89,9 @@ pub const O_NOCACHE: u32 = 1 << 29;
 pub const O_COUNT_BYTES: u32 = 1 << 30;
 pub const O_SKIP_BYTES: u32 = 1 << 31;
 pub const O_SEEK_BYTES: u32 = 1 << 27;
+
+/// The flags that are dd's own and must never reach the system.
+const own_flags = O_FULLBLOCK | O_NOCACHE | O_COUNT_BYTES | O_SKIP_BYTES | O_SEEK_BYTES;
 
 pub const flag_syms = [_]Sym{
     .{ .name = "append", .value = O_APPEND },
@@ -170,17 +114,64 @@ pub const STATUS_DEFAULT = 0;
 pub const STATUS_NONE = 1;
 pub const STATUS_NOXFER = 2;
 pub const STATUS_PROGRESS = 3;
+
 pub const status_syms = [_]Sym{
     .{ .name = "none", .value = STATUS_NONE },
     .{ .name = "noxfer", .value = STATUS_NOXFER },
     .{ .name = "progress", .value = STATUS_PROGRESS },
 };
 
-const human_opts: u32 = human.autoscale | human.round_to_nearest | human.space_before_unit | human.si | human.b_suffix;
+/// What ASCII (the index) becomes under conv=ibm.
+const ascii_to_ibm = [256]u8{
+    0x00, 0x01, 0x02, 0x03, 0x37, 0x2d, 0x2e, 0x2f, 0x16, 0x05, 0x25, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x3c, 0x3d, 0x32, 0x26, 0x18, 0x19, 0x3f, 0x27, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x40, 0x5a, 0x7f, 0x7b, 0x5b, 0x6c, 0x50, 0x7d, 0x4d, 0x5d, 0x5c, 0x4e, 0x6b, 0x60, 0x4b, 0x61,
+    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0x7a, 0x5e, 0x4c, 0x7e, 0x6e, 0x6f,
+    0x7c, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6,
+    0xd7, 0xd8, 0xd9, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xad, 0xe0, 0xbd, 0x5f, 0x6d,
+    0x79, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96,
+    0x97, 0x98, 0x99, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xc0, 0x4f, 0xd0, 0xa1, 0x07,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x15, 0x06, 0x17, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x09, 0x0a, 0x1b,
+    0x30, 0x31, 0x1a, 0x33, 0x34, 0x35, 0x36, 0x08, 0x38, 0x39, 0x3a, 0x3b, 0x04, 0x14, 0x3e, 0xe1,
+    0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+    0x58, 0x59, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75,
+    0x76, 0x77, 0x78, 0x80, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e,
+    0x9f, 0xa0, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+    0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf, 0xda, 0xdb,
+    0xdc, 0xdd, 0xde, 0xdf, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+/// What EBCDIC (the index) becomes under conv=ascii.
+const ebcdic_to_ascii = [256]u8{
+    0x00, 0x01, 0x02, 0x03, 0x9c, 0x09, 0x86, 0x7f, 0x97, 0x8d, 0x8e, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x9d, 0x85, 0x08, 0x87, 0x18, 0x19, 0x92, 0x8f, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x80, 0x81, 0x82, 0x83, 0x84, 0x0a, 0x17, 0x1b, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x05, 0x06, 0x07,
+    0x90, 0x91, 0x16, 0x93, 0x94, 0x95, 0x96, 0x04, 0x98, 0x99, 0x9a, 0x9b, 0x14, 0x15, 0x9e, 0x1a,
+    0x20, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xd5, 0x2e, 0x3c, 0x28, 0x2b, 0x7c,
+    0x26, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0x21, 0x24, 0x2a, 0x29, 0x3b, 0x7e,
+    0x2d, 0x2f, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xcb, 0x2c, 0x25, 0x5f, 0x3e, 0x3f,
+    0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xc0, 0xc1, 0xc2, 0x60, 0x3a, 0x23, 0x40, 0x27, 0x3d, 0x22,
+    0xc3, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9,
+    0xca, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x5e, 0xcc, 0xcd, 0xce, 0xcf, 0xd0,
+    0xd1, 0xe5, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0xd2, 0xd3, 0xd4, 0x5b, 0xd6, 0xd7,
+    0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0x5d, 0xe6, 0xe7,
+    0x7b, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed,
+    0x7d, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52, 0xee, 0xef, 0xf0, 0xf1, 0xf2, 0xf3,
+    0x5c, 0x9f, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+/// conv=ebcdic undoes conv=ascii exactly.
+const ascii_to_ebcdic: [256]u8 = blk: {
+    var table: [256]u8 = undefined;
+    for (ebcdic_to_ascii, 0..) |a, e| table[a] = @intCast(e);
+    break :blk table;
+};
 
 pub const Job = struct {
     env: common.Env,
     observer: Observer,
+
     /// Descriptors the job reads from and writes to; it closes both when done.
     /// Standard input / output unless `input_file` / `output_file` is set.
     in_fd: sys.Handle = sys.invalid_handle,
@@ -189,6 +180,7 @@ pub const Job = struct {
     made_input: enum { none, zero, random } = .none,
     out_fd: sys.Handle = sys.invalid_handle,
     last_errno: E = .SUCCESS,
+
     input_file: ?[]const u8 = null,
     output_file: ?[]const u8 = null,
     input_blocksize: usize = 0,
@@ -204,21 +196,27 @@ pub const Job = struct {
     iflags: u32 = 0,
     oflags: u32 = 0,
     status: u32 = STATUS_DEFAULT,
+
     translation_needed: bool = false,
     trans: [256]u8 = undefined,
+
     w_partial: i64 = 0,
     w_full: i64 = 0,
     r_partial: i64 = 0,
     r_full: i64 = 0,
     w_bytes: i64 = 0,
     r_truncate: i64 = 0,
+
     newline_char: u8 = '\n',
     space_char: u8 = ' ',
+    /// Bytes waiting in `obuf`, and the length so far of the record that
+    /// conv=block or conv=unblock is working on.
     oc: usize = 0,
     col: usize = 0,
     ibuf: []u8 = &.{},
     obuf: []u8 = &.{},
     separate_obuf: bool = false,
+    /// A hole at the end of the output needs the length set explicitly.
     final_op_was_seek: bool = false,
     start_ns: i96 = 0,
     progress_len: usize = 0,
@@ -229,728 +227,759 @@ pub const Job = struct {
     input_offset: i64 = 0,
     pending_spaces: usize = 0,
 
-    fn raw(d: *Job, bytes: []const u8) void {
-        d.observer.emit(.{ .raw = bytes });
+    pub fn init(env: common.Env, observer: Observer) Job {
+        return .{ .env = env, .observer = observer };
     }
 
-    pub fn init(env: common.Env, observer: Observer) Job {
-        var j: Job = .{ .env = env, .observer = observer };
-        for (0..256) |i| j.trans[i] = @intCast(i);
-        return j;
+    fn inputName(d: *const Job) []const u8 {
+        return d.input_file orelse "standard input";
+    }
+
+    fn outputName(d: *const Job) []const u8 {
+        return d.output_file orelse "standard output";
+    }
+
+    fn diag(d: *const Job, comptime format: []const u8, args: anytype) void {
+        const text = std.fmt.allocPrint(d.env.gpa, format, args) catch
+            return d.observer.emit(.{ .diag = "memory exhausted" });
+        defer d.env.gpa.free(text);
+        d.observer.emit(.{ .diag = text });
+    }
+
+    // ------------------------------------------------------------- statistics
+
+    fn printStats(d: *Job) void {
+        if (d.status == STATUS_NONE) return;
+        var buf: [512]u8 = undefined;
+        var w: Io.Writer = .fixed(&buf);
+        // A progress line is still open.
+        if (d.progress_len > 0) {
+            w.writeByte('\n') catch return;
+            d.progress_len = 0;
+        }
+        w.print("{d}+{d} records in\n{d}+{d} records out\n", .{ d.r_full, d.r_partial, d.w_full, d.w_partial }) catch return;
+        if (d.r_truncate > 0) {
+            w.print("{d} truncated record{s}\n", .{ d.r_truncate, if (d.r_truncate == 1) "" else "s" }) catch return;
+        }
+        if (d.status != STATUS_NOXFER) {
+            d.writeTransfer(&w, sys.monotonicNs(), false) catch return;
+            w.writeByte('\n') catch return;
+        }
+        d.observer.emit(.{ .raw = w.buffered() });
+    }
+
+    /// "N bytes (...) copied, T s, R/s".
+    fn writeTransfer(d: *const Job, w: *Io.Writer, now: i128, progress: bool) !void {
+        const bytes: u64 = @intCast(d.w_bytes);
+        const style = human.autoscale | human.si | human.b_suffix | human.space_before_unit | human.round_to_nearest;
+        var si_buf: [human.longest]u8 = undefined;
+        var iec_buf: [human.longest]u8 = undefined;
+        if (bytes == 1) {
+            try w.writeAll("1 byte copied");
+        } else if (bytes < 1000) {
+            try w.print("{d} bytes copied", .{bytes});
+        } else if (bytes < 1024) {
+            try w.print("{d} bytes ({s}) copied", .{ bytes, human.readable(bytes, &si_buf, style, 1, 1) });
+        } else {
+            try w.print("{d} bytes ({s}, {s}) copied", .{
+                bytes,
+                human.readable(bytes, &si_buf, style, 1, 1),
+                human.readable(bytes, &iec_buf, style | human.base_1024, 1, 1),
+            });
+        }
+
+        const elapsed: i128 = now - d.start_ns;
+        const seconds = @as(f64, @floatFromInt(elapsed)) / ns_per_s;
+        const gpa = d.env.gpa;
+        const time = try fmt_float.formatAlloc(gpa, if (progress)
+            .{ .conv = 'f', .precision = 0 }
+        else
+            .{ .conv = 'g' }, seconds);
+        defer gpa.free(time);
+        try w.print(", {s} s, ", .{time});
+
+        if (elapsed <= 0) return w.writeAll("Infinity B/s");
+        const units = [_][]const u8{ "kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB", "RB", "QB" };
+        var rate = @as(f64, @floatFromInt(bytes)) / seconds / 1000;
+        var unit: usize = 0;
+        while (rate >= 1000 and unit + 1 < units.len) : (unit += 1) rate /= 1000;
+        const text = try fmt_float.formatAlloc(gpa, .{
+            .conv = 'f',
+            .precision = if (rate == 0 or rate >= 100) 0 else 1,
+        }, rate);
+        defer gpa.free(text);
+        try w.print("{s} {s}/s", .{ text, units[unit] });
+    }
+
+    /// The line status=progress rewrites in place.
+    fn printProgress(d: *Job, now: i128) void {
+        var buf: [512]u8 = undefined;
+        var w: Io.Writer = .fixed(&buf);
+        w.writeByte('\r') catch return;
+        d.writeTransfer(&w, now, true) catch return;
+        const len = w.end - 1;
+        // Cover what is left of a longer line.
+        if (len < d.progress_len) w.splatByteAll(' ', d.progress_len - len) catch return;
+        d.progress_len = len;
+        d.observer.emit(.{ .raw = w.buffered() });
+    }
+
+    /// Act on a signal caught since the last look.
+    fn checkSignals(d: *Job) void {
+        if (sys.interruptReceived()) {
+            d.printStats();
+            sys.dieOfInterrupt();
+        }
+        if (sys.takeStatisticsRequest()) d.printStats();
+    }
+
+    // ----------------------------------------------------------- input/output
+
+    /// One read; null on failure, with the cause in `last_errno`.
+    fn readOnce(d: *Job, buf: []u8) ?usize {
+        if (is_windows) switch (d.made_input) {
+            .none => {},
+            .zero => {
+                @memset(buf, 0);
+                return buf.len;
+            },
+            .random => {
+                d.env.io.random(buf);
+                return buf.len;
+            },
+        };
+        const n = while (true) {
+            d.checkSignals();
+            var err: E = .SUCCESS;
+            if (sys.readFdInterruptible(d.in_fd, buf, &err)) |n| break n;
+            if (err != .INTR) {
+                d.last_errno = err;
+                return null;
+            }
+        };
+        // count= and skip= count reads, so short ones copy less than asked:
+        // say so once, when it turns out that more input was still to come.
+        if (d.warn_partial_read and n > 0 and d.status != STATUS_NONE) {
+            if (d.prev_nread > 0 and d.prev_nread < buf.len) {
+                d.diag("warning: partial read ({d} byte{s}); suggest iflag=fullblock", .{
+                    d.prev_nread, if (d.prev_nread == 1) "" else "s",
+                });
+                d.warn_partial_read = false;
+            }
+            d.prev_nread = @intCast(n);
+        }
+        return n;
+    }
+
+    /// One input block: a single read, or with iflag=fullblock as many as it
+    /// takes to fill it.
+    fn readBlock(d: *Job, buf: []u8) ?usize {
+        if (!d.fullblock) return d.readOnce(buf);
+        var total: usize = 0;
+        while (total < buf.len) {
+            const n = d.readOnce(buf[total..]) orelse return null;
+            if (n == 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    /// Write all of `block`; less than its length means `last_errno` is set.
+    fn writeBlock(d: *Job, block: []const u8) usize {
+        // O_DIRECT cannot write a short last block.
+        if (d.oflags & O_DIRECT != 0 and block.len < d.output_blocksize) {
+            var err: E = .SUCCESS;
+            if (sys.getStatusFlags(d.out_fd, &err)) |flags| {
+                // A failure here shows up as a failed write.
+                if (flags & O_DIRECT != 0) _ = sys.setStatusFlags(d.out_fd, flags & ~@as(usize, O_DIRECT));
+            }
+        }
+        d.final_op_was_seek = false;
+        if (!is_windows and d.conv & C_SPARSE != 0 and std.mem.allEqual(u8, block, 0)) {
+            d.checkSignals();
+            var err: E = .SUCCESS;
+            if (sys.seekFd(d.out_fd, @intCast(block.len), 1, &err) != null) {
+                d.final_op_was_seek = true;
+                return block.len;
+            }
+            // An output that cannot seek gets the zeros instead.
+            d.conv &= ~C_SPARSE;
+        }
+        var done: usize = 0;
+        while (done < block.len) {
+            d.checkSignals();
+            var err: E = .SUCCESS;
+            const n = sys.writeFdInterruptible(d.out_fd, block[done..], &err) orelse {
+                if (err == .INTR) continue;
+                d.last_errno = err;
+                break;
+            };
+            if (n == 0) {
+                d.last_errno = .NOSPC;
+                break;
+            }
+            done += n;
+        }
+        return done;
+    }
+
+    // ------------------------------------------------------------ conversions
+
+    fn flushFull(d: *Job) error{BlockLost}!void {
+        const n = d.writeBlock(d.obuf);
+        d.w_bytes += @intCast(n);
+        d.oc = 0;
+        if (n != d.obuf.len) {
+            d.diag("writing to {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(d.last_errno) });
+            if (n != 0) d.w_partial += 1;
+            return error.BlockLost;
+        }
+        d.w_full += 1;
+    }
+
+    fn put(d: *Job, byte: u8) error{BlockLost}!void {
+        d.obuf[d.oc] = byte;
+        d.oc += 1;
+        if (d.oc == d.obuf.len) try d.flushFull();
+    }
+
+    fn putRun(d: *Job, byte: u8, count: usize) error{BlockLost}!void {
+        var left = count;
+        while (left > 0) {
+            const n = @min(left, d.obuf.len - d.oc);
+            @memset(d.obuf[d.oc..][0..n], byte);
+            d.oc += n;
+            left -= n;
+            if (d.oc == d.obuf.len) try d.flushFull();
+        }
+    }
+
+    /// Converted input on its way into output blocks.
+    fn emitData(d: *Job, data: []const u8) error{BlockLost}!void {
+        const cbs = d.conversion_blocksize;
+        if (d.conv & C_BLOCK != 0) {
+            // Newline-terminated lines to records of cbs bytes.
+            for (data) |c| {
+                if (c == d.newline_char) {
+                    if (d.col < cbs) try d.putRun(d.space_char, cbs - d.col);
+                    d.col = 0;
+                    continue;
+                }
+                // `col` goes one past cbs so a long line is counted once.
+                if (d.col < cbs) try d.put(c) else if (d.col == cbs) d.r_truncate += 1;
+                d.col +|= 1;
+            }
+        } else if (d.conv & C_UNBLOCK != 0) {
+            // Records of cbs bytes to lines without their trailing spaces.
+            for (data) |c| {
+                if (d.col >= cbs) {
+                    d.col = 0;
+                    d.pending_spaces = 0;
+                    try d.put(d.newline_char);
+                }
+                d.col += 1;
+                if (c == d.space_char) {
+                    d.pending_spaces += 1;
+                } else {
+                    try d.putRun(d.space_char, d.pending_spaces);
+                    d.pending_spaces = 0;
+                    try d.put(c);
+                }
+            }
+        } else {
+            var rest = data;
+            while (rest.len > 0) {
+                const n = @min(rest.len, d.obuf.len - d.oc);
+                @memcpy(d.obuf[d.oc..][0..n], rest[0..n]);
+                d.oc += n;
+                rest = rest[n..];
+                if (d.oc == d.obuf.len) try d.flushFull();
+            }
+        }
+    }
+
+    /// What is still held back when the input ends.
+    fn finishOutput(d: *Job, odd_byte: ?u8) error{ BlockLost, WriteFailed }!void {
+        if (!d.separate_obuf) return;
+        if (odd_byte) |b| try d.emitData(&.{b});
+        if (d.col > 0) {
+            if (d.conv & C_BLOCK != 0) {
+                if (d.col < d.conversion_blocksize) try d.putRun(d.space_char, d.conversion_blocksize - d.col);
+            } else if (d.conv & C_UNBLOCK != 0) {
+                try d.put(d.newline_char);
+            }
+        }
+        if (d.oc > 0) {
+            const n = d.writeBlock(d.obuf[0..d.oc]);
+            d.w_bytes += @intCast(n);
+            if (n != 0) d.w_partial += 1;
+            const wanted = d.oc;
+            d.oc = 0;
+            if (n != wanted) {
+                d.diag("error writing {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(d.last_errno) });
+                return error.WriteFailed;
+            }
+        }
+    }
+
+    fn buildTranslation(d: *Job) void {
+        const charset: ?*const [256]u8 = if (d.conv & C_ASCII != 0)
+            &ebcdic_to_ascii
+        else if (d.conv & C_EBCDIC != 0)
+            &ascii_to_ebcdic
+        else if (d.conv & C_IBM != 0)
+            &ascii_to_ibm
+        else
+            null;
+        d.translation_needed = charset != null or d.conv & (C_LCASE | C_UCASE) != 0;
+        // Case is changed on the ASCII side of a character set conversion.
+        const from_ascii = d.conv & (C_EBCDIC | C_IBM) != 0;
+        for (&d.trans, 0..) |*out, i| {
+            var c: u8 = @intCast(i);
+            if (!from_ascii) {
+                if (charset) |t| c = t[c];
+            }
+            if (d.conv & C_UCASE != 0) c = std.ascii.toUpper(c);
+            if (d.conv & C_LCASE != 0) c = std.ascii.toLower(c);
+            if (from_ascii) c = charset.?[c];
+            out.* = c;
+        }
+        // The record conversions see the data after translation.
+        d.newline_char = if (from_ascii) charset.?['\n'] else '\n';
+        d.space_char = if (from_ascii) charset.?[' '] else ' ';
+    }
+
+    // ------------------------------------------------------------------ setup
+
+    /// Add the iflag= / oflag= flags to a descriptor that is already open.
+    fn setStreamFlags(d: *Job, fd: sys.Handle, wanted: u32, name: []const u8) bool {
+        if (wanted == 0) return true;
+        var err: E = .SUCCESS;
+        const failure: ?E = blk: {
+            const old = sys.getStatusFlags(fd, &err) orelse break :blk err;
+            var new = old | (wanted & ~own_flags);
+            if (!is_windows and new & O_DIRECTORY != 0) {
+                const st = sys.fstatFd(fd, &err) orelse break :blk err;
+                if (!st.isDir()) break :blk .NOTDIR;
+            }
+            // These only mean something to open().
+            new &= ~@as(usize, O_DIRECTORY | O_NOCTTY | O_NOFOLLOW);
+            if (new == old) break :blk null;
+            break :blk sys.setStatusFlags(fd, new);
+        };
+        if (failure) |e| {
+            d.diag("setting flags for {f}: {s}", .{ quote.quoteA(name), sys.errnoText(e) });
+            return false;
+        }
+        return true;
+    }
+
+    fn openInput(d: *Job) bool {
+        const path = d.input_file orelse {
+            if (d.in_fd == sys.invalid_handle) d.in_fd = Io.File.stdin().handle;
+            return d.setStreamFlags(d.in_fd, d.iflags, d.inputName());
+        };
+        var real = path;
+        if (is_windows) {
+            if (std.mem.eql(u8, path, "/dev/zero")) {
+                d.made_input = .zero;
+            } else if (std.mem.eql(u8, path, "/dev/urandom") or std.mem.eql(u8, path, "/dev/random")) {
+                d.made_input = .random;
+            }
+            if (d.made_input != .none) real = "NUL";
+        }
+        var err: E = .SUCCESS;
+        d.in_fd = sys.openFd(real, sys.O.RDONLY | (d.iflags & ~own_flags), 0, &err) orelse {
+            d.diag("failed to open {f}: {s}", .{ quote.quoteA(path), sys.errnoText(err) });
+            return false;
+        };
+        return true;
+    }
+
+    fn openOutput(d: *Job) bool {
+        const path = d.output_file orelse {
+            if (d.out_fd == sys.invalid_handle) d.out_fd = Io.File.stdout().handle;
+            return d.setStreamFlags(d.out_fd, d.oflags, d.outputName());
+        };
+        // Only a seek of whole blocks keeps what the file holds: a seek of
+        // less than one (seek=NB) truncates like no seek at all.
+        const seeking = d.seek_records != 0;
+        const truncate_at_seek = seeking and d.conv & C_NOTRUNC == 0;
+        var length: i64 = 0;
+        if (truncate_at_seek) {
+            // Refuse before opening, so nothing is created or changed.
+            length = byteOffset(d.seek_records, d.output_blocksize, d.seek_bytes) orelse {
+                d.diag("offset too large: cannot truncate to a length of seek={d} ({d}-byte) blocks", .{
+                    d.seek_records, d.output_blocksize,
+                });
+                return false;
+            };
+        }
+
+        var flags: u32 = d.oflags & ~own_flags;
+        if (d.conv & C_NOCREAT == 0) flags |= sys.O.CREAT;
+        if (d.conv & C_EXCL != 0) flags |= sys.O.EXCL;
+        if (!seeking and d.conv & C_NOTRUNC == 0) flags |= sys.O.TRUNC;
+
+        var err: E = .SUCCESS;
+        var fd: ?sys.Handle = null;
+        if (seeking) fd = sys.openFd(path, flags | sys.O.RDWR, 0o666, &err);
+        if (fd == null) fd = sys.openFd(path, flags | sys.O.WRONLY, 0o666, &err);
+        d.out_fd = fd orelse {
+            d.diag("failed to open {f}: {s}", .{ quote.quoteA(path), sys.errnoText(err) });
+            return false;
+        };
+
+        if (truncate_at_seek) {
+            if (truncate(d.out_fd, @intCast(length))) |cause| {
+                // Devices and pipes have no length to set. This failure does
+                // not change the exit status.
+                var stat_err: E = .SUCCESS;
+                if (sys.fstatFd(d.out_fd, &stat_err)) |st| {
+                    if (st.isReg() or st.isDir()) d.truncateFailed(length, cause);
+                } else d.diag("cannot fstat {f}: {s}", .{ quote.quoteA(path), sys.errnoText(stat_err) });
+            }
+        }
+        return true;
+    }
+
+    fn truncateFailed(d: *const Job, length: i64, cause: E) void {
+        d.diag("failed to truncate to {d} bytes in output file {f}: {s}", .{
+            length, quote.quoteA(d.outputName()), sys.errnoText(cause),
+        });
+    }
+
+    fn allocateBuffers(d: *Job) bool {
+        // swab carries an odd byte into the next block, which goes before it.
+        const extra: usize = @intFromBool(d.conv & C_SWAB != 0);
+        d.ibuf = d.env.gpa.alloc(u8, d.input_blocksize +| extra) catch
+            return d.noMemory("input", d.input_blocksize);
+        d.separate_obuf = d.conv & (C_TWOBUFS | C_SWAB | C_BLOCK | C_UNBLOCK) != 0;
+        if (d.separate_obuf) {
+            d.obuf = d.env.gpa.alloc(u8, d.output_blocksize) catch
+                return d.noMemory("output", d.output_blocksize);
+        }
+        return true;
+    }
+
+    fn noMemory(d: *const Job, which: []const u8, size: usize) bool {
+        var buf: [human.longest]u8 = undefined;
+        const style = human.autoscale | human.si | human.base_1024 | human.b_suffix |
+            human.space_before_unit | human.round_to_nearest;
+        d.diag("memory exhausted by {s} buffer of size {d} bytes ({s})", .{
+            which, size, human.readable(size, &buf, style, 1, 1),
+        });
+        return false;
+    }
+
+    // ----------------------------------------------------------- skip and seek
+
+    fn cannotSkip(d: *const Job) void {
+        if (d.status == STATUS_NONE) return;
+        d.diag("{f}: cannot skip to specified offset", .{quote.quote(d.inputName())});
+    }
+
+    /// skip=. False ends the job with a failure (already reported).
+    fn skipInput(d: *Job, buf: []u8) bool {
+        if (d.skip_records == 0 and d.skip_bytes == 0) return true;
+        // Made-up input has no positions to skip over.
+        if (is_windows and d.made_input != .none) return true;
+        var err: E = .OVERFLOW;
+        if (byteOffset(d.skip_records, d.input_blocksize, d.skip_bytes)) |offset| {
+            if (sys.seekFd(d.in_fd, offset, 1, &err)) |reached| {
+                // Seeking past the end of a file works; reading would not.
+                var stat_err: E = .SUCCESS;
+                if (sys.fstatFd(d.in_fd, &stat_err)) |st| {
+                    // A size of 0 may only mean unknown, as under /proc.
+                    if (st.isReg() and st.size != 0) {
+                        // Windows does not say where a seek arrived.
+                        const pos: u64 = if (is_windows) sys.filePosition(d.in_fd) orelse 0 else @intCast(reached);
+                        if (pos > st.size) d.cannotSkip();
+                    }
+                } else d.cannotSkip();
+                return true;
+            }
+        }
+        var end_err: E = .SUCCESS;
+        if (sys.seekFd(d.in_fd, 0, 2, &end_err) != null) {
+            // A seekable input that will not go there.
+            d.diag("{f}: cannot skip: {s}", .{ quote.quote(d.inputName()), sys.errnoText(err) });
+            return false;
+        }
+
+        // A pipe: read what is to be skipped. As for count=, only whole
+        // blocks count as records, so a short read skips more than asked,
+        // which is reported.
+        var records = d.skip_records;
+        var bytes: u64 = @intCast(d.skip_bytes);
+        var exact = true;
+        while (records > 0 or bytes > 0) {
+            const size: usize = if (records > 0) d.input_blocksize else @intCast(bytes);
+            const n = d.readBlock(buf[0..size]) orelse {
+                const go_on = d.conv & C_NOERROR != 0;
+                if (!go_on or d.status != STATUS_NONE) d.readFailed();
+                if (!go_on) return false;
+                d.printStats();
+                continue;
+            };
+            if (n == 0) break;
+            if (records == 0) {
+                bytes -= n;
+            } else if (n == size) {
+                records -= 1;
+            } else exact = false;
+        }
+        if (!exact or records > 0 or bytes > 0) d.cannotSkip();
+        return true;
+    }
+
+    fn seekOutput(d: *Job) bool {
+        if (d.seek_records == 0 and d.seek_bytes == 0) return true;
+        var err: E = .OVERFLOW;
+        if (byteOffset(d.seek_records, d.output_blocksize, d.seek_bytes)) |offset| {
+            if (sys.seekFd(d.out_fd, offset, 1, &err) != null) return true;
+        }
+        d.diag("{f}: cannot seek: {s}", .{ quote.quote(d.outputName()), sys.errnoText(err) });
+        return false;
+    }
+
+    // ------------------------------------------------------------------- copy
+
+    fn readFailed(d: *const Job) void {
+        d.diag("error reading {f}: {s}", .{ quote.quoteA(d.inputName()), sys.errnoText(d.last_errno) });
+    }
+
+    const Outcome = struct {
+        status: u8,
+        /// Whether a failure to close is still news. After a full block
+        /// could not be written the job is simply given up.
+        check_close: bool = true,
+    };
+
+    fn copy(d: *Job) Outcome {
+        var result: u8 = 0;
+        var partial: usize = 0;
+        const ibs = d.input_blocksize;
+        const swab = d.conv & C_SWAB != 0;
+        // One byte of room before the data for the byte swab carries over.
+        const lead: usize = @intFromBool(swab);
+        const buf = d.ibuf[lead..][0..ibs];
+        var odd_byte: ?u8 = null;
+        const pad: u8 = if (d.conv & (C_BLOCK | C_UNBLOCK) != 0) ' ' else 0;
+        // One block more than max_records holds the max_bytes remainder.
+        const reads = d.max_records +| @intFromBool(d.max_bytes != 0);
+        var next_progress: i128 = d.start_ns + ns_per_s;
+
+        while (true) {
+            if (d.status == STATUS_PROGRESS) {
+                const now = sys.monotonicNs();
+                if (now >= next_progress) {
+                    d.printProgress(now);
+                    next_progress = now + ns_per_s;
+                }
+            }
+            const done = d.r_full +| d.r_partial;
+            if (done >= reads) break;
+            const size = if (done >= d.max_records) d.max_bytes else ibs;
+
+            // Stays 0 for the block that stands in for an unreadable one.
+            var len: usize = 0;
+            if (d.readBlock(buf[0..size])) |n| {
+                if (n == 0) break;
+                len = n;
+            } else {
+                const go_on = d.conv & C_NOERROR != 0;
+                if (!go_on or d.status != STATUS_NONE) d.readFailed();
+                if (!go_on) {
+                    // What was read before the failure is still written.
+                    result = 1;
+                    break;
+                }
+                d.printStats();
+                // Step over the bad block: what is left of it, if the read
+                // before came up short.
+                var err: E = .SUCCESS;
+                if (sys.seekFd(d.in_fd, @intCast(ibs - partial), 1, &err) == null) {
+                    d.diag("{f}: cannot seek: {s}", .{ quote.quote(d.inputName()), sys.errnoText(err) });
+                    result = 1;
+                }
+                // With conv=sync a block of padding takes its place, unless
+                // part of the block has been copied already.
+                if (d.conv & C_SYNC == 0 or partial != 0) continue;
+            }
+
+            if (len == ibs) {
+                d.r_full += 1;
+                partial = 0;
+            } else {
+                d.r_partial += 1;
+                partial = len;
+            }
+            if (d.conv & C_SYNC != 0 and len < ibs) {
+                @memset(buf[len..], pad);
+                len = ibs;
+            }
+
+            if (d.translation_needed) {
+                for (buf[0..len]) |*c| c.* = d.trans[c.*];
+            }
+
+            if (!d.separate_obuf) {
+                const n = d.writeBlock(buf[0..len]);
+                d.w_bytes += @intCast(n);
+                if (n != len) {
+                    d.diag("error writing {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(d.last_errno) });
+                    return .{ .status = 1 };
+                }
+                if (len == d.output_blocksize) d.w_full += 1 else d.w_partial += 1;
+                continue;
+            }
+
+            var data: []u8 = buf[0..len];
+            if (swab) {
+                var start: usize = lead;
+                if (odd_byte) |b| {
+                    d.ibuf[0] = b;
+                    start = 0;
+                }
+                data = d.ibuf[start .. lead + len];
+                odd_byte = null;
+                if (data.len % 2 != 0) {
+                    odd_byte = data[data.len - 1];
+                    data.len -= 1;
+                }
+                var i: usize = 0;
+                while (i < data.len) : (i += 2) std.mem.swap(u8, &data[i], &data[i + 1]);
+            }
+            d.emitData(data) catch return .{ .status = 1, .check_close = false };
+        }
+
+        d.finishOutput(odd_byte) catch |e| return .{ .status = 1, .check_close = e != error.BlockLost };
+        return .{ .status = result };
+    }
+
+    /// Give the output its full length when it ends in a hole.
+    fn extendToFinalSeek(d: *Job) bool {
+        if (!d.final_op_was_seek) return true;
+        var err: E = .SUCCESS;
+        const st = sys.fstatFd(d.out_fd, &err) orelse {
+            d.diag("cannot fstat {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(err) });
+            return false;
+        };
+        if (!st.isReg()) return true;
+        const pos = sys.filePosition(d.out_fd) orelse return true;
+        if (pos <= st.size) return true;
+        if (truncate(d.out_fd, pos)) |cause| {
+            d.truncateFailed(@intCast(pos), cause);
+            return false;
+        }
+        return true;
+    }
+
+    /// conv=fdatasync and conv=fsync.
+    fn syncOutput(d: *Job) bool {
+        var ok = true;
+        var full = d.conv & C_FSYNC != 0;
+        if (d.conv & C_FDATASYNC != 0) {
+            if (sync(d.out_fd, .data)) |e| {
+                if (e != .INVAL and e != .NOSYS) {
+                    d.diag("fdatasync failed for {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(e) });
+                    ok = false;
+                }
+                full = true;
+            }
+        }
+        if (full) {
+            if (sync(d.out_fd, .file)) |e| {
+                d.diag("fsync failed for {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(e) });
+                ok = false;
+            }
+        }
+        return ok;
     }
 };
 
-
-fn nowNs(d: *Job) i96 {
-    return Io.Timestamp.now(d.env.io, .awake).toNanoseconds();
-}
-
-
-fn translateCharset(d: *Job, table: *const [256]u8) void {
-    for (0..256) |i| d.trans[i] = table[d.trans[i]];
-    d.translation_needed = true;
-}
-
-fn applyTranslations(d: *Job) void {
-    if (d.conv & C_ASCII != 0) translateCharset(d, &ebcdic_to_ascii);
-    if (d.conv & C_UCASE != 0) {
-        for (0..256) |i| d.trans[i] = std.ascii.toUpper(d.trans[i]);
-        d.translation_needed = true;
-    } else if (d.conv & C_LCASE != 0) {
-        for (0..256) |i| d.trans[i] = std.ascii.toLower(d.trans[i]);
-        d.translation_needed = true;
-    }
-    if (d.conv & C_EBCDIC != 0) {
-        translateCharset(d, &ascii_to_ebcdic);
-        d.newline_char = ascii_to_ebcdic['\n'];
-        d.space_char = ascii_to_ebcdic[' '];
-    } else if (d.conv & C_IBM != 0) {
-        translateCharset(d, &ascii_to_ibm);
-        d.newline_char = ascii_to_ibm['\n'];
-        d.space_char = ascii_to_ibm[' '];
+/// fsync or fdatasync, again if a signal interrupts it.
+fn sync(fd: sys.Handle, kind: sys.SyncKind) ?E {
+    while (true) {
+        const e = sys.syncFile(fd, kind) orelse return null;
+        if (e != .INTR) return e;
     }
 }
 
-// ---------------------------------------------------------------- statistics
-
-fn pluralBytes(n: i64) bool {
-    return n == 1;
-}
-
-fn printXferStats(d: *Job, progress: bool) void {
-    const ctx = d.env;
-    const now = nowNs(d);
-    var hb0: [human.longest]u8 = undefined;
-    var hb1: [human.longest]u8 = undefined;
-    var hb2: [human.longest + 4]u8 = undefined;
-    const wb: u64 = @intCast(d.w_bytes);
-    const si = human.readable(wb, &hb0, human_opts, 1, 1);
-    const iec = human.readable(wb, &hb1, human_opts | human.base_1024, 1, 1);
-    var bps: []const u8 = undefined;
-    var delta_s: f64 = 0;
-    if (d.start_ns < now) {
-        const delta: u64 = @intCast(now - d.start_ns);
-        delta_s = @as(f64, @floatFromInt(delta)) / 1e9;
-        const r = human.readable(wb, hb2[0 .. human.longest], human_opts, 1_000_000_000, delta);
-        hb2[r.len] = '/';
-        hb2[r.len + 1] = 's';
-        bps = hb2[0 .. r.len + 2];
-    } else {
-        bps = "Infinity B/s";
+fn truncate(fd: sys.Handle, length: u64) ?E {
+    while (true) {
+        const e = sys.ftruncateFd(fd, length) orelse return null;
+        if (e != .INTR) return e;
     }
-    var line: std.ArrayList(u8) = .empty;
-    defer line.deinit(ctx.gpa);
-    if (progress) line.append(ctx.gpa, '\r') catch {};
-    // dd.c prints "%.0f s" in a progress line and "%g s" at the end.
-    var dbuf: [64]u8 = undefined;
-    var dstr: []const u8 = "? s";
-    if (progress) {
-        dstr = std.fmt.bufPrint(&dbuf, "{d:.0} s", .{delta_s}) catch dstr;
-    } else if (fmt_float.formatAlloc(ctx.gpa, .{ .conv = 'g' }, delta_s)) |g| {
-        defer ctx.gpa.free(g);
-        dstr = std.fmt.bufPrint(&dbuf, "{s} s", .{g}) catch dstr;
-    } else |_| {}
-    var tmp: [512]u8 = undefined;
-    const lacks = struct {
-        fn f(m: []const u8) bool {
-            return m.len >= 2 and m[m.len - 2] == ' ';
-        }
-    }.f;
-    const text = if (lacks(si))
-        std.fmt.bufPrint(&tmp, "{d} {s} copied, {s}, {s}", .{ d.w_bytes, if (pluralBytes(d.w_bytes)) "byte" else "bytes", dstr, bps }) catch ""
-    else if (lacks(iec))
-        std.fmt.bufPrint(&tmp, "{d} bytes ({s}) copied, {s}, {s}", .{ d.w_bytes, si, dstr, bps }) catch ""
-    else
-        std.fmt.bufPrint(&tmp, "{d} bytes ({s}, {s}) copied, {s}, {s}", .{ d.w_bytes, si, iec, dstr, bps }) catch "";
-    line.appendSlice(ctx.gpa, text) catch {};
-    if (progress) {
-        if (text.len < d.progress_len) {
-            var k = d.progress_len - text.len;
-            while (k > 0) : (k -= 1) line.append(ctx.gpa, ' ') catch {};
-        }
-        d.progress_len = text.len;
-    } else line.append(ctx.gpa, '\n') catch {};
-    d.raw(line.items);
 }
 
-fn printStats(d: *Job) void {
-    if (d.status == STATUS_NONE) return;
-    if (d.progress_len > 0) {
-        d.raw("\n");
-        d.progress_len = 0;
-    }
-    var buf: [256]u8 = undefined;
-    const t = std.fmt.bufPrint(&buf, "{d}+{d} records in\n{d}+{d} records out\n", .{ d.r_full, d.r_partial, d.w_full, d.w_partial }) catch "";
-    d.raw(t);
-    if (d.r_truncate != 0) {
-        const t2 = std.fmt.bufPrint(&buf, "{d} truncated record{s}\n", .{ d.r_truncate, if (d.r_truncate == 1) "" else "s" }) catch "";
-        d.raw(t2);
-    }
-    if (d.status == STATUS_NOXFER) return;
-    printXferStats(d, false);
+/// records * size + bytes as a file offset, or null if there is no such one.
+fn byteOffset(records: i64, size: usize, bytes: i64) ?i64 {
+    const wide = @as(i128, records) * @as(i128, size) + bytes;
+    return std.math.cast(i64, wide);
 }
 
-fn warn(d: *Job, comptime fmt: []const u8, args: anytype) void {
-    const t = std.fmt.allocPrint(d.env.gpa, fmt, args) catch return;
-    defer d.env.gpa.free(t);
-    d.observer.emit(.{ .diag = t });
-}
-
-fn diagnose(d: *Job, e: E, comptime fmt: []const u8, args: anytype) void {
-    warn(d, fmt ++ ": {s}", args ++ .{sys.errnoText(e)});
-}
-
-// ------------------------------------------------------------------ signals
-
-/// Install the handlers. This changes process-wide state, so `run` does not do
-/// it by itself. GNU dd leaves SIGUSR1 alone when POSIXLY_CORRECT is set.
+/// Report statistics on SIGINT and, unless `posixly_correct`, on SIGUSR1.
+/// A process-wide change, so `run` leaves it to the caller.
 pub fn catchSignals(posixly_correct: bool) void {
     sys.catchStatisticsSignals(!posixly_correct);
 }
 
-/// Act on caught signals; called wherever the copy can be waiting or repeating.
-fn processSignals(d: *Job) void {
-    if (sys.interruptReceived()) {
-        printStats(d);
-        sys.dieOfInterrupt();
+/// Do the copy `d` describes; returns the exit status.
+pub fn run(d: *Job) u8 {
+    d.start_ns = @intCast(sys.monotonicNs());
+    d.buildTranslation();
+
+    if (!d.openInput()) return 1;
+    var err: E = .SUCCESS;
+    if (sys.seekFd(d.in_fd, 0, 1, &err)) |pos| {
+        d.input_seekable = true;
+        d.input_offset = pos;
     }
-    if (sys.takeStatisticsRequest()) printStats(d);
-}
-
-/// open(2), again after a signal (opening a FIFO waits for the other end).
-fn openSignalled(d: *Job, path: []const u8, flags: u32, e: *E) ?sys.Handle {
-    while (true) {
-        processSignals(d);
-        if (sys.openFd(path, flags, 0o666, e)) |fd| return fd;
-        if (e.* != .INTR) return null;
+    if (!d.openOutput()) {
+        if (d.input_file != null) _ = sys.closeFd(d.in_fd);
+        return 1;
     }
-}
 
-fn syncSignalled(d: *Job, kind: sys.SyncKind) ?E {
-    while (true) {
-        processSignals(d);
-        const result = sys.syncFile(d.out_fd, kind);
-        if (result == null or result.? != .INTR) return result;
-    }
-}
-
-fn truncateSignalled(d: *Job, len: u64) ?E {
-    while (true) {
-        processSignals(d);
-        const result = sys.ftruncateFd(d.out_fd, len);
-        if (result == null or result.? != .INTR) return result;
-    }
-}
-
-/// close(2). An interrupted close has still closed the descriptor.
-fn closeSignalled(fd: sys.Handle) ?E {
-    const result = sys.closeFd(fd) orelse return null;
-    return if (result == .INTR) null else result;
-}
-
-// ------------------------------------------------------------------ I/O
-
-fn iread(d: *Job, buf: []u8, e: *E) ?usize {
-    const n = if (d.made_input != .none) made: {
-        processSignals(d);
-        if (d.made_input == .zero) @memset(buf, 0) else d.env.io.random(buf);
-        break :made buf.len;
-    } else while (true) {
-        processSignals(d);
-        if (sys.readFdInterruptible(d.in_fd, buf, e)) |n| break n;
-        if (e.* != .INTR) return null;
-    };
-    // A short read may be the result of a signal.
-    if (n > 0 and n < buf.len) processSignals(d);
-    if (n > 0 and d.warn_partial_read) {
-        if (d.prev_nread > 0 and @as(usize, @intCast(d.prev_nread)) < buf.len) {
-            if (d.status != STATUS_NONE) {
-                warn(d, "warning: partial read ({d} byte{s}); suggest iflag=fullblock", .{ d.prev_nread, if (d.prev_nread == 1) "" else "s" });
-            }
-            d.warn_partial_read = false;
-        }
-    }
-    d.prev_nread = @intCast(n);
-    return n;
-}
-
-fn ireadFull(d: *Job, buf: []u8, e: *E) ?usize {
-    var total: usize = 0;
-    while (total < buf.len) {
-        const n = iread(d, buf[total..], e) orelse return null;
-        if (n == 0) break;
-        total += n;
-    }
-    return total;
-}
-
-fn isNul(buf: []const u8) bool {
-    return std.mem.allEqual(u8, buf, 0);
-}
-
-fn iwrite(d: *Job, buf: []const u8) usize {
-    var total: usize = 0;
-    // A partial final block cannot be written with O_DIRECT: drop the flag (as GNU does).
-    if (d.oflags & O_DIRECT != 0 and buf.len > 0 and buf.len < d.output_blocksize) {
-        var fe: E = .SUCCESS;
-        if (sys.getStatusFlags(d.out_fd, &fe)) |old| _ = sys.setStatusFlags(d.out_fd, old & ~@as(usize, O_DIRECT));
-        d.oflags &= ~@as(@TypeOf(d.oflags), O_DIRECT);
-    }
-    while (total < buf.len) {
-        processSignals(d);
-        d.final_op_was_seek = false;
-        var nwritten: usize = 0;
-        if (d.conv & C_SPARSE != 0 and isNul(buf)) {
-            var se: E = .SUCCESS;
-            if (sys.seekFd(d.out_fd, @intCast(buf.len), 1, &se) == null) {
-                d.conv &= ~C_SPARSE;
-            } else {
-                d.final_op_was_seek = true;
-                nwritten = buf.len;
-            }
-        }
-        if (nwritten == 0) {
-            var e: E = .SUCCESS;
-            const rc = sys.writeFdInterruptible(d.out_fd, buf[total..], &e) orelse {
-                if (e == .INTR) continue;
-                d.last_errno = e;
-                break;
-            };
-            if (rc == 0) {
-                d.last_errno = .NOSPC;
-                break;
-            }
-            nwritten = rc;
-        }
-        total += nwritten;
-    }
-    return total;
-}
-
-/// Finish up (sync, close, statistics) and stop with exit status 1.
-fn quit(d: *Job) Fail {
-    finishUp(d);
-    return error.Quit;
-}
-
-fn finishUp(d: *Job) void {
-    _ = synchronizeOutput(d);
-    _ = sys.closeFd(d.in_fd);
-    _ = sys.closeFd(d.out_fd);
-    printStats(d);
-}
-
-fn synchronizeOutput(d: *Job) u8 {
-    var status: u8 = 0;
-    const mask = d.conv;
-    d.conv &= ~(C_FDATASYNC | C_FSYNC);
-    var need_fsync = mask & C_FSYNC != 0;
-    if (mask & C_FDATASYNC != 0) {
-        if (syncSignalled(d, .data)) |e| {
-            if (e != .NOSYS and e != .INVAL) {
-                diagnose(d, e, "fdatasync failed for {f}", .{quote.quoteA(d.output_file orelse "standard output")});
-                status = 1;
-            }
-            need_fsync = true;
-        }
-    }
-    if (need_fsync) {
-        if (syncSignalled(d, .file)) |e| {
-            diagnose(d, e, "fsync failed for {f}", .{quote.quoteA(d.output_file orelse "standard output")});
-            return 1;
-        }
-    }
-    return status;
-}
-
-fn writeOutput(d: *Job) Fail!void {
-    const n = iwrite(d, d.obuf[0..d.output_blocksize]);
-    d.w_bytes += @intCast(n);
-    if (n != d.output_blocksize) {
-        diagnose(d, d.last_errno, "writing to {f}", .{quote.quoteA(d.output_file orelse "standard output")});
-        if (n != 0) d.w_partial += 1;
-        return quit(d);
-    } else d.w_full += 1;
-    d.oc = 0;
-}
-
-fn outputChar(d: *Job, c: u8) Fail!void {
-    d.obuf[d.oc] = c;
-    d.oc += 1;
-    if (d.oc >= d.output_blocksize) try writeOutput(d);
-}
-
-fn copySimple(d: *Job, buf: []const u8) Fail!void {
-    var start: usize = 0;
-    var nread = buf.len;
-    while (true) {
-        const nfree = @min(nread, d.output_blocksize - d.oc);
-        @memcpy(d.obuf[d.oc..][0..nfree], buf[start..][0..nfree]);
-        nread -= nfree;
-        start += nfree;
-        d.oc += nfree;
-        if (d.oc >= d.output_blocksize) try writeOutput(d);
-        if (nread == 0) break;
-    }
-}
-
-fn copyWithBlock(d: *Job, buf: []const u8) Fail!void {
-    for (buf) |ch| {
-        if (ch == d.newline_char) {
-            if (d.col < d.conversion_blocksize) {
-                var j = d.col;
-                while (j < d.conversion_blocksize) : (j += 1) try outputChar(d, d.space_char);
-            }
-            d.col = 0;
-        } else {
-            if (d.col == d.conversion_blocksize) {
-                d.r_truncate += 1;
-            } else if (d.col < d.conversion_blocksize) try outputChar(d, ch);
-            d.col += 1;
-        }
-    }
-}
-
-fn copyWithUnblock(d: *Job, buf: []const u8) Fail!void {
-    var i: usize = 0;
-    while (i < buf.len) {
-        const ch = buf[i];
-        const was = d.col;
-        d.col += 1;
-        if (was >= d.conversion_blocksize) {
-            // End of a record: emit a newline and look at this byte again.
-            d.col = 0;
-            d.pending_spaces = 0;
-            try outputChar(d, d.newline_char);
-            continue;
-        } else if (ch == d.space_char) {
-            d.pending_spaces += 1;
-        } else {
-            while (d.pending_spaces > 0) {
-                try outputChar(d, d.space_char);
-                d.pending_spaces -= 1;
-            }
-            try outputChar(d, ch);
-        }
-        i += 1;
-    }
-}
-
-/// swab_buffer: returns the slice to copy; may grow `buf` by one byte.
-fn swabBuffer(buf: []u8, nread: *usize, saved: *i32) []u8 {
-    if (nread.* == 0) return buf[0..0];
-    const prev_saved = saved.*;
-    if ((prev_saved < 0) == ((nread.* & 1) != 0)) {
-        nread.* -= 1;
-        saved.* = buf[nread.*];
-    } else saved.* = -1;
-    var i = nread.*;
-    while (i > 1) : (i -= 2) buf[i] = buf[i - 2];
-    if (prev_saved < 0) return buf[1 .. nread.* + 1];
-    buf[1] = @intCast(prev_saved);
-    nread.* += 1;
-    return buf[0..nread.*];
-}
-
-/// The size in bytes of `records` blocks plus `bytes`, or null when that is
-/// more than a file offset can hold.
-fn byteOffset(records: i64, blocksize: usize, bytes: i64) ?i64 {
-    const whole = std.math.mul(i64, records, @intCast(blocksize)) catch return null;
-    return std.math.add(i64, whole, bytes) catch null;
-}
-
-/// `input_offset` is negative once it is no longer known.
-fn advanceInputOffset(d: *Job, n: i64) void {
-    if (d.input_offset < 0) return;
-    d.input_offset = std.math.add(i64, d.input_offset, n) catch -1;
-}
-
-fn skipInput(d: *Job, records_in: i64, bytes: *i64) Fail!i64 {
-    // Try lseek first.
-    var records = records_in;
-    var e: E = .SUCCESS;
-    var seek_error: E = .OVERFLOW;
-    if (byteOffset(records, d.input_blocksize, bytes.*)) |offset| {
-        if (sys.seekFd(d.in_fd, offset, 1, &e) != null) {
-            if (sys.fstatFd(d.in_fd, &e)) |st| {
-                if (st.isReg() and st.size > 0 and d.input_offset >= 0 and @as(i64, @intCast(st.size)) - d.input_offset < offset) {
-                    records = @divTrunc(offset - @as(i64, @intCast(st.size)), @as(i64, @intCast(d.input_blocksize)));
-                    d.input_offset = @intCast(st.size);
-                } else {
-                    records = 0;
-                    advanceInputOffset(d, offset);
-                }
-            }
-            return records;
-        }
-        seek_error = e;
-    }
-    // A file that can seek, but not that far, cannot be skipped by reading.
-    if (sys.seekFd(d.in_fd, 0, 2, &e) != null) {
-        diagnose(d, seek_error, "{f}: cannot skip", .{quote.quote(d.input_file orelse "standard input")});
-        return quit(d);
-    }
-    // Read and discard.
-    var remaining = records;
-    while (remaining > 0 or bytes.* > 0) {
-        const want = if (remaining > 0) d.input_blocksize else @as(usize, @intCast(bytes.*));
-        const n = (if (d.fullblock) ireadFull(d, d.ibuf[0..want], &e) else iread(d, d.ibuf[0..want], &e)) orelse {
-            if (d.conv & C_NOERROR == 0 or d.status != STATUS_NONE) diagnose(d, e, "error reading {f}", .{quote.quoteA(d.input_file orelse "standard input")});
-            if (d.conv & C_NOERROR != 0) {
-                printStats(d);
-                continue;
-            }
-            return quit(d);
-        };
-        if (n == 0) break;
-        if (remaining > 0) {
-            if (n == d.input_blocksize) remaining -= 1;
-        } else bytes.* -= @intCast(n);
-        advanceInputOffset(d, @intCast(n));
-        if (remaining == 0 and bytes.* == 0) break;
-    }
-    return remaining;
-}
-
-fn setFdFlags(d: *Job, fd: sys.Handle, add: u32, name: []const u8) Fail!void {
-    const flags = add & ~(O_NOCTTY | O_NOFOLLOW);
-    if (flags == 0) return;
-    var ge: E = .SUCCESS;
-    const old = sys.getStatusFlags(fd, &ge) orelse {
-        diagnose(d, ge, "setting flags for {f}", .{quote.quoteA(name)});
-        return error.Abort;
-    };
-    var new: usize = old | flags;
-    if (new != old) {
-        if (new & O_DIRECTORY != 0) {
-            var fe: E = .SUCCESS;
-            const st = sys.fstatFd(fd, &fe);
-            if (st == null) {
-                diagnose(d, fe, "setting flags for {f}", .{quote.quoteA(name)});
-                return error.Abort;
-            } else if (!st.?.isDir()) {
-                diagnose(d, .NOTDIR, "setting flags for {f}", .{quote.quoteA(name)});
-                return error.Abort;
-            }
-            new &= ~@as(usize, O_DIRECTORY);
-        }
-        if (sys.setStatusFlags(fd, new)) |se| {
-            diagnose(d, se, "setting flags for {f}", .{quote.quoteA(name)});
-            return error.Abort;
-        }
-    }
-}
-
-fn memExhausted(d: *Job, which: []const u8, size: usize) Fail {
-    var hb: [human.longest]u8 = undefined;
-    const h = human.readable(size, &hb, human_opts | human.base_1024, 1, 1);
-    warn(d, "memory exhausted by {s} buffer of size {d} bytes ({s})", .{ which, size, h });
-    return error.Abort;
-}
-
-fn ddCopy(d: *Job) Fail!u8 {
-    var exit_status: u8 = 0;
-    var e: E = .SUCCESS;
-    const in_name = d.input_file orelse "standard input";
-    const out_name = d.output_file orelse "standard output";
-
-    // Buffers.
-    const extra: usize = @intFromBool(d.conv & C_SWAB != 0);
-    d.ibuf = d.env.gpa.alloc(u8, d.input_blocksize + extra) catch {
-        return memExhausted(d, "input", d.input_blocksize);
-    };
-    if (d.conv & C_TWOBUFS != 0) {
-        d.obuf = d.env.gpa.alloc(u8, d.output_blocksize) catch {
-            return memExhausted(d, "output", d.output_blocksize);
-        };
-        d.separate_obuf = true;
-    } else d.obuf = d.ibuf;
     defer {
         d.env.gpa.free(d.ibuf);
-        if (d.separate_obuf) d.env.gpa.free(d.obuf);
+        d.env.gpa.free(d.obuf);
+        d.ibuf = &.{};
+        d.obuf = &.{};
     }
-
-    if (d.skip_records != 0 or d.skip_bytes != 0) {
-        const us_bytes = byteOffset(d.skip_records, d.input_blocksize, d.skip_bytes);
-        const off0 = d.input_offset;
-        var sb = d.skip_bytes;
-        const us_blocks = try skipInput(d, d.skip_records, &sb);
-        const short = d.input_offset >= 0 and (us_bytes == null or us_bytes.? != d.input_offset - off0);
-        if ((us_blocks != 0 or short) and d.status != STATUS_NONE) {
-            warn(d, "{f}: cannot skip to specified offset", .{quote.quote(in_name)});
-        }
-    }
-    if (d.seek_records != 0 or d.seek_bytes != 0) {
-        const wanted = byteOffset(d.seek_records, d.output_blocksize, d.seek_bytes);
-        var se: E = .OVERFLOW;
-        if (wanted == null or sys.seekFd(d.out_fd, wanted.?, 1, &se) == null) {
-            // As GNU, an output that cannot seek is an error: padding it with
-            // zeros instead would send them to whatever reads it.
-            diagnose(d, se, "{f}: cannot seek", .{quote.quote(out_name)});
-            return quit(d);
-        }
-    }
-    if (d.max_records == 0 and d.max_bytes == 0) return exit_status;
-
-    var saved_byte: i32 = -1;
-    var partread: usize = 0;
-    var last_progress_ns = d.start_ns;
-    while (true) {
-        // As dd.c: between blocks, once a second has passed since the last line.
-        if (d.status == STATUS_PROGRESS) {
-            const now = nowNs(d);
-            if (now - last_progress_ns >= std.time.ns_per_s) {
-                printXferStats(d, true);
-                last_progress_ns = now;
-            }
-        }
-        if (d.r_partial + d.r_full >= d.max_records + @as(i64, @intFromBool(d.max_bytes != 0))) break;
-        if (d.conv & C_SYNC != 0 and d.conv & C_NOERROR != 0) {
-            @memset(d.ibuf[0..d.input_blocksize], if (d.conv & (C_BLOCK | C_UNBLOCK) != 0) ' ' else 0);
-        }
-        const want = if (d.r_partial + d.r_full >= d.max_records) d.max_bytes else d.input_blocksize;
-        var nread: usize = 0;
-        const rd = if (d.fullblock) ireadFull(d, d.ibuf[0..want], &e) else iread(d, d.ibuf[0..want], &e);
-        if (rd) |n| {
-            if (n > 0) {
-                advanceInputOffset(d, @intCast(n));
-            } else break;
-            nread = n;
-        } else {
-            if (d.conv & C_NOERROR == 0 or d.status != STATUS_NONE) diagnose(d, e, "error reading {f}", .{quote.quoteA(in_name)});
-            if (d.conv & C_NOERROR != 0) {
-                printStats(d);
-                const bad = d.input_blocksize - partread;
-                var se: E = .SUCCESS;
-                if (sys.seekFd(d.in_fd, @intCast(bad), 1, &se) == null) {
-                    diagnose(d, se, "{f}: cannot seek", .{quote.quote(in_name)});
-                    exit_status = 1;
-                }
-                advanceInputOffset(d, @intCast(bad));
-                if (d.conv & C_SYNC != 0 and partread == 0) {
-                    nread = 0;
-                } else continue;
-            } else {
-                exit_status = 1;
-                break;
-            }
-        }
-        var n_bytes_read = nread;
-        if (n_bytes_read < d.input_blocksize) {
-            d.r_partial += 1;
-            partread = n_bytes_read;
-            if (d.conv & C_SYNC != 0) {
-                if (d.conv & C_NOERROR == 0) {
-                    @memset(d.ibuf[n_bytes_read..d.input_blocksize], if (d.conv & (C_BLOCK | C_UNBLOCK) != 0) ' ' else 0);
-                }
-                n_bytes_read = d.input_blocksize;
-            }
-        } else {
-            d.r_full += 1;
-            partread = 0;
-        }
-        if (!d.separate_obuf) {
-            const nw = iwrite(d, d.obuf[0..n_bytes_read]);
-            d.w_bytes += @intCast(nw);
-            if (nw != n_bytes_read) {
-                diagnose(d, d.last_errno, "error writing {f}", .{quote.quoteA(out_name)});
-                return 1;
-            } else if (n_bytes_read == d.input_blocksize) d.w_full += 1 else d.w_partial += 1;
-            continue;
-        }
-        if (d.translation_needed) {
-            for (d.ibuf[0..n_bytes_read]) |*b| b.* = d.trans[b.*];
-        }
-        var bufstart: []u8 = d.ibuf[0..n_bytes_read];
-        if (d.conv & C_SWAB != 0) bufstart = swabBuffer(d.ibuf, &n_bytes_read, &saved_byte);
-        if (d.conv & C_BLOCK != 0) {
-            try copyWithBlock(d, bufstart);
-        } else if (d.conv & C_UNBLOCK != 0) {
-            try copyWithUnblock(d, bufstart);
-        } else try copySimple(d, bufstart);
-    }
-    if (saved_byte >= 0) {
-        const sc: [1]u8 = .{@intCast(saved_byte)};
-        if (d.conv & C_BLOCK != 0) {
-            try copyWithBlock(d, &sc);
-        } else if (d.conv & C_UNBLOCK != 0) {
-            try copyWithUnblock(d, &sc);
-        } else try outputChar(d, sc[0]);
-    }
-    if (d.conv & C_BLOCK != 0 and d.col > 0) {
-        var i = d.col;
-        while (i < d.conversion_blocksize) : (i += 1) try outputChar(d, d.space_char);
-    }
-    if (d.col != 0 and d.conv & C_UNBLOCK != 0) try outputChar(d, d.newline_char);
-    if (d.oc != 0) {
-        const nw = iwrite(d, d.obuf[0..d.oc]);
-        d.w_bytes += @intCast(nw);
-        if (nw != 0) d.w_partial += 1;
-        if (nw != d.oc) {
-            diagnose(d, d.last_errno, "error writing {f}", .{quote.quoteA(out_name)});
-            return 1;
-        }
-    }
-    if (d.final_op_was_seek) {
-        if (sys.fstatFd(d.out_fd, &e)) |st| {
-            if (st.isReg()) {
-                if (sys.seekFd(d.out_fd, 0, 1, &e)) |off| {
-                    if (off >= 0 and @as(i64, @intCast(st.size)) < off) {
-                        if (truncateSignalled(d, @intCast(off))) |te| {
-                            diagnose(d, te, "failed to truncate to {d} bytes in output file {f}", .{ off, quote.quoteA(out_name) });
-                            return 1;
-                        }
-                    }
-                }
-            }
-        } else {
-            diagnose(d, e, "cannot fstat {f}", .{quote.quoteA(out_name)});
-            return 1;
-        }
-    }
-    return exit_status;
-}
-
-
-/// Run the copy described by `d`; returns the exit status.
-/// The input to make up for `name`, on Windows.
-fn madeInput(name: []const u8) @FieldType(Job, "made_input") {
-    if (@import("builtin").os.tag != .windows) return .none;
-    if (std.mem.eql(u8, name, "/dev/zero")) return .zero;
-    if (std.mem.eql(u8, name, "/dev/urandom") or std.mem.eql(u8, name, "/dev/random")) return .random;
-    return .none;
-}
-
-pub fn run(d: *Job) u8 {
-    if (d.in_fd == sys.invalid_handle) d.in_fd = std.Io.File.stdin().handle;
-    if (d.out_fd == sys.invalid_handle) d.out_fd = std.Io.File.stdout().handle;
-    applyTranslations(d);
-    d.start_ns = nowNs(d); // for statistics asked for while a file is opening
-    var e: E = .SUCCESS;
-    if (d.input_file) |inf| {
-        d.made_input = madeInput(inf);
-        const fd = openSignalled(d, if (d.made_input == .none) inf else "NUL", sys.O.RDONLY | d.iflags, &e) orelse {
-            warn(d, "failed to open {f}: {s}", .{ quote.quoteA(inf), sys.errnoText(e) });
-            return 1;
-        };
-        d.in_fd = fd;
-    } else setFdFlags(d, d.in_fd, d.iflags, "standard input") catch return 1;
-    if (sys.seekFd(d.in_fd, 0, 1, &e)) |off| {
-        d.input_seekable = true;
-        d.input_offset = off;
-    }
-
-    var exit_status: u8 = 0;
-    if (d.output_file) |outf| {
-        var opts: u32 = d.oflags;
-        if (d.conv & C_NOCREAT == 0) opts |= sys.O.CREAT;
-        if (d.conv & C_EXCL != 0) opts |= sys.O.EXCL;
-        if (!(d.seek_records != 0 or d.conv & C_NOTRUNC != 0)) opts |= sys.O.TRUNC;
-        // The length to truncate to, if that is going to happen (GNU checks
-        // that it exists before it touches the output).
-        var size: i64 = 0;
-        if (d.seek_records != 0 and d.conv & C_NOTRUNC == 0) {
-            size = byteOffset(d.seek_records, d.output_blocksize, d.seek_bytes) orelse {
-                warn(d, "offset too large: cannot truncate to a length of seek={d} ({d}-byte) blocks", .{ d.seek_records, d.output_blocksize });
-                return 1;
-            };
-        }
-        var fd: ?sys.Handle = null;
-        if (d.seek_records != 0) fd = openSignalled(d, outf, sys.O.RDWR | opts, &e);
-        if (fd == null) fd = openSignalled(d, outf, sys.O.WRONLY | opts, &e);
-        const ofd = fd orelse {
-            warn(d, "failed to open {f}: {s}", .{ quote.quoteA(outf), sys.errnoText(e) });
-            return 1;
-        };
-        d.out_fd = ofd;
-        if (d.seek_records != 0 and d.conv & C_NOTRUNC == 0) {
-            if (truncateSignalled(d, @intCast(size))) |te| {
-                var se: E = .SUCCESS;
-                if (sys.fstatFd(d.out_fd, &se)) |st| {
-                    if (st.isReg() or st.isDir()) {
-                        diagnose(d, te, "failed to truncate to {d} bytes in output file {f}", .{ size, quote.quoteA(outf) });
-                        exit_status = 1;
-                    }
-                } else {
-                    diagnose(d, se, "cannot fstat {f}", .{quote.quoteA(outf)});
-                    exit_status = 1;
-                }
-            }
-        }
-    } else setFdFlags(d, d.out_fd, d.oflags, "standard output") catch return 1;
-
-    d.start_ns = nowNs(d);
-    exit_status = ddCopy(d) catch return 1;
-    const sync_status = synchronizeOutput(d);
-    if (sync_status != 0) exit_status = sync_status;
-    if (closeSignalled(d.in_fd)) |ce| {
-        diagnose(d, ce, "closing input file {f}", .{quote.quoteA(d.input_file orelse "standard input")});
+    if (!d.allocateBuffers()) {
+        if (d.input_file != null) _ = sys.closeFd(d.in_fd);
+        if (d.output_file != null) _ = sys.closeFd(d.out_fd);
         return 1;
     }
-    if (closeSignalled(d.out_fd)) |ce| {
-        diagnose(d, ce, "closing output file {f}", .{quote.quoteA(d.output_file orelse "standard output")});
-        return 1;
+
+    var outcome: Job.Outcome = .{ .status = 1, .check_close = false };
+    if (d.skipInput(d.ibuf[0..d.input_blocksize]) and d.seekOutput()) outcome = d.copy();
+    var result = outcome.status;
+    if (!d.extendToFinalSeek()) result = 1;
+    if (!d.syncOutput()) result = 1;
+
+    // A failed close can mean lost data: report it and claim nothing. When
+    // the job was given up there is nothing left to claim.
+    if (sys.closeFd(d.in_fd)) |e| {
+        if (outcome.check_close) {
+            d.diag("closing input file {f}: {s}", .{ quote.quoteA(d.inputName()), sys.errnoText(e) });
+            if (d.output_file != null) _ = sys.closeFd(d.out_fd);
+            return 1;
+        }
     }
-    printStats(d);
-    return exit_status;
+    if (sys.closeFd(d.out_fd)) |e| {
+        if (outcome.check_close) {
+            d.diag("closing output file {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(e) });
+            return 1;
+        }
+    }
+    d.printStats();
+    if (sys.interruptReceived()) sys.dieOfInterrupt();
+    return result;
+}
+
+test "the character set tables are permutations where they should be" {
+    for (0..256) |i| try std.testing.expectEqual(i, ascii_to_ebcdic[ebcdic_to_ascii[i]]);
 }

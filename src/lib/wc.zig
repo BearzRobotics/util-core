@@ -1,31 +1,23 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! wc library: count lines, words, characters, bytes and maximum line length
-//! of a set of inputs and write the GNU-format table (or the `--json` form).
-//! Reference: GNU coreutils wc(1), POSIX wc.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! wc: count lines, words, characters, bytes and the longest line.
 //!
-//! Deviations / limits (also in docs/compatibility/wc.md):
-//!   - Locale-specific multibyte handling is not implemented; -m counts UTF-8
-//!     code points (bytes that are not continuation bytes), independent of
-//!     locale.
-//!   - Column width follows GNU wc.c compute_number_width (behaviour confirmed
-//!     against GNU wc 9.7): the width is the digit count of the summed st_size
-//!     of the regular-file inputs (stdin included when it is a regular file);
-//!     any input that is not a regular file (pipe, tty, device) forces a width
-//!     of at least 7; inputs that cannot be examined are ignored.
-//!   - Words are separated by ASCII whitespace (space, \t \n \v \f \r).
-//!   - -L expands tabs to multiples of 8; printable ASCII has width 1 and every
-//!     other byte (controls, bytes >= 0x80) width 0, as in the C locale.
+//! Written from POSIX wc, the GNU coreutils manual ("wc invocation"), and the
+//! observed behaviour of the installed program and of the previous build of
+//! this command (which code points separate words, what takes a column, and
+//! how the number columns are sized).
 
 const std = @import("std");
-const Io = std.Io;
 const common = @import("common.zig");
 const scan = @import("../bytes.zig");
 const wordcount = @import("../wordcount.zig");
 const quotearg = @import("../quotearg.zig");
+const unicode = @import("../unicode.zig");
+const sys = @import("../sys.zig");
+const Io = std.Io;
 
 pub const Input = common.Input;
+
 pub const Env = common.Env;
-const unicode = @import("../unicode.zig");
 
 pub const Counts = struct {
     lines: u64 = 0,
@@ -35,16 +27,22 @@ pub const Counts = struct {
     max_line: u64 = 0,
 
     pub fn add(t: *Counts, o: Counts) void {
-        t.lines += o.lines;
-        t.words += o.words;
-        t.chars += o.chars;
-        t.bytes += o.bytes;
+        t.lines +|= o.lines;
+        t.words +|= o.words;
+        t.chars +|= o.chars;
+        t.bytes +|= o.bytes;
         t.max_line = @max(t.max_line, o.max_line);
     }
 };
 
 /// Which counts to print. All false means the default (lines, words, bytes).
-pub const Show = struct { lines: bool = false, words: bool = false, chars: bool = false, bytes: bool = false, max_line: bool = false };
+pub const Show = struct {
+    lines: bool = false,
+    words: bool = false,
+    chars: bool = false,
+    bytes: bool = false,
+    max_line: bool = false,
+};
 
 /// When to print the line of totals (--total).
 pub const Total = enum {
@@ -82,12 +80,45 @@ pub const Event = struct {
     name: []const u8,
     err: anyerror,
 };
+
 pub const Observer = common.Observer(Event);
 
 pub const Result = struct {
     /// True when at least one input failed (the wrapper exits 1).
     failed: bool = false,
 };
+
+fn isAsciiSpace(c: u32) bool {
+    return c == ' ' or (c >= '\t' and c <= '\r');
+}
+
+fn isNoBreakSpace(cp: u32) bool {
+    return cp == 0xa0 or cp == 0x2007 or cp == 0x202f or cp == 0x2060;
+}
+
+/// The other separators of a UTF-8 locale.
+fn isWideSpace(cp: u32) bool {
+    return switch (cp) {
+        0x1680, 0x2000...0x2006, 0x2008...0x200a, 0x2028, 0x2029, 0x205f, 0x3000 => true,
+        else => false,
+    };
+}
+
+/// Whether `s` is only the start of a sequence, so that more bytes are needed
+/// to decide what it is.
+fn incomplete(s: []const u8) bool {
+    const need: usize = switch (s[0]) {
+        0xc2...0xdf => 2,
+        0xe0...0xef => 3,
+        0xf0...0xf4 => 4,
+        else => return false,
+    };
+    if (s.len >= need) return false;
+    for (s[1..]) |b| if (b & 0xc0 != 0x80) return false;
+    return true;
+}
+
+const Block = @Vector(32, u8);
 
 /// Per-file scanning state carried across chunk boundaries.
 pub const Scanner = struct {
@@ -109,154 +140,192 @@ pub const Scanner = struct {
             s.c.lines += scan.count(chunk, '\n');
             return;
         }
-        if (s.encoding == .utf8) return s.feedUtf8(chunk);
-        for (chunk) |b| {
-            if (s.encoding == .bytes or (b & 0xC0) != 0x80) s.c.chars += 1;
-            if (s.encoding == .bytes and b == 0xa0 and !s.posixly_correct) {
-                s.in_word = false;
-                continue;
-            }
-            s.byte(b);
-        }
-    }
-
-    fn byte(s: *Scanner, b: u8) void {
-            switch (b) {
-                '\n' => {
-                    s.c.lines += 1;
-                    s.endLine();
-                    s.in_word = false;
-                },
-                // GNU: \r and \f end the line for -L purposes.
-                '\r', 0x0c => {
-                    s.endLine();
-                    s.in_word = false;
-                },
-                '\t' => {
-                    s.line_len = (s.line_len / 8 + 1) * 8;
-                    s.in_word = false;
-                },
-                ' ' => {
-                    s.line_len += 1;
-                    s.in_word = false;
-                },
-                0x0b => s.in_word = false,
-                else => {
-                    if (!s.in_word) s.c.words += 1;
-                    s.in_word = true;
-                    // Only printable ASCII has width (C-locale behaviour).
-                    if (b > 0x20 and b < 0x7f) s.line_len += 1;
-                },
-            }
-    }
-
-    fn feedUtf8(s: *Scanner, chunk: []const u8) void {
         var i: usize = 0;
-        // Finish the character the last chunk ended in.
+        // Finish a character left over from the last chunk, byte by byte.
         while (s.held_len > 0 and i < chunk.len) {
-            if (chunk[i] & 0xC0 != 0x80) break;
             s.held[s.held_len] = chunk[i];
             s.held_len += 1;
             i += 1;
-            if (s.held_len == sequenceLength(s.held[0])) break;
+            s.drainHeld(false);
         }
-        if (s.held_len > 0) {
-            if (s.held_len < sequenceLength(s.held[0]) and i == chunk.len) return;
-            const held = s.held[0..s.held_len];
-            s.held_len = 0;
-            s.characters(held);
-        }
-        // Hold back a character that the next chunk completes.
-        var end = chunk.len;
-        var back: usize = 1;
-        while (back <= 3 and back <= end - i) : (back += 1) {
-            const b = chunk[end - back];
-            if (b & 0xC0 == 0x80) continue;
-            if (sequenceLength(b) > back) {
-                end -= back;
-                @memcpy(s.held[0..back], chunk[end..]);
-                s.held_len = @intCast(back);
-            }
-            break;
-        }
-        s.characters(chunk[i..end]);
-    }
-
-    fn sequenceLength(first: u8) u3 {
-        return switch (first) {
-            0xc2...0xdf => 2,
-            0xe0...0xef => 3,
-            0xf0...0xf4 => 4,
-            else => 1,
-        };
-    }
-
-    fn characters(s: *Scanner, text: []const u8) void {
-        var i: usize = 0;
-        while (i < text.len) {
-            const d = unicode.decode(text, i);
-            i += d.len;
-            // A byte that is not UTF-8 is part of a word but no character.
-            if (!d.valid) {
-                if (!s.in_word) s.c.words += 1;
-                s.in_word = true;
+        while (i < chunk.len) {
+            if (chunk.len - i >= 32 and s.block(chunk[i..][0..32])) {
+                i += 32;
                 continue;
             }
-            s.c.chars += 1;
-            if (d.cp < 0x80) {
-                s.byte(@intCast(d.cp));
-                continue;
-            }
-            s.line_len += unicode.width(d.cp);
-            const space = switch (d.cp) {
-                0x1680, 0x2000...0x2006, 0x2008...0x200a, 0x2028, 0x2029, 0x205f, 0x3000 => true,
-                0x00a0, 0x2007, 0x202f, 0x2060 => !s.posixly_correct,
-                else => false,
-            };
-            if (space) {
-                s.in_word = false;
-            } else {
-                if (!s.in_word) s.c.words += 1;
-                s.in_word = true;
+            const stop = @min(chunk.len, i + 32);
+            while (i < stop) {
+                const b = chunk[i];
+                if (b < 0x80) {
+                    s.ascii(b);
+                    i += 1;
+                } else if (s.encoding != .utf8) {
+                    s.high(b);
+                    i += 1;
+                } else if (incomplete(chunk[i..])) {
+                    const rest = chunk[i..];
+                    @memcpy(s.held[0..rest.len], rest);
+                    s.held_len = @intCast(rest.len);
+                    return;
+                } else i += s.character(chunk, i);
             }
         }
-    }
-
-    fn endLine(s: *Scanner) void {
-        s.c.max_line = @max(s.c.max_line, s.line_len);
-        s.line_len = 0;
     }
 
     pub fn finish(s: *Scanner) Counts {
-        if (s.held_len > 0) s.characters(s.held[0..s.held_len]);
-        s.held_len = 0;
-        s.endLine();
+        s.drainHeld(true);
+        s.c.max_line = @max(s.c.max_line, s.line_len);
         return s.c;
     }
+
+    fn drainHeld(s: *Scanner, at_end: bool) void {
+        while (s.held_len > 0) {
+            const have = s.held[0..s.held_len];
+            if (!at_end and have[0] >= 0x80 and incomplete(have)) return;
+            var used: usize = 1;
+            if (have[0] < 0x80) s.ascii(have[0]) else used = s.character(have, 0);
+            const left = s.held_len - used;
+            std.mem.copyForwards(u8, s.held[0..left], s.held[used..s.held_len]);
+            s.held_len = @intCast(left);
+        }
+    }
+
+    /// Thirty-two bytes of printable ASCII and newlines at once; false when
+    /// there is anything else among them.
+    fn block(s: *Scanner, p: *const [32]u8) bool {
+        const v: Block = p.*;
+        const newline: u32 = @bitCast(v == @as(Block, @splat('\n')));
+        const printable: u32 = @bitCast((v -% @as(Block, @splat(' '))) < @as(Block, @splat(0x7f - ' ')));
+        if (printable | newline != std.math.maxInt(u32)) return false;
+        const space: u32 = newline | @as(u32, @bitCast(v == @as(Block, @splat(' '))));
+        // A word starts at a non-space that follows a space.
+        const after_space = (space << 1) | @intFromBool(!s.in_word);
+        s.c.words += @popCount(~space & after_space);
+        s.in_word = space >> 31 == 0;
+        s.c.chars += 32;
+        var rest = newline;
+        var from: u32 = 0;
+        while (rest != 0) : (rest &= rest - 1) {
+            const at: u32 = @ctz(rest);
+            s.c.max_line = @max(s.c.max_line, s.line_len + (at - from));
+            s.line_len = 0;
+            from = at + 1;
+        }
+        s.line_len += 32 - from;
+        s.c.lines += @popCount(newline);
+        return true;
+    }
+
+    fn separator(s: *Scanner) void {
+        s.in_word = false;
+    }
+
+    fn wordByte(s: *Scanner) void {
+        s.c.words += @intFromBool(!s.in_word);
+        s.in_word = true;
+    }
+
+    fn ascii(s: *Scanner, b: u8) void {
+        s.c.chars += 1;
+        switch (b) {
+            '\n', '\r', 0x0c => {
+                s.c.lines += @intFromBool(b == '\n');
+                s.c.max_line = @max(s.c.max_line, s.line_len);
+                s.line_len = 0;
+                s.separator();
+            },
+            '\t' => {
+                s.line_len += 8 - s.line_len % 8;
+                s.separator();
+            },
+            ' ' => {
+                s.line_len += 1;
+                s.separator();
+            },
+            0x0b => s.separator(),
+            else => {
+                s.line_len += @intFromBool(b > ' ' and b < 0x7f);
+                s.wordByte();
+            },
+        }
+    }
+
+    /// A byte above ASCII where it is not part of a decoded character.
+    fn high(s: *Scanner, b: u8) void {
+        switch (s.encoding) {
+            .bytes => {
+                s.c.chars += 1;
+                // The C locale's one byte above ASCII that separates words.
+                if (b == 0xa0 and !s.posixly_correct) return s.separator();
+            },
+            .mixed => s.c.chars += @intFromBool(b & 0xc0 != 0x80),
+            .utf8 => {},
+        }
+        s.wordByte();
+    }
+
+    /// One UTF-8 character at `text[i]` (not ASCII); the bytes it used.
+    fn character(s: *Scanner, text: []const u8, i: usize) usize {
+        const d = unicode.decode(text, i);
+        if (!d.valid) {
+            s.wordByte();
+            return 1;
+        }
+        s.c.chars += 1;
+        s.line_len += unicode.width(d.cp);
+        if (isWideSpace(d.cp) or (isNoBreakSpace(d.cp) and !s.posixly_correct))
+            s.separator()
+        else
+            s.wordByte();
+        return d.len;
+    }
 };
+
+/// The counts in the order they are printed (the fields of `Show`).
+const columns_in_order = .{ "lines", "words", "chars", "bytes", "max_line" };
+
+fn selection(show: Show) Show {
+    if (show.lines or show.words or show.chars or show.bytes or show.max_line) return show;
+    return .{ .lines = true, .words = true, .bytes = true };
+}
 
 /// The width of the number columns for these inputs, found before any of them
 /// is read, as GNU does.
 pub fn columnWidth(env: Env, opts: Options, inputs: []const Input) usize {
+    if (opts.total == .only or inputs.len == 0) return 1;
     const show = selection(opts.show);
-    const selected: u32 = @as(u32, @intFromBool(show.lines)) + @intFromBool(show.words) +
-        @intFromBool(show.chars) + @intFromBool(show.bytes) + @intFromBool(show.max_line);
-    if (opts.total == .only or (selected == 1 and inputs.len <= 1)) return 1;
-    var size_sum: u64 = 0;
-    var min_width: usize = 1;
+    var columns: usize = 0;
+    inline for (columns_in_order) |name| columns += @intFromBool(@field(show, name));
+    // A single number needs no alignment.
+    if (columns == 1 and inputs.len == 1) return 1;
+
+    var total: u64 = 0;
+    var least: usize = 1;
     for (inputs) |in| {
         const st = switch (in.source) {
             .path => |p| Io.Dir.cwd().statFile(env.io, p, .{}),
             .file => |f| f.stat(env.io),
         } catch continue;
-        if (st.kind == .file) size_sum +|= st.size else min_width = 7;
+        // The size of anything else says nothing about its counts.
+        if (st.kind == .file) total +|= st.size else least = 7;
     }
-    return @max(digits(size_sum), min_width);
+    var digits: usize = 1;
+    while (total >= 10) : (total /= 10) digits += 1;
+    return @max(digits, least);
 }
 
-fn selection(show: Show) Show {
-    const any = show.lines or show.words or show.chars or show.bytes or show.max_line;
-    return if (any) show else .{ .lines = true, .words = true, .bytes = true };
+/// The bytes left in a regular file, found without reading it; null when it
+/// has to be read.
+fn sizeLeft(io: Io, file: Io.File) ?u64 {
+    const st = file.stat(io) catch return null;
+    if (st.kind != .file) return null;
+    if (!(common.sizeIsReal(io, file, st.size) catch return null)) return null;
+    const here = sys.filePosition(file.handle) orelse return null;
+    // Leave the offset where reading would have left it.
+    var err: std.os.linux.E = .SUCCESS;
+    const seek_end = 2;
+    _ = sys.seekFd(file.handle, 0, seek_end, &err) orelse return null;
+    return st.size -| here;
 }
 
 /// A report built one input at a time, for a caller that learns the names as
@@ -273,29 +342,46 @@ pub const Report = struct {
     result: Result = .{},
 
     pub fn init(env: Env, opts: Options, width: usize, out: *Io.Writer, obs: Observer) Report {
-        var o = opts;
-        o.show = selection(o.show);
-        return .{ .env = env, .opts = o, .width = width, .out = out, .observer = obs };
+        return .{ .env = env, .opts = opts, .width = width, .out = out, .observer = obs };
     }
 
     /// Count one input and write its line.
     pub fn add(r: *Report, in: Input) Io.Writer.Error!void {
         r.named += 1;
-        var buf: [64 * 1024]u8 = undefined;
-        const counts = countInput(r.env, in, r.opts.show, r.opts.encoding, r.opts.posixly_correct, &buf) catch |e| failed: {
-            // What was already counted comes before the diagnostic.
-            try r.out.flush();
-            r.observer.emit(.{ .name = in.name orelse "-", .err = e });
-            r.result.failed = true;
-            // GNU opens a directory fine and fails on the read, so it still
-            // prints a line of zeros for it.
-            if (e != error.IsDir) return;
-            break :failed Counts{};
+        const io = r.env.io;
+        const show = selection(r.opts.show);
+        var s: Scanner = .{
+            .encoding = r.opts.encoding,
+            .posixly_correct = r.opts.posixly_correct,
+            .lines_only = !(show.words or show.chars or show.max_line),
         };
+
+        const opened = in.open(io) catch |e| {
+            try r.fail(in, e);
+            // A directory still gets its line of zeros.
+            if (e == error.IsDir) try r.line(.{}, in.name, false);
+            return;
+        };
+        defer opened.close(io);
+
+        const known: ?u64 = if (show.bytes and !show.lines and s.lines_only) sizeLeft(io, opened.file) else null;
+        if (known) |n| {
+            s.c.bytes = n;
+        } else {
+            var buf: [64 * 1024]u8 = undefined;
+            while (true) {
+                const n = common.readChunk(io, opened.file, &buf) catch |e| {
+                    // What was counted before the error is still printed.
+                    try r.fail(in, e);
+                    break;
+                };
+                if (n == 0) break;
+                s.feed(buf[0..n]);
+            }
+        }
+        const counts = s.finish();
         r.sum.add(counts);
-        if (r.opts.total == .only) return;
-        if (r.opts.json) return wordcount.writeEntry(r.out, jsonEntry(r.opts.show, counts, in.name, false));
-        try printLine(r.out, r.opts.show, counts, r.width, in.name);
+        try r.line(counts, in.name, false);
     }
 
     /// Note a name the caller refused: it still counts towards `Total.auto`.
@@ -312,13 +398,56 @@ pub const Report = struct {
             .never => false,
         };
         if (due) {
-            if (r.opts.json) {
-                try wordcount.writeEntry(r.out, jsonEntry(r.opts.show, r.sum, null, true));
-            } else {
-                try printLine(r.out, r.opts.show, r.sum, r.width, if (r.opts.total == .only) null else "total");
-            }
+            const label: ?[]const u8 = if (r.opts.total == .only) null else "total";
+            try r.line(r.sum, label, true);
         }
         return r.result;
+    }
+
+    fn fail(r: *Report, in: Input, err: anyerror) Io.Writer.Error!void {
+        r.result.failed = true;
+        // Keep the message in its place among the lines already written.
+        try r.out.flush();
+        r.observer.emit(.{ .name = in.name orelse "-", .err = err });
+    }
+
+    fn line(r: *Report, c: Counts, name: ?[]const u8, is_total: bool) Io.Writer.Error!void {
+        if (!is_total and r.opts.total == .only) return;
+        const show = selection(r.opts.show);
+        const out = r.out;
+        if (r.opts.json) {
+            return wordcount.writeEntry(out, .{
+                .file = if (is_total) null else name,
+                .total = is_total,
+                .lines = if (show.lines) c.lines else null,
+                .words = if (show.words) c.words else null,
+                .chars = if (show.chars) c.chars else null,
+                .bytes = if (show.bytes) c.bytes else null,
+                .max_line_length = if (show.max_line) c.max_line else null,
+            });
+        }
+        var first = true;
+        inline for (columns_in_order) |column| {
+            if (@field(show, column)) {
+                if (!first) try out.writeByte(' ');
+                first = false;
+                var digits: [24]u8 = undefined;
+                const text = std.fmt.bufPrint(&digits, "{d}", .{@field(c, column)}) catch unreachable;
+                if (r.width > text.len) try out.splatByteAll(' ', r.width - text.len);
+                try out.writeAll(text);
+            }
+        }
+        if (name) |n| {
+            try out.writeByte(' ');
+            // A newline in a name would break the table, so quote such names.
+            const quoted: ?[]u8 = if (std.mem.findScalar(u8, n, '\n') != null)
+                quotearg.quoteAlloc(r.env.gpa, n, .shell_escape, null) catch null
+            else
+                null;
+            defer if (quoted) |q| r.env.gpa.free(q);
+            try out.writeAll(quoted orelse n);
+        }
+        try out.writeByte('\n');
     }
 };
 
@@ -327,85 +456,6 @@ pub fn run(env: Env, opts: Options, inputs: []const Input, out: *Io.Writer, obs:
     var report: Report = .init(env, opts, columnWidth(env, opts, inputs), out, obs);
     for (inputs) |in| try report.add(in);
     return report.finish();
-}
-
-/// The selected counts of one input as a `wordcount.Entry`.
-fn jsonEntry(show: Show, c: Counts, file: ?[]const u8, is_total: bool) wordcount.Entry {
-    return .{
-        .file = file,
-        .total = is_total,
-        .lines = if (show.lines) c.lines else null,
-        .words = if (show.words) c.words else null,
-        .chars = if (show.chars) c.chars else null,
-        .bytes = if (show.bytes) c.bytes else null,
-        .max_line_length = if (show.max_line) c.max_line else null,
-    };
-}
-
-fn countInput(env: Env, in: Input, show: Show, encoding: Encoding, posixly_correct: bool, buf: []u8) !Counts {
-    const opened = try in.open(env.io);
-    defer opened.close(env.io);
-    const file = opened.file;
-    var s: Scanner = .{ .encoding = encoding, .posixly_correct = posixly_correct, .lines_only = !show.words and !show.chars and !show.max_line };
-    // -c alone: a regular file's size is its byte count (what GNU does too),
-    // when the size can be trusted.
-    const only_bytes = show.bytes and !show.lines and !show.words and !show.chars and !show.max_line;
-    if (only_bytes and in.source == .path) {
-        if (file.stat(env.io)) |st| {
-            if (st.kind == .file and try common.sizeIsReal(env.io, file, st.size)) return .{ .bytes = st.size };
-        } else |_| {}
-    }
-    while (true) {
-        const n = try common.readChunk(env.io, file, buf);
-        if (n == 0) break;
-        s.feed(buf[0..n]);
-    }
-    return s.finish();
-}
-
-fn printLine(out: *Io.Writer, show: Show, c: Counts, width: usize, name: ?[]const u8) Io.Writer.Error!void {
-    var first = true;
-    inline for (.{
-        .{ show.lines, "lines" },
-        .{ show.words, "words" },
-        .{ show.chars, "chars" },
-        .{ show.bytes, "bytes" },
-        .{ show.max_line, "max_line" },
-    }) |item| {
-        if (item[0]) {
-            if (!first) try out.writeByte(' ');
-            first = false;
-            try padNumber(out, @field(c, item[1]), width);
-        }
-    }
-    if (name) |n| {
-        try out.writeByte(' ');
-        // A name with a newline is quoted so that each input has one line.
-        if (std.mem.indexOfScalar(u8, n, '\n') != null) try writeQuoted(out, n) else try out.writeAll(n);
-    }
-    try out.writeByte('\n');
-}
-
-fn writeQuoted(out: *Io.Writer, name: []const u8) Io.Writer.Error!void {
-    var buf: [4096]u8 = undefined;
-    var fixed: std.heap.FixedBufferAllocator = .init(&buf);
-    const quoted = quotearg.quoteAlloc(fixed.allocator(), name, .shell_escape, null) catch return out.writeAll(name);
-    try out.writeAll(quoted);
-}
-
-fn padNumber(out: *Io.Writer, value: u64, width: usize) Io.Writer.Error!void {
-    var tmp: [20]u8 = undefined;
-    const s = std.fmt.bufPrint(&tmp, "{d}", .{value}) catch unreachable;
-    var i = s.len;
-    while (i < width) : (i += 1) try out.writeByte(' ');
-    try out.writeAll(s);
-}
-
-fn digits(n: u64) usize {
-    var d: usize = 1;
-    var v = n;
-    while (v >= 10) : (v /= 10) d += 1;
-    return d;
 }
 
 test "scanner counts" {
@@ -417,4 +467,19 @@ test "scanner counts" {
     try std.testing.expectEqual(@as(u64, 4), c.words);
     try std.testing.expectEqual(@as(u64, 22), c.bytes);
     try std.testing.expectEqual(@as(u64, 16), c.max_line); // "\tfoo  bar" = 8+3+2+3
+}
+
+test "wc: counts do not depend on where chunks split" {
+    const text = "héllo\u{3000}日本 \xe2\x80a\xff\tx\u{a0}y\r\n" ++ "plain words on a long enough line to fill a block twice over, surely\n\xf0\x9f";
+    for ([_]Encoding{ .utf8, .bytes, .mixed }) |encoding| {
+        var whole: Scanner = .{ .encoding = encoding };
+        whole.feed(text);
+        const want = whole.finish();
+        for (1..8) |step| {
+            var s: Scanner = .{ .encoding = encoding };
+            var i: usize = 0;
+            while (i < text.len) : (i += step) s.feed(text[i..@min(i + step, text.len)]);
+            try std.testing.expectEqual(want, s.finish());
+        }
+    }
 }
