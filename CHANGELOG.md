@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- regex-zig 0.7.0 (no change in behaviour).
+- regex-zig 0.8.0 (no change in behaviour; its license is now
+  LGPL-2.1-or-later with a library usage exception).
 - `--version` of `find`, `grep`, `sed`, `xargs`, `locate`, `updatedb` and
   `tree` printed the other project's name, authors and license. Each now names
   util-core and GPL-2.0-or-later, with a "Compatible with ..." line for scripts

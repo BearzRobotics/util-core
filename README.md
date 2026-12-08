@@ -120,3 +120,6 @@ version (SPDX: `GPL-2.0-or-later`). It is distributed in the hope that it will
 be useful, but WITHOUT ANY WARRANTY. The full text is in `LICENSE`. This is an
 independent implementation: it does not contain code from GNU coreutils, which
 was used only as a behavioural reference.
+
+**util-core uses [regex-zig](https://github.com/BearzRobotics/regex-zig)**,
+under `LGPL-2.1-or-later WITH Simple-Library-Usage-exception`.
