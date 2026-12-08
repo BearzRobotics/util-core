@@ -50,6 +50,11 @@ the next release, move dkman to it.
   `XYZ DST` passes in a zone without daylight time;
   `2147485547-12-31 1 day` is accepted; `2011-12-31 12:00 yesterday` in
   Pacific/Apia stays on the 31st; `TZ="../zoneinfo/..."` gives UTC (tz.zig).
+- `cp -u a h z`, with `a` and `h` hard linked and both present and up to date in
+  `z`, replaces `z/h` with a link to `z/a` (GNU does too). `cp -r d ''` copies
+  into the current directory.
+- Windows: `cp -b name NAME` fails with "cannot open" and leaves the file
+  spelled `NAME`.
 - The `locale` quoting style prints ASCII quotes in UTF-8 locales; GNU prints
   curly ones.
 

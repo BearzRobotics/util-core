@@ -104,6 +104,23 @@ run_tree "mv symlink onto referent" "$SETUP" l a
 run_tree "mv symlink onto hardlink" "$SETUP; ln a h2; ln -s a s2" s2 h2
 run_tree "mv dir with hardlinks" "$SETUP; ln d/f d/f2" d z
 
+# Between file systems: a destination that fails to close may be incomplete
+# (a delayed write error), so mv fails and keeps the source.
+d=$(mktemp -d); echo data > "$d/src"
+other=$(mktemp -d /dev/shm/mvtest.XXXXXX 2>/dev/null)
+if [ -n "$other" ] && [ "$(stat -c %d "$other")" != "$(stat -c %d "$d")" ] && can_inject; then
+    (cd "$d" && strace -o /dev/null -P "$other/dst" -e trace=close -e inject=close:error=EIO "$BIN_DIR/mv" src "$other/dst" > out 2>&1); rc=$?
+    if [ "$rc" -eq 1 ] && [ "$(cat "$d/src" 2>/dev/null)" = data ]; then
+        PASS=$((PASS + 1)); echo "PASS mv keeps the source when the copy fails to close"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL mv keeps the source when the copy fails to close (rc=$rc: $(head -n 3 "$d/out"))"
+    fi
+else
+    skip_test "mv with a failing close (needs strace and a second file system)"
+fi
+[ -z "$other" ] || rm -rf "$other"
+/usr/bin/rm -rf "$d"
+
 # Between file systems: when the source cannot be read to its end, mv fails and
 # keeps the source (strace injects the read error).
 for when in 1 2; do

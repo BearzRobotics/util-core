@@ -61,7 +61,8 @@ cut down to its public declarations and tests. This cannot rule out what a
 model remembers of GNU's code.
 
 Rewritten so far: `src/argmatch.zig`, `src/human.zig`, `src/quotearg.zig`,
-`src/lib/csplit.zig`, `src/lib/pr.zig`, `src/datetime.zig`. Their public declarations are
+`src/lib/csplit.zig`, `src/lib/pr.zig`, `src/datetime.zig`, `src/copy.zig`: all
+the files that called themselves ports. Their public declarations are
 unchanged, and some names in them still follow GNU's design: the option bits and
 error names of `human`, many fields of `pr.Options` (`storing_columns`,
 `print_across_flag`, ...) and some of csplit's. Renaming those changes the

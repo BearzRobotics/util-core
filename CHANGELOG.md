@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Data loss fixed:** when closing a copied file failed (a delayed write error,
+  as on network file systems), `mv` between file systems reported it, exited 0
+  and removed the source. `cp`, `mv` and `install` now fail, and `mv` keeps the
+  source. 0.4.0 and earlier are affected.
+- `cp` of a sysfs file no longer pads it with NUL bytes to 4096, and a failed
+  seek in a sparse source is an error instead of a silently wrong copy.
 - `pr` no longer loops forever when a column is too narrow for the first
   character of a line (GNU does).
 - Accounts that are not in `/etc/passwd` and `/etc/group` (LDAP and the like)

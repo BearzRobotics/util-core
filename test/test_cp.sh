@@ -499,4 +499,17 @@ else
     FAIL=$((FAIL + 1)); echo "FAIL cp -r reads sources past PATH_MAX"; head -c 300 "$d/out"; echo
 fi
 /usr/bin/rm -rf "$d"
+
+# sysfs reports a size of 4096 for files that hold a few bytes.
+d=$(mktemp -d); f=/sys/devices/system/cpu/online
+if [ -r "$f" ]; then
+    if ours "$f" "$d/got" > "$d/out" 2>&1 && cat "$f" | cmp -s - "$d/got"; then
+        PASS=$((PASS + 1)); echo "PASS cp of a sysfs file copies what it holds"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL cp of a sysfs file: $(wc -c < "$d/got") bytes"
+    fi
+else
+    skip_test "cp of a sysfs file (no sysfs)"
+fi
+/usr/bin/rm -rf "$d"
 cd /; print_summary

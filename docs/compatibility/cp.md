@@ -21,7 +21,7 @@ GNU coreutils 9.7 (`/usr/bin/cp --version` on the development machine, installed
 
 ## Supported behaviour
 
-- The control flow follows copy.c: stat of source and destination, same-file detection, hard-link preservation across arguments, backup creation and un-backup on failure, directory creation with deferred permissions, and the exact diagnostics (`cannot create regular file`, `will not overwrite just-created`, `omitting directory`, ...).
+- The engine behaves as GNU does in: stat of source and destination, same-file detection, hard-link preservation across arguments, backup creation and un-backup on failure, directory creation with deferred permissions, and the exact diagnostics (`cannot create regular file`, `will not overwrite just-created`, `omitting directory`, ...).
 - Directory entries are copied in inode order, like gnulib's `savedir(SAVEDIR_SORT_FASTREAD)`.
 - `-n` prints GNU 9.7's warning about its non-portable behaviour; an interactive refusal makes the exit status 1.
 
