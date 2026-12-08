@@ -8,6 +8,7 @@ pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 t() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$name"; fi; }
+paths_py=$(cd "$(dirname "$0")" && pwd)/json_paths.py
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; cd "$W" || exit 1
 printf 'hello world\nsecond line here\n\nlast' > a; : > empty; head -c 100000 /dev/urandom > rnd; printf 'tab\there\r\nx\fy\n' > odd
 printf 'caf\303\251 na\303\257ve\n' > utf8; printf 'no newline' > nonl; mkdir dir; printf 'q"uote' > 'we"ird name'
@@ -39,8 +40,8 @@ cmp_self() { # json key, wc option, file: the JSON count equals this wc's text c
 }
 for f in rnd utf8; do cmp_self words -w "$f"; cmp_self chars -m "$f"; done
 # Default selection (lines, words, bytes) and exactly those keys.
-t "default keys" sh -c "'$BIN/wc' --json a | python3 -c 'import json,sys;d=json.load(sys.stdin);assert sorted(k for k in d if k not in (\"file\",\"total\"))==[\"bytes\",\"lines\",\"words\"]'"
-t "-l only has only lines" sh -c "'$BIN/wc' --json -l a | python3 -c 'import json,sys;d=json.load(sys.stdin);assert sorted(k for k in d if k not in (\"file\",\"total\"))==[\"lines\"]'"
+t "default keys" sh -c "'$BIN/wc' --json a | python3 -c 'import json,sys;d=json.load(sys.stdin);assert sorted(k for k in d if k not in (\"file\",\"path\",\"total\"))==[\"bytes\",\"lines\",\"words\"]'"
+t "-l only has only lines" sh -c "'$BIN/wc' --json -l a | python3 -c 'import json,sys;d=json.load(sys.stdin);assert sorted(k for k in d if k not in (\"file\",\"path\",\"total\"))==[\"lines\"]'"
 t "file name is reported" sh -c "'$BIN/wc' --json a | python3 -c 'import json,sys;assert json.load(sys.stdin)[\"file\"]==\"a\"'"
 t "stdin without operand: file is null" sh -c "'$BIN/wc' --json < a | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d[\"file\"] is None and d[\"lines\"]==3'"
 t "several files: one line each plus a total" sh -c "[ \"\$('$BIN/wc' --json a empty utf8 | wc -l)\" = 4 ]"
@@ -50,5 +51,9 @@ t "missing file: others counted, status 1" sh -c "out=\$('$BIN/wc' --json nofile
 t "directory: zero counts like GNU" sh -c "'$BIN/wc' --json -c dir 2>/dev/null | python3 -c 'import json,sys;assert json.load(sys.stdin)[\"bytes\"]==0'"
 t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/wc' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
 t "text output is unchanged" sh -c "[ \"\$('$BIN/wc' a utf8)\" = \"\$(wc a utf8)\" ]"
+# the path of every record opens its file, a name that is not UTF-8 included
+mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
+t "path and path_bytes name the files" sh -c "'$BIN/wc' --json pd/* | python3 '$paths_py'"
+
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

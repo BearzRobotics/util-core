@@ -11,6 +11,7 @@ pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 t() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$name"; fi; }
+paths_py=$(cd "$(dirname "$0")" && pwd)/json_paths.py
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; cd "$W" || exit 1
 mkdir -p top/sub/deeper top/.hid top/emptydir "top/we ird" other
 head -c 100000 /dev/zero > top/big; printf hello > top/file.txt; printf a > top/a.c; printf b > top/b.h; : > top/empty
@@ -107,5 +108,9 @@ t "missing root: status 1, others listed" sh -c "out=\$('$BIN/find' nofile top/b
 t "-prune with -json" sh -c "[ \"\$('$BIN/find' top -name sub -prune -o -json | wc -l)\" = \"\$(find top -name sub -prune -o -print | wc -l)\" ]"
 t "-json is listed in --help as a non-GNU line" sh -c "'$BIN/find' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
 t "text output is unchanged" sh -c "[ \"\$('$BIN/find' top -type f | sort)\" = \"\$(find top -type f | sort)\" ]"
+# the path of every record opens its file, a name that is not UTF-8 included
+mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
+t "path and path_bytes name the files" sh -c "'$BIN/find' pd -json | python3 '$paths_py'"
+
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

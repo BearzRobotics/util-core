@@ -137,6 +137,10 @@ docs/compatibility/tree.md. Verified: `test/test_tree.sh` 741/741 (657 before).
 - Every later command adds one library module and one test script in the same
   pattern; the key names for file metadata (`mode_octal`, `atime_nsec`,
   `link_target`, ...) are fixed by `fileinfo` and reused by ls, find and du.
-- A name that is not valid UTF-8 appears with U+FFFD in `name`. Convention 5
-  of decision 0007 (`name_bytes`) is not implemented yet for stat; the
-  limitation is listed here so it is not forgotten.
+- Since 2026-12-07 every record of a file has `path`, the name that opens it
+  from where the command ran (null for standard input), whatever else the
+  command calls it. A record with `"total":true` names no file, even where it
+  has a `path` (du's "total").
+- A name that is not valid UTF-8 appears with U+FFFD, followed by
+  `name_bytes`/`path_bytes` (convention 5 of decision 0007). `link_target`,
+  `file` and `dir` have no such twin: act on `path`.

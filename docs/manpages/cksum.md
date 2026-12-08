@@ -41,7 +41,7 @@ Print or verify file checksums and CRCs.
 : Print help or version and exit.
 
 --json
-: Print one JSON object per input: file, algorithm, digest or checksum, size. Cannot be combined with the check options. Not in GNU cksum.
+: Print one JSON object per input: file, path (null for standard input; `path_bytes` when not valid UTF-8), algorithm, digest or checksum, size. Cannot be combined with the check options. Not in GNU cksum.
 
 # EXIT STATUS
 

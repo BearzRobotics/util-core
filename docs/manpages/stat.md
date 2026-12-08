@@ -32,7 +32,7 @@ Display file or file system status.
 : Print help or version and exit.
 
 --json
-: Print one JSON object per operand, one per line (file-system fields with `-f`). Cannot be combined with `-c`, `--printf` or `-t`. Not in GNU stat.
+: Print one JSON object per operand, one per line (file-system fields with `-f`). `path` is the operand (null for `-`); a name that is not valid UTF-8 comes with `name_bytes` and `path_bytes`, its bytes in hexadecimal. Cannot be combined with `-c`, `--printf` or `-t`. Not in GNU stat.
 
 # EXIT STATUS
 

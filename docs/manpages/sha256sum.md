@@ -35,7 +35,7 @@ Compute and check SHA-256 message digests.
 : Print help or version and exit.
 
 --json
-: Print one JSON object per input: file, algorithm, digest or checksum, size. Cannot be combined with the check options. Not in GNU sha256sum.
+: Print one JSON object per input: file, path (null for standard input; `path_bytes` when not valid UTF-8), algorithm, digest or checksum, size. Cannot be combined with the check options. Not in GNU sha256sum.
 
 # EXIT STATUS
 

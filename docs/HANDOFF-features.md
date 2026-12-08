@@ -31,7 +31,7 @@ the next release, move dkman to it.
       On musl nothing writes utmp, and FenrirOS defaults to seatd.
 - [ ] accounts: files first, then the `nscd` socket (as musl does); replaces
       util-unix decision 0004
-- [ ] JSON: `path` key on every file record; `path_bytes` for non-UTF-8 names
+- [x] JSON: `path` key on every file record; `path_bytes` for non-UTF-8 names
 - [ ] JSON: `--json=lines` for listings
 - [ ] JSON: description files per command (format in the dksh plan)
 - [ ] JSON: `--json-in` on commands that take file names

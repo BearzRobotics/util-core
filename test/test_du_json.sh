@@ -7,6 +7,7 @@ pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 t() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$name"; fi; }
+paths_py=$(cd "$(dirname "$0")" && pwd)/json_paths.py
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; cd "$W" || exit 1
 mkdir -p tree/a/b tree/c "tree/we ird"; head -c 100000 /dev/zero > tree/big; printf x > tree/a/small; printf hi > tree/a/b/deep
 ln tree/a/small tree/hard; ln -s a tree/lnk; : > tree/empty; mkdir tree/noaccess; chmod 000 tree/noaccess
@@ -71,5 +72,9 @@ for o in -h --si -k -m -B1 -0 --time-style=iso; do
 done
 t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/du' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
 chmod 700 tree/noaccess
+# the path of every record opens its file, a name that is not UTF-8 included
+mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
+t "path and path_bytes name the files" sh -c "'$BIN/du' --json -a pd | python3 '$paths_py'"
+
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

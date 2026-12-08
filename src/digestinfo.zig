@@ -32,6 +32,8 @@ fn writeOpt(w: *Io.Writer, key: []const u8, v: ?u64) Io.Writer.Error!void {
 pub fn writeJson(w: *Io.Writer, e: Entry) Io.Writer.Error!void {
     try w.writeAll("{\"file\":");
     try json.writeOptString(w, e.file);
+    try w.writeByte(',');
+    try json.writePath(w, e.file);
     try w.print(",\"algorithm\":\"{s}\",\"digest\":", .{e.algorithm});
     if (e.digest) |d| {
         try w.writeByte('"');
@@ -50,8 +52,8 @@ test "json: a digest and a numeric checksum" {
     try writeJson(&w, .{ .file = "f", .algorithm = "md5", .digest = &.{ 0x00, 0xab, 0xff } });
     try writeJson(&w, .{ .file = null, .algorithm = "bsd", .checksum = 7, .size = 10, .blocks = 1 });
     try std.testing.expectEqualStrings(
-        "{\"file\":\"f\",\"algorithm\":\"md5\",\"digest\":\"00abff\",\"checksum\":null,\"size\":null,\"blocks\":null}\n" ++
-            "{\"file\":null,\"algorithm\":\"bsd\",\"digest\":null,\"checksum\":7,\"size\":10,\"blocks\":1}\n",
+        "{\"file\":\"f\",\"path\":\"f\",\"algorithm\":\"md5\",\"digest\":\"00abff\",\"checksum\":null,\"size\":null,\"blocks\":null}\n" ++
+            "{\"file\":null,\"path\":null,\"algorithm\":\"bsd\",\"digest\":null,\"checksum\":7,\"size\":10,\"blocks\":1}\n",
         w.buffered(),
     );
 }

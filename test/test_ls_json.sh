@@ -11,6 +11,7 @@ pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 t() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$name"; fi; }
+paths_py=$(cd "$(dirname "$0")" && pwd)/json_paths.py
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; cd "$W" || exit 1
 
 mkdir -p top/sub/deeper top/.hid top/emptydir "top/we ird" other
@@ -137,6 +138,10 @@ t "missing operand: status 2, others listed" sh -c "out=\$('$BIN/ls' --json nofi
 t "valid JSON for a name with a quote and space" sh -c "'$BIN/ls' --json top | python3 -c 'import json,sys;n=[e[\"name\"] for e in json.load(sys.stdin)];assert \"q\x27uote\" in n and \"we ird\" in n'"
 t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/ls' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
 t "no --json: text output unchanged (no brackets)" sh -c "! '$BIN/ls' top | grep -q '^\\['"
+
+# the path of every record opens its file, a name that is not UTF-8 included
+mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
+t "path and path_bytes name the files" sh -c "'$BIN/ls' --json -R pd | python3 '$paths_py'"
 
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

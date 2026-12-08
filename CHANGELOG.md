@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `--json` records of files (`ls`, `dir`, `vdir`, `find -json`, `stat`, `du`,
+  `wc`, the checksum tools) all have `path`, the name that opens the file;
+  null for standard input. A record with `"total":true` names no file.
+- A file name that is not valid UTF-8 now keeps its bytes: `name_bytes` and
+  `path_bytes`, in hexadecimal, next to the `name` and `path` with U+FFFD.
+
 ## 0.4.0
 
 Missing features filled in, and locale support. For users of the library:

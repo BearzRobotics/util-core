@@ -28,8 +28,8 @@ pub const Entry = struct {
 
 /// Write one entry as a JSON object (no surrounding brackets, no newline).
 pub fn writeEntry(w: *Io.Writer, e: Entry) Io.Writer.Error!void {
-    try w.writeAll("{\"path\":");
-    try json.writeString(w, e.path);
+    try w.writeByte('{');
+    try json.writeName(w, "path", &.{e.path});
     try w.writeAll(",\"size\":");
     if (e.size) |n| try w.print("{d}", .{n}) else try w.writeAll("null");
     try w.print(",\"inodes\":{d},\"time\":", .{e.inodes});

@@ -14,6 +14,36 @@ const Io = std.Io;
 /// Write `s` as a JSON string, quotes included.
 pub fn writeString(w: *Io.Writer, s: []const u8) Io.Writer.Error!void {
     try w.writeByte('"');
+    try writeBody(w, s);
+    try w.writeByte('"');
+}
+
+/// Write `"key":"..."` for a file name given in parts, which are written one
+/// after the other. A name that is not valid UTF-8 cannot be a JSON string, so
+/// then `"key_bytes"` follows with its bytes in hexadecimal; a reader that acts
+/// on the file must use those.
+pub fn writeName(w: *Io.Writer, comptime key: []const u8, parts: []const []const u8) Io.Writer.Error!void {
+    var exact = true;
+    try w.writeAll("\"" ++ key ++ "\":\"");
+    for (parts) |part| {
+        try writeBody(w, part);
+        if (!std.unicode.utf8ValidateSlice(part)) exact = false;
+    }
+    try w.writeByte('"');
+    if (exact) return;
+    try w.writeAll(",\"" ++ key ++ "_bytes\":\"");
+    for (parts) |part| for (part) |b| try w.print("{x:0>2}", .{b});
+    try w.writeByte('"');
+}
+
+/// The `path` of a record that has a `file` operand: null for standard input,
+/// which is not a file to act on.
+pub fn writePath(w: *Io.Writer, operand: ?[]const u8) Io.Writer.Error!void {
+    if (operand) |o| if (!std.mem.eql(u8, o, "-")) return writeName(w, "path", &.{o});
+    try w.writeAll("\"path\":null");
+}
+
+fn writeBody(w: *Io.Writer, s: []const u8) Io.Writer.Error!void {
     var i: usize = 0;
     while (i < s.len) {
         const b = s[i];
@@ -43,7 +73,6 @@ pub fn writeString(w: *Io.Writer, s: []const u8) Io.Writer.Error!void {
         }
         i += 1;
     }
-    try w.writeByte('"');
 }
 
 /// Write `s` as a string, or `null` when it is absent.
@@ -75,4 +104,13 @@ test "absent text is null" {
     var w: Io.Writer = .fixed(&buf);
     try writeOptString(&w, null);
     try std.testing.expectEqualStrings("null", w.buffered());
+}
+
+test "json: a file name keeps its bytes when it is not UTF-8" {
+    var buf: [256]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    try writeName(&w, "path", &.{ "d", "/", "a\"b" });
+    try w.writeByte(',');
+    try writeName(&w, "name", &.{"x\xff"});
+    try std.testing.expectEqualStrings("\"path\":\"d/a\\\"b\",\"name\":\"x\\ufffd\",\"name_bytes\":\"78ff\"", w.buffered());
 }

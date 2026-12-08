@@ -5,6 +5,7 @@
 # output must parse as JSON. Needs python3 and GNU stat.
 BIN="$(cd "${OURS_DIR:-$(dirname "$0")/../zig-out/bin}" && pwd)"
 pass=0; fail=0
+paths_py=$(cd "$(dirname "$0")" && pwd)/json_paths.py
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; cd "$W" || exit 1
 printf 'hello\n' > file; : > empty; head -c 100000 /dev/zero > big; mkdir dir; ln -s file lnk; ln -s nowhere dangling
 mkfifo fifo; printf x > "we\"ird name"; printf x > "$(printf 'bad\377name')"; chmod 4755 big; chmod 2755 dir
@@ -65,6 +66,10 @@ t "-f parses and matches block counts" sh -c "[ \"\$('$BIN/stat' --json -f / | p
 t "--json with -c is refused" sh -c "! '$BIN/stat' --json -c %n file"
 t "--json with -t is refused" sh -c "! '$BIN/stat' --json -t file"
 t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/stat' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
+
+# the path of every record opens its file, a name that is not UTF-8 included
+mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
+t "path and path_bytes name the files" sh -c "'$BIN/stat' --json pd/* | python3 '$paths_py'"
 
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

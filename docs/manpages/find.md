@@ -44,6 +44,9 @@ directory ("find . -delete"): a shell can drop an empty one before find starts.
 --help, --version
 : Print help or version and exit.
 
+-json
+: An action, like `-print`: write one JSON object for the file, one per line, with the fields of `ls --json` (`path` opens the file; a name that is not valid UTF-8 also has `name_bytes` and `path_bytes`, in hexadecimal). Not in GNU find.
+
 # EXIT STATUS
 
 | Status | Meaning |

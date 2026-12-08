@@ -98,7 +98,7 @@ List directory contents.
 : Print help or version and exit.
 
 --json
-: Print one JSON array of every listed file, one object per line, in the order the text form would print them (fields as for `stat --json`, plus `dir`). Rejected with options that define text layout or units. Not in GNU ls.
+: Print one JSON array of every listed file, one object per line, in the order the text form would print them (fields as for `stat --json`, plus `dir`, the directory listed; `path` is `dir` and `name` joined). Rejected with options that define text layout or units. Not in GNU ls.
 
 # EXIT STATUS
 

@@ -131,7 +131,7 @@ fn writeTime(w: *Io.Writer, key: []const u8, sec: i64, nsec: u32) Io.Writer.Erro
 /// null unless the file is a device.
 pub fn writeJson(w: *Io.Writer, name: []const u8, st: *const sys.FileStat, link_target: ?[]const u8, user: ?[]const u8, group: ?[]const u8) Io.Writer.Error!void {
     try w.writeByte('{');
-    try writeFields(w, name, st, link_target, user, group);
+    try writeFields(w, null, name, st, link_target, user, group);
     try w.writeByte('\n');
 }
 
@@ -142,7 +142,7 @@ pub fn writeJsonIn(w: *Io.Writer, dir: ?[]const u8, name: []const u8, st: *const
     try w.writeAll("{\"dir\":");
     try json.writeOptString(w, dir);
     try w.writeByte(',');
-    try writeFields(w, name, st, link_target, user, group);
+    try writeFields(w, dir, name, st, link_target, user, group);
 }
 
 /// An entry whose metadata could not be read: only `dir`, `name` and a type of
@@ -150,15 +150,24 @@ pub fn writeJsonIn(w: *Io.Writer, dir: ?[]const u8, name: []const u8, st: *const
 pub fn writeJsonUnknownIn(w: *Io.Writer, dir: ?[]const u8, name: []const u8) Io.Writer.Error!void {
     try w.writeAll("{\"dir\":");
     try json.writeOptString(w, dir);
-    try w.writeAll(",\"name\":");
-    try json.writeString(w, name);
+    try w.writeByte(',');
+    try writeNames(w, dir, name);
     try w.writeAll(",\"type\":\"unknown\"}");
 }
 
-fn writeFields(w: *Io.Writer, name: []const u8, st: *const sys.FileStat, link_target: ?[]const u8, user: ?[]const u8, group: ?[]const u8) Io.Writer.Error!void {
+/// `name` as listed, and `path`, which opens the file from where the command
+/// ran: `dir` joined to the name.
+fn writeNames(w: *Io.Writer, dir: ?[]const u8, name: []const u8) Io.Writer.Error!void {
+    try json.writeName(w, "name", &.{name});
+    try w.writeByte(',');
+    const d = dir orelse return json.writeName(w, "path", &.{name});
+    const separator: []const u8 = if (std.mem.endsWith(u8, d, "/")) "" else "/";
+    try json.writeName(w, "path", &.{ d, separator, name });
+}
+
+fn writeFields(w: *Io.Writer, dir: ?[]const u8, name: []const u8, st: *const sys.FileStat, link_target: ?[]const u8, user: ?[]const u8, group: ?[]const u8) Io.Writer.Error!void {
     var mb: [10]u8 = undefined;
-    try w.writeAll("\"name\":");
-    try json.writeString(w, name);
+    try writeNames(w, dir, name);
     try w.print(",\"type\":\"{s}\",\"type_desc\":", .{typeKey(st.mode)});
     try json.writeString(w, fileType(st.mode, st.size));
     try w.print(",\"size\":{d},\"blocks\":{d},\"block_size\":{d}", .{ st.size, st.blocks, st.blksize });
@@ -215,7 +224,7 @@ test "json: a setuid regular file with a missing group and no birth time" {
     const st = sample();
     try writeJson(&w, "a\"b", &st, null, "alice", null);
     try std.testing.expectEqualStrings(
-        "{\"name\":\"a\\\"b\",\"type\":\"file\",\"type_desc\":\"regular file\",\"size\":12,\"blocks\":8,\"block_size\":4096," ++
+        "{\"name\":\"a\\\"b\",\"path\":\"a\\\"b\",\"type\":\"file\",\"type_desc\":\"regular file\",\"size\":12,\"blocks\":8,\"block_size\":4096," ++
             "\"mode\":2541,\"mode_octal\":\"4755\",\"mode_string\":\"-rwsr-xr-x\",\"nlink\":2,\"inode\":77,\"uid\":1000," ++
             "\"user\":\"alice\",\"gid\":50,\"group\":null,\"dev\":2049,\"dev_major\":8,\"dev_minor\":1," ++
             "\"rdev_major\":null,\"rdev_minor\":null,\"atime\":10,\"atime_nsec\":1,\"mtime\":20,\"mtime_nsec\":2," ++
@@ -230,11 +239,11 @@ test "json: listing entries carry the directory" {
     var st = sample();
     st.mode = 0o120777;
     try writeJsonIn(&w, "src", "lnk", &st, "tgt", null, null);
-    try std.testing.expect(std.mem.startsWith(u8, w.buffered(), "{\"dir\":\"src\",\"name\":\"lnk\",\"type\":\"symlink\""));
+    try std.testing.expect(std.mem.startsWith(u8, w.buffered(), "{\"dir\":\"src\",\"name\":\"lnk\",\"path\":\"src/lnk\",\"type\":\"symlink\""));
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\"link_target\":\"tgt\"}"));
     var w2: Io.Writer = .fixed(&buf);
     try writeJsonUnknownIn(&w2, null, "x");
-    try std.testing.expectEqualStrings("{\"dir\":null,\"name\":\"x\",\"type\":\"unknown\"}", w2.buffered());
+    try std.testing.expectEqualStrings("{\"dir\":null,\"name\":\"x\",\"path\":\"x\",\"type\":\"unknown\"}", w2.buffered());
 }
 
 test "json: device numbers, birth time and link target" {

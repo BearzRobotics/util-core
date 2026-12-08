@@ -7,6 +7,7 @@ pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 t() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$name"; fi; }
+paths_py=$(cd "$(dirname "$0")" && pwd)/json_paths.py
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; cd "$W" || exit 1
 printf 'hello\n' > a; : > empty; head -c 300000 /dev/urandom > rnd; printf 'x' > 'we"ird name'
 
@@ -51,5 +52,9 @@ done
 t "--json --untagged refused for cksum" sh -c "! '$BIN/cksum' --json --untagged a"
 t "--json is listed in --help as a non-GNU line" sh -c "'$BIN/md5sum' --help | grep -q -e '--json .*not in GNU' -e '-json .*JSON'"
 t "text output is unchanged" sh -c "[ \"\$('$BIN/sha256sum' a rnd)\" = \"\$(sha256sum a rnd)\" ]"
+# the path of every record opens its file, a name that is not UTF-8 included
+mkdir -p pd && : > pd/plain && : > "pd/$(printf 'bad\377name')"
+t "path and path_bytes name the files" sh -c "'$BIN/sha256sum' --json pd/* | python3 '$paths_py'"
+
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

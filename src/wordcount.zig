@@ -24,6 +24,8 @@ pub const Entry = struct {
 pub fn writeEntry(w: *Io.Writer, e: Entry) Io.Writer.Error!void {
     try w.writeAll("{\"file\":");
     try json.writeOptString(w, e.file);
+    try w.writeByte(',');
+    try json.writePath(w, e.file);
     try w.print(",\"total\":{s}", .{if (e.total) "true" else "false"});
     inline for (.{ "lines", "words", "chars", "bytes", "max_line_length" }) |key| {
         if (@field(e, key)) |n| try w.print(",\"" ++ key ++ "\":{d}", .{n});
@@ -38,9 +40,9 @@ test "json: only selected counts, stdin is null, total is flagged" {
     try writeEntry(&w, .{ .file = null, .words = 2 });
     try writeEntry(&w, .{ .file = null, .total = true, .lines = 1, .words = 2, .chars = 3, .bytes = 4, .max_line_length = 5 });
     try std.testing.expectEqualStrings(
-        "{\"file\":\"a\\\"b\",\"total\":false,\"lines\":3,\"bytes\":10}\n" ++
-            "{\"file\":null,\"total\":false,\"words\":2}\n" ++
-            "{\"file\":null,\"total\":true,\"lines\":1,\"words\":2,\"chars\":3,\"bytes\":4,\"max_line_length\":5}\n",
+        "{\"file\":\"a\\\"b\",\"path\":\"a\\\"b\",\"total\":false,\"lines\":3,\"bytes\":10}\n" ++
+            "{\"file\":null,\"path\":null,\"total\":false,\"words\":2}\n" ++
+            "{\"file\":null,\"path\":null,\"total\":true,\"lines\":1,\"words\":2,\"chars\":3,\"bytes\":4,\"max_line_length\":5}\n",
         w.buffered(),
     );
 }

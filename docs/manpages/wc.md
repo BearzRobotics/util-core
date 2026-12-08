@@ -38,7 +38,7 @@ Count lines, words and bytes (default) of each FILE, or of standard input, and p
 : Accepted; prints nothing (GNU names the processor instructions it counts with).
 
 --json
-: Print one JSON object per input and, with more than one input, a last object with `total: true`; only the selected counts are present. Not in GNU wc.
+: Print one JSON object per input and, with more than one input, a last object with `total: true`; only the selected counts are present. `file` is the operand and `path` the file it names (null for standard input and the total), with `path_bytes` when that is not valid UTF-8. Not in GNU wc.
 
 # EXIT STATUS
 
