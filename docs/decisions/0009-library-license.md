@@ -3,8 +3,8 @@
 ## Decision
 
 The library code of util-core and util-unix is to be offered under
-LGPL-2.1-or-later with a static linking exception; the programs stay under the
-GPL. Third parties can then build on the libraries without their own code
+`LGPL-2.1-or-later WITH Simple-Library-Usage-exception` (as regex-zig and the
+other libraries have it); the programs stay under the GPL. Third parties can then build on the libraries without their own code
 becoming GPL. (Zig compiles a library into the program, so the LGPL without an
 exception would ask them to make their program relinkable.)
 
@@ -49,8 +49,13 @@ util-unix (all of `sh`).
 - regex-zig, which the library links, is LGPL-2.0-or-later without an
   exception, and needs the same one.
 
-## Open
+## Decided (2026-12-07): rewrite the ported files
 
-For the ported files: rewrite from POSIX, the manuals and the differential
-tests without GNU source, or leave them (and what needs them) in a GPL-3 part
-outside the LGPL library.
+Behaviour must stay what it is now, including the deliberate differences from
+GNU (`--json`, `--json-in`, clearer diagnostics). Sources for a rewrite: POSIX,
+GNU's manuals and documentation, running the GNU programs and the previous
+build, and our own tests. Not GNU source, and not the files being replaced.
+
+Whoever writes a replacement gets the sources without history, with the old file
+cut down to its public declarations and tests. This cannot rule out what a
+model remembers of GNU's code.
