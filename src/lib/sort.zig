@@ -22,6 +22,7 @@
 //! field_sep(), so -z records containing newlines split sensibly).
 
 const std = @import("std");
+const filevercmp = @import("../filevercmp.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -769,59 +770,8 @@ fn compareField(rand: *const Rand, o: Ordering, a: []const u8, b: []const u8) i3
         .human => compareHuman(a, b, o),
         .month => monthOf(a, o.month_names) - monthOf(b, o.month_names),
         .random => compareRandom(rand, o, a, b),
-        .version => if (o.fold or o.ignores()) filteredVercmp(o, a, b) else filevercmp(a, b),
+        .version => if (o.fold or o.ignores()) filteredVercmp(o, a, b) else filevercmp.cmp(a, b),
     };
-}
-
-// -V: gnulib filenvercmp (version comparison that understands file suffixes).
-fn vOrder(s: []const u8, pos: usize) i32 {
-    if (pos >= s.len) return 0;
-    const c = s[pos];
-    if (std.ascii.isDigit(c)) return 0;
-    if (std.ascii.isAlphabetic(c)) return c;
-    if (c == '~') return -1;
-    return @as(i32, c) + 256;
-}
-
-fn verrevcmp(s1: []const u8, s2: []const u8) i32 {
-    var p1: usize = 0;
-    var p2: usize = 0;
-    while (p1 < s1.len or p2 < s2.len) {
-        var first_diff: i32 = 0;
-        while ((p1 < s1.len and !std.ascii.isDigit(s1[p1])) or (p2 < s2.len and !std.ascii.isDigit(s2[p2]))) {
-            const c1 = vOrder(s1, p1);
-            const c2 = vOrder(s2, p2);
-            if (c1 != c2) return c1 - c2;
-            p1 += 1;
-            p2 += 1;
-        }
-        while (p1 < s1.len and s1[p1] == '0') p1 += 1;
-        while (p2 < s2.len and s2[p2] == '0') p2 += 1;
-        while (p1 < s1.len and p2 < s2.len and std.ascii.isDigit(s1[p1]) and std.ascii.isDigit(s2[p2])) {
-            if (first_diff == 0) first_diff = @as(i32, s1[p1]) - @as(i32, s2[p2]);
-            p1 += 1;
-            p2 += 1;
-        }
-        if (p1 < s1.len and std.ascii.isDigit(s1[p1])) return 1;
-        if (p2 < s2.len and std.ascii.isDigit(s2[p2])) return -1;
-        if (first_diff != 0) return first_diff;
-    }
-    return 0;
-}
-
-fn filePrefixLen(s: []const u8) usize {
-    if (s.len == 0) return 0;
-    var prefix: usize = 0;
-    var i: usize = 0;
-    while (true) {
-        if (i == s.len) return prefix;
-        i += 1;
-        prefix = i;
-        while (i + 1 < s.len and s[i] == '.' and (std.ascii.isAlphabetic(s[i + 1]) or s[i + 1] == '~')) {
-            i += 2;
-            while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or s[i] == '~')) i += 1;
-        }
-    }
 }
 
 /// -V with -f/-d/-i: GNU compares copies with ignored characters dropped and
@@ -860,13 +810,13 @@ fn compareRandom(rand: *const Rand, o: Ordering, a0: []const u8, b0: []const u8)
 
 fn filteredVercmp(o: Ordering, a: []const u8, b: []const u8) i32 {
     const gpa = std.heap.page_allocator;
-    const ca = gpa.alloc(u8, a.len) catch return filevercmp(a, b);
+    const ca = gpa.alloc(u8, a.len) catch return filevercmp.cmp(a, b);
     defer gpa.free(ca);
-    const cb = gpa.alloc(u8, b.len) catch return filevercmp(a, b);
+    const cb = gpa.alloc(u8, b.len) catch return filevercmp.cmp(a, b);
     defer gpa.free(cb);
     const fa = filterKey(o, a, ca);
     const fb = filterKey(o, b, cb);
-    return filevercmp(fa, fb);
+    return filevercmp.cmp(fa, fb);
 }
 
 fn filterKey(o: Ordering, src: []const u8, dst: []u8) []u8 {
@@ -877,27 +827,6 @@ fn filterKey(o: Ordering, src: []const u8, dst: []u8) []u8 {
         n += 1;
     }
     return dst[0..n];
-}
-
-fn filevercmp(a: []const u8, b: []const u8) i32 {
-    if (a.len == 0) return if (b.len == 0) 0 else -1;
-    if (b.len == 0) return 1;
-    if (a[0] == '.') {
-        if (b[0] != '.') return -1;
-        const adot = a.len == 1;
-        const bdot = b.len == 1;
-        if (adot) return if (bdot) 0 else -1;
-        if (bdot) return 1;
-        const add = a.len == 2 and a[1] == '.';
-        const bdd = b.len == 2 and b[1] == '.';
-        if (add) return if (bdd) 0 else -1;
-        if (bdd) return 1;
-    } else if (b[0] == '.') return 1;
-    const ap = filePrefixLen(a);
-    const bp = filePrefixLen(b);
-    const one_pass = ap == a.len and bp == b.len;
-    const r = verrevcmp(a[0..ap], b[0..bp]);
-    return if (r != 0 or one_pass) r else verrevcmp(a, b);
 }
 
 fn ignored(o: Ordering, c: u8) bool {
@@ -1182,7 +1111,6 @@ fn monthOf(s: []const u8, names: ?*const [12][]const u8) i32 {
     for (months, 0..) |m, n| if (std.mem.eql(u8, m, &up)) return month_numbers[n];
     return 0;
 }
-
 
 // ------------------------------------------------------------------- --debug
 
