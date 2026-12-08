@@ -15,6 +15,28 @@ builds against that folder, which stays on released code); util-unix
 `features`.
 Library changes should be additive (dkman uses `util_core`).
 
+## Next batch (maintainer, 2026-12-07, after the releases)
+
+Decided: `sh` gets the extensions, documented as such, with a strict switch;
+`who`/`pinky` may read logind but must work under dinit and keep the POSIX
+behaviour; account lookup may go beyond the files; the 16 MiB stack stays.
+JSON input is explicit (`--json-in`), **never auto-detected**. dksh's `|>` runs
+a command on records directly; the plan for dksh is its
+`docs/PLAN-structured-pipeline.md` (uncommitted, branch `value-pipe`). After
+the next release, move dkman to it.
+
+- [x] util-unix `sh`: `read -n -s -t`, `printf -v`, `set -o posix` (no `REPLY`: asked)
+- [ ] `who`, `pinky`: utmp first (unchanged), then logind session files, then
+      `/proc` terminal sessions (proposed to the maintainer, not objected to).
+      On musl nothing writes utmp, and FenrirOS defaults to seatd.
+- [ ] accounts: files first, then the `nscd` socket (as musl does); replaces
+      util-unix decision 0004
+- [ ] JSON: `path` key on every file record; `path_bytes` for non-UTF-8 names
+- [ ] JSON: `--json=lines` for listings
+- [ ] JSON: description files per command (format in the dksh plan)
+- [ ] JSON: `--json-in` on commands that take file names
+- [ ] release, then dkman
+
 ## util-core
 
 - [x] `wc --files0-from`, `--total`
