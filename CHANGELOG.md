@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- **Data loss fixed:** when closing a copied file failed (a delayed write error,
+  as on network file systems), `mv` between file systems reported it, exited 0
+  and removed the source. `cp`, `mv` and `install` now fail, and `mv` keeps the
+  source. 0.4.0 and earlier are affected: upgrade.
+
 ## 0.4.0
 
 Missing features filled in, and locale support. For users of the library:

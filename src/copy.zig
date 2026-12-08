@@ -1217,6 +1217,14 @@ pub const Copier = struct {
     }
 
     fn copyReg(c: *Copier, src: Entry, src_name: []const u8, dst: Entry, dst_name: []const u8, dst_is_link: bool, dst_mode: u32, omitted_in: u32, new_dst: *bool, src_sb: *sys.FileStat) bool {
+        // The destination is closed on the way out, after the result has been
+        // chosen, so a failed close is reported back through a flag.
+        var close_failed = false;
+        const ok = c.fillReg(src, src_name, dst, dst_name, dst_is_link, dst_mode, omitted_in, new_dst, src_sb, &close_failed);
+        return ok and !close_failed;
+    }
+
+    fn fillReg(c: *Copier, src: Entry, src_name: []const u8, dst: Entry, dst_name: []const u8, dst_is_link: bool, dst_mode: u32, omitted_in: u32, new_dst: *bool, src_sb: *sys.FileStat, close_failed: *bool) bool {
         const x = &c.x;
         var omitted = omitted_in;
         var extra: u32 = 0;
@@ -1301,7 +1309,7 @@ pub const Copier = struct {
         defer {
             if (sys.closeFd(dest_fd)) |ce| {
                 c.errno("failed to close {f}", .{quote.quoteA(dst_name)}, ce);
-                ok = false;
+                close_failed.* = true;
             }
         }
 
