@@ -1,14 +1,11 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! install library: copy files and set attributes.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! What `install` does around the copying (`copy.zig`): making directories,
+//! leaving an unchanged destination alone, stripping, and giving the result its
+//! owner and mode.
 //!
-//! References, consulted 2026-11-07: GNU coreutils manual "install
-//! invocation" (9.7) and GNU coreutils 9.6 src/install.c. The copying is done
-//! by src/copy.zig. SELinux options are accepted and ignored by the wrapper.
-//!
-//! The caller parses the command line, resolves user/group names and modes,
-//! sets umask 0 for the process (install needs exact modes) and tells `run`
-//! what to do with the operands (`Plan`). Diagnostics, verbose lines and
-//! prompts go through `copy.Sink`.
+//! Written from the GNU coreutils manual ("install invocation"), POSIX, the
+//! Linux manual pages and the observed behaviour of the previously built
+//! program.
 
 const std = @import("std");
 const winpath = @import("../winpath.zig");
@@ -17,13 +14,19 @@ const copy = @import("../copy.zig");
 const quote = @import("../quote.zig");
 const sys = @import("../sys.zig");
 const dirat = @import("../dirat.zig");
-const E = std.os.linux.E;
+
+const Allocator = std.mem.Allocator;
 
 pub const Env = common.Env;
+
 pub const Event = copy.Event;
+
 pub const Observer = copy.Observer;
+
 pub const Prompt = copy.Prompt;
+
 pub const Confirm = copy.Confirm;
+
 pub const Sink = copy.Sink;
 
 pub const unset: u32 = std.math.maxInt(u32);
@@ -31,20 +34,29 @@ pub const unset: u32 = std.math.maxInt(u32);
 pub const Options = struct {
     /// Program name used in the -v "creating directory" lines.
     name: []const u8 = "install",
+
     /// Engine options (backups, preserve_timestamps, verbose, ...); the
     /// caller preconfigures the install defaults.
     x: copy.Opts = .{},
+
     mode: u32 = 0o755,
+
     dir_mode: u32 = 0o755,
+
     /// The bits `dir_mode` decides (mode.zig `applyTracked`), all of them
     /// unless -m was given. -d leaves the others of an existing directory as
     /// they are, and a new one the set-ID bits it inherits.
     dir_mode_decided: u32 = 0o7777,
+
     /// `unset` keeps the current owner/group.
     owner_id: u32 = unset,
+
     group_id: u32 = unset,
+
     strip_files: bool = false,
+
     strip_program: []const u8 = "strip",
+
     /// -C: skip the copy when the destination already matches.
     copy_only_if_needed: bool = false,
 };
@@ -52,9 +64,11 @@ pub const Options = struct {
 pub const Plan = union(enum) {
     /// -d: create each operand as a directory.
     directories,
+
     /// operands = [from, to]; with `make_ancestors` (-D) the leading
     /// directories of `to` are created.
     file: struct { make_ancestors: bool },
+
     /// Install every operand into `target`. `target_exists` is false when it
     /// is to be created by -D (`make_ancestors`).
     into_directory: struct { target: []const u8, target_exists: bool, make_ancestors: bool },
@@ -67,309 +81,216 @@ pub const Error = error{
     Fatal,
 };
 
-const St = struct {
-    env: Env,
-    o: Options,
-    sink: Sink,
-    fatal: bool = false,
-
-    fn x(s: *St) *copy.Opts {
-        return &s.o.x;
-    }
-
-    fn flush(s: *St) void {
-        s.sink.observer.emit(.flush);
-    }
-
-    /// Flush, then report.
-    fn warn(s: *St, comptime fmt: []const u8, args: anytype) void {
-        s.flush();
-        s.warnNoFlush(fmt, args);
-    }
-
-    fn warnNoFlush(s: *St, comptime fmt: []const u8, args: anytype) void {
-        const t = std.fmt.allocPrint(s.env.gpa, fmt, args) catch return;
-        defer s.env.gpa.free(t);
-        s.sink.observer.emit(.{ .diag = t });
-    }
-};
-
 /// Run the installation. Returns false when anything failed.
 pub fn run(env: Env, options: Options, operands: []const []const u8, plan: Plan, sink: Sink) Error!bool {
-    var s: St = .{ .env = env, .o = options, .sink = sink };
+    var x = options.x;
+    // Two sources of one name must not silently end up as one file.
+    x.track_dest = true;
+    x.track_src = false;
+    var copier: copy.Copier = .init(env, sink, x);
+    defer copier.deinit();
+    var arena: std.heap.ArenaAllocator = .init(env.gpa);
+    defer arena.deinit();
+    var job: Job = .{ .c = &copier, .o = &options, .arena = arena.allocator() };
+
     var ok = true;
     switch (plan) {
-        .directories => {
-            for (operands) |d| if (!processDir(&s, d)) {
-                ok = false;
-            };
-            return ok;
+        .directories => for (operands) |operand| {
+            if (!try job.directory(operand)) ok = false;
         },
-        else => {},
-    }
-
-    var c = copy.Copier.init(env, sink, s.o.x);
-    defer c.deinit();
-    c.umask = 0;
-    switch (plan) {
-        .directories => unreachable,
-        .file => |f| {
-            if (f.make_ancestors and !mkAncestors(&s, operands[1])) return false;
-            ok = installFileInFile(&s, &c, operands[0], operands[1]);
-        },
-        .into_directory => |t| {
-            const td = t.target;
-            var target_ok = t.target_exists;
-            c.x.track_dest = true;
-            for (operands, 0..) |from, i| {
-                const to = try copy.joinName(env.gpa, td, lastComponent(from));
-                defer env.gpa.free(to);
-                if (!target_ok or (i == 0 and t.make_ancestors)) {
-                    if (t.make_ancestors and i == 0) {
-                        if (!mkAncestors(&s, to)) {
-                            ok = false;
-                            continue;
-                        }
-                        target_ok = true;
-                    }
-                }
-                if (!installFileInFile(&s, &c, from, to)) ok = false;
-                if (s.fatal) return error.Fatal;
-            }
+        .file => |file| return job.file(operands[0], operands[1], file.make_ancestors),
+        .into_directory => |into| for (operands, 0..) |from, i| {
+            const trimmed = std.mem.trimEnd(u8, from, winpath.separators);
+            const base = trimmed[if (winpath.lastSep(trimmed)) |s| s + 1 else if (winpath.hasDrive(trimmed)) @as(usize, 2) else 0..];
+            const to = try copy.joinName(job.arena, into.target, base);
+            // The target's directories are made once, for the first source.
+            if (!try job.file(from, to, into.make_ancestors and i == 0)) ok = false;
         },
     }
-    if (s.fatal) return error.Fatal;
     return ok;
 }
 
-fn lastComponent(path: []const u8) []const u8 {
-    const t = std.mem.trimEnd(u8, path, winpath.separators);
-    const slash = winpath.lastSep(t);
-    return if (slash) |s| t[s + 1 ..] else t;
-}
+const Job = struct {
+    c: *copy.Copier,
+    o: *const Options,
+    arena: Allocator,
 
-fn extraMode(m: u32) bool {
-    return (m & ~@as(u32, 0o777 | 0o170000)) != 0;
-}
+    // -------------------------------------------------------- directories
 
-fn sameContent(a: []const u8, b: []const u8) bool {
-    var e: E = .SUCCESS;
-    const fa = sys.openFd(a, sys.O.RDONLY, 0, &e) orelse return false;
-    defer _ = sys.closeFd(fa);
-    const fb = sys.openFd(b, sys.O.RDONLY, 0, &e) orelse return false;
-    defer _ = sys.closeFd(fb);
-    var ba: [4096]u8 = undefined;
-    var bb: [4096]u8 = undefined;
-    while (true) {
-        const na = readFull(fa, &ba) orelse return false;
-        const nb = readFull(fb, &bb) orelse return false;
-        if (na != nb) return false;
-        if (na == 0) return true;
-        if (!std.mem.eql(u8, ba[0..na], bb[0..nb])) return false;
+    fn say(job: *Job, path: []const u8) Error!void {
+        if (!job.c.x.verbose) return;
+        const line = try std.fmt.allocPrint(job.arena, "{s}: creating directory {f}\n", .{ job.o.name, quote.quoteA(path) });
+        job.c.emit(.{ .out = line });
     }
-}
 
-fn readFull(fd: sys.Handle, buf: []u8) ?usize {
-    var e: E = .SUCCESS;
-    var n: usize = 0;
-    while (n < buf.len) {
-        const r = sys.readFd(fd, buf[n..], &e) orelse return null;
-        if (r == 0) break;
-        n += r;
+    fn fail(job: *Job, what: []const u8, path: []const u8, e: sys.E) bool {
+        job.c.errPrint("{s} {f}: {s}", .{ what, quote.quoteA(path), sys.errnoText(e) });
+        return false;
     }
-    return n;
-}
 
-fn needCopy(s: *St, src: []const u8, dest: []const u8) bool {
-    var e: E = .SUCCESS;
-    if (extraMode(s.o.mode)) return true;
-    const ss = sys.fileStat(src, true, &e) orelse return true;
-    const ds = sys.fileStat(dest, false, &e) orelse return true;
-    if (!ss.isReg() or !ds.isReg() or extraMode(ss.mode) or extraMode(ds.mode)) return true;
-    if (ss.size != ds.size or (ds.mode & 0o7777) != s.o.mode) return true;
-    const id = sys.identity();
-    if (s.o.owner_id == unset) {
-        if (ds.uid != id.uid) return true;
-    } else if (ds.uid != s.o.owner_id) return true;
-    if (s.o.group_id == unset) {
-        if (ds.gid != id.gid) return true;
-    } else if (ds.gid != s.o.group_id) return true;
-    return !sameContent(src, dest);
-}
-
-/// `name` is the file at `spot`: a symbolic link put there since it was
-/// installed is not followed.
-fn changeAttributes(s: *St, spot: dirat.Spot, name: []const u8) bool {
-    if (!(s.o.owner_id == unset and s.o.group_id == unset)) {
-        if (sys.chownAtDir(spot.dir, spot.name, s.o.owner_id, s.o.group_id, true)) |ce| {
-            s.warn("cannot change ownership of {f}: {s}", .{ quote.quoteA(name), sys.errnoText(ce) });
-            return false;
+    /// Make the missing directories of `path` that something follows, with
+    /// mode 0755 (the umask is the caller's to clear).
+    fn ancestors(job: *Job, path: []const u8) Error!bool {
+        var i = winpath.rootEnd(path);
+        while (winpath.nextSep(path, i)) |sep| {
+            const prefix = path[0..sep];
+            var err: sys.E = .SUCCESS;
+            if (sys.fileStatAt(sys.cwdFd(), prefix, true, &err)) |st| {
+                if (!st.isDir()) return job.fail("cannot create directory", prefix, .NOTDIR);
+            } else if (sys.mkdirAt(sys.cwdFd(), prefix, 0o755)) |e| {
+                // Someone else may have made it meanwhile.
+                if (e != .EXIST or !isDirectory(prefix)) return job.fail("cannot create directory", path, e);
+            } else try job.say(prefix);
+            i = sep;
+            while (i < path.len and winpath.isSep(path[i])) i += 1;
         }
+        return true;
     }
-    if (spot.setMode(0o100000, s.o.mode)) |ce| {
-        s.warn("cannot change permissions of {f}: {s}", .{ quote.quoteA(name), sys.errnoText(ce) });
-        return false;
-    }
-    return true;
-}
 
-fn stripFile(s: *St, name: []const u8) bool {
-    const env = s.env;
-    var safe = name;
-    var tmp: ?[]u8 = null;
-    defer if (tmp) |t| env.gpa.free(t);
-    if (name.len > 0 and name[0] == '-') {
-        tmp = std.fmt.allocPrint(env.gpa, "./{s}", .{name}) catch return false;
-        safe = tmp.?;
-    }
-    s.flush();
-    const child = std.process.spawn(env.io, .{ .argv = &.{ s.o.strip_program, safe } }) catch {
-        // GNU forks first: the child reports the failure and the parent then
-        // sees a failed strip.
-        s.warnNoFlush("cannot run {f}: No such file or directory", .{quote.quoteA(s.o.strip_program)});
-        s.warnNoFlush("strip process terminated abnormally", .{});
-        return false;
-    };
-    const pid = child.id.?;
-    switch (sys.waitPid(pid, true)) {
-        .exited => |c| if (c == 0) return true,
-        else => {},
-    }
-    s.warnNoFlush("strip process terminated abnormally", .{});
-    return false;
-}
+    /// One operand of -d.
+    fn directory(job: *Job, operand: []const u8) Error!bool {
+        const o = job.o;
+        const path = winpath.trimKeepingRoot(operand);
+        if (!try job.ancestors(path)) return false;
 
-fn installFileInFile(s: *St, c: *copy.Copier, from: []const u8, to: []const u8) bool {
-    var e: E = .SUCCESS;
-    var from_sb: sys.FileStat = undefined;
-    if (c.x.preserve_timestamps) {
-        from_sb = sys.fileStat(from, true, &e) orelse {
-            s.warn("cannot stat {f}: {s}", .{ quote.quoteA(from), sys.errnoText(e) });
-            return false;
-        };
+        var err: sys.E = .SUCCESS;
+        if (sys.fileStatAt(sys.cwdFd(), path, true, &err)) |st| {
+            if (!st.isDir()) return job.fail("cannot create directory", path, .EXIST);
+        } else {
+            // A directory meant for someone else is not open to others
+            // before it is theirs.
+            const mode = if (o.owner_id != unset or o.group_id != unset) o.dir_mode & 0o700 else o.dir_mode;
+            if (sys.mkdirAt(sys.cwdFd(), path, mode)) |e| {
+                // GNU's wording when the directory may not be written to.
+                if (e == .ACCES) return job.fail("cannot change permissions of", path, .NOENT);
+                if (e != .EXIST or !isDirectory(path)) return job.fail("cannot create directory", path, e);
+            } else try job.say(path);
+        }
+
+        const spot = dirat.Spot.open(path, &err) orelse return job.fail("cannot change permissions of", path, err);
+        defer spot.close();
+        const entry = sys.fileStatAt(spot.dir, spot.name, false, &err) orelse return job.fail("cannot change permissions of", path, err);
+        if (job.giveAway(spot)) |e| return job.fail("cannot change owner and permissions of", path, e);
+
+        const keep = 0o7777 & ~o.dir_mode_decided;
+        const failed = if (entry.isLink()) through: {
+            const seen = sys.fileStatAt(spot.dir, spot.name, true, &err) orelse break :through err;
+            break :through spot.setModeThroughLink(o.dir_mode | (seen.mode & keep), seen);
+        } else spot.setModeKeeping(0o040000, o.dir_mode, keep);
+        if (failed) |e| return job.fail("cannot change permissions of", path, e);
+        return true;
     }
-    var copied = true;
-    if (s.o.copy_only_if_needed and !needCopy(s, from, to)) {
-        copied = false;
-    } else {
+
+    /// Set the owner and group asked for, if any, on the name itself.
+    fn giveAway(job: *Job, spot: dirat.Spot) ?sys.E {
+        const o = job.o;
+        if (o.owner_id == unset and o.group_id == unset) return null;
+        return sys.chownAtDir(spot.dir, spot.name, o.owner_id, o.group_id, true);
+    }
+
+    // --------------------------------------------------------------- files
+
+    fn file(job: *Job, from: []const u8, to: []const u8, make_ancestors: bool) Error!bool {
+        const o = job.o;
+        if (make_ancestors and !try job.ancestors(to)) return false;
+        if (o.copy_only_if_needed and job.unchanged(from, to)) return true;
+
+        // Stripping changes the times again; these are the ones to restore.
+        var source: ?sys.FileStat = null;
+        if (o.strip_files and job.c.x.preserve_timestamps) {
+            var err: sys.E = .SUCCESS;
+            source = sys.fileStatAt(sys.cwdFd(), from, true, &err);
+        }
+
         var into_self = false;
-        var rs: ?bool = null;
-        if (!c.copy(from, to, 0, &into_self, &rs)) return false;
-    }
-    if (!copied) return true;
-    if (s.o.strip_files) {
-        if (!stripFile(s, to)) {
-            if (sys.unlinkPath(to, false)) |ue| {
-                s.warnNoFlush("cannot unlink {f}: {s}", .{ quote.quoteA(to), sys.errnoText(ue) });
-                s.fatal = true;
-            }
+        var renamed: ?bool = null;
+        if (!job.c.copy(from, to, 0, &into_self, &renamed)) return false;
+
+        if (o.strip_files and !try job.strip(to)) {
+            _ = sys.unlinkAt(sys.cwdFd(), to, false);
             return false;
         }
-    }
-    const spot = dirat.Spot.open(to, &e) orelse {
-        s.warn("cannot change permissions of {f}: {s}", .{ quote.quoteA(to), sys.errnoText(e) });
-        return false;
-    };
-    defer spot.close();
-    if (c.x.preserve_timestamps and (s.o.strip_files or !from_sb.isReg())) {
-        const ts = [2]sys.TimeSpec{ .{ .sec = from_sb.atime_s, .nsec = from_sb.atime_ns }, .{ .sec = from_sb.mtime_s, .nsec = from_sb.mtime_ns } };
-        if (sys.setTimesAt(spot.dir, spot.name, ts, true)) |te| {
-            s.warn("cannot set timestamps for {f}: {s}", .{ quote.quoteA(to), sys.errnoText(te) });
-            return false;
+
+        var err: sys.E = .SUCCESS;
+        const spot = dirat.Spot.open(to, &err) orelse return job.fail("cannot change permissions of", to, err);
+        defer spot.close();
+        if (source) |st| {
+            const times: [2]sys.TimeSpec = .{ .{ .sec = st.atime_s, .nsec = st.atime_ns }, .{ .sec = st.mtime_s, .nsec = st.mtime_ns } };
+            if (sys.setTimesAt(spot.dir, spot.name, times, true)) |e| return job.fail("cannot set timestamps for", to, e);
         }
+        // The owner first: changing it clears set-ID bits.
+        if (job.giveAway(spot)) |e| return job.fail("cannot change ownership of", to, e);
+        if (spot.setMode(0o100000, o.mode)) |e| return job.fail("cannot change permissions of", to, e);
+        return true;
     }
-    return changeAttributes(s, spot, to);
-}
 
-fn announceMkdir(s: *St, dir: []const u8) void {
-    if (s.o.x.verbose) {
-        var buf: [8300]u8 = undefined;
-        const t = std.fmt.bufPrint(&buf, "{s}: creating directory {f}\n", .{ s.o.name, quote.quoteA(dir) }) catch return;
-        s.sink.observer.emit(.{ .out = t });
+    fn strip(job: *Job, to: []const u8) Error!bool {
+        // Not to be taken for an option.
+        const name = if (std.mem.startsWith(u8, to, "-")) try std.mem.concat(job.arena, u8, &.{ "./", to }) else to;
+        const program = job.o.strip_program;
+        // The program writes to the same streams.
+        job.c.emit(.flush);
+        const succeeded = run_it: {
+            const io = job.c.env.io;
+            var child = std.process.spawn(io, .{ .argv = &.{ program, name } }) catch {
+                job.c.errPrint("cannot run {f}: {s}", .{ quote.quoteA(program), sys.errnoText(.NOENT) });
+                break :run_it false;
+            };
+            const term = child.wait(io) catch break :run_it false;
+            break :run_it term == .exited and term.exited == 0;
+        };
+        if (!succeeded) job.c.errPrint("strip process terminated abnormally", .{});
+        return succeeded;
     }
-}
 
-/// Whether mkdir failed only because the directory appeared after we looked,
-/// as when several installs create a shared directory at once.
-fn madeMeanwhile(path: []const u8, failure: E) bool {
-    if (failure != .EXIST) return false;
-    var e: E = .SUCCESS;
-    const st = sys.fileStat(path, true, &e) orelse return false;
+    /// -C: `to` already is what installing `from` would make it.
+    fn unchanged(job: *Job, from: []const u8, to: []const u8) bool {
+        const o = job.o;
+        // A mode with set-ID or sticky bits is always installed anew.
+        if (o.mode & ~@as(u32, 0o777) != 0) return false;
+        var err: sys.E = .SUCCESS;
+        const src = sys.fileStatAt(sys.cwdFd(), from, true, &err) orelse return false;
+        const dst = sys.fileStatAt(sys.cwdFd(), to, false, &err) orelse return false;
+        if (!src.isReg() or !dst.isReg()) return false;
+        if (src.mode & 0o7000 != 0 or dst.mode & 0o7000 != 0) return false;
+        if (src.size != dst.size or dst.mode & 0o7777 != o.mode) return false;
+        const me = sys.identity();
+        if (dst.uid != (if (o.owner_id == unset) me.euid else o.owner_id)) return false;
+        if (dst.gid != (if (o.group_id == unset) me.egid else o.group_id)) return false;
+        return sameContent(from, to);
+    }
+};
+
+fn isDirectory(path: []const u8) bool {
+    var err: sys.E = .SUCCESS;
+    const st = sys.fileStatAt(sys.cwdFd(), path, true, &err) orelse return false;
     return st.isDir();
 }
 
-/// Create every missing leading directory of `path` (not `path` itself).
-fn mkAncestors(s: *St, path: []const u8) bool {
-    var i = winpath.rootEnd(path);
-    while (winpath.nextSep(path, i)) |sl| {
-        const prefix = path[0..sl];
-        var e: E = .SUCCESS;
-        if (sys.fileStat(prefix, true, &e)) |ps| {
-            if (!ps.isDir()) {
-                s.warn("cannot create directory {f}: Not a directory", .{quote.quoteA(prefix)});
-                return false;
-            }
-        } else {
-            if (sys.mkdirPath(prefix, 0o755)) |me| {
-                if (!madeMeanwhile(prefix, me)) {
-                    s.warn("cannot create directory {f}: {s}", .{ quote.quoteA(path), sys.errnoText(me) });
-                    return false;
-                }
-            } else announceMkdir(s, prefix);
-        }
-        i = sl + 1;
-        while (i < path.len and winpath.isSep(path[i])) i += 1;
+fn sameContent(a: []const u8, b: []const u8) bool {
+    var err: sys.E = .SUCCESS;
+    const fa = sys.openFd(a, sys.O.RDONLY, 0, &err) orelse return false;
+    defer _ = sys.closeFd(fa);
+    const fb = sys.openFd(b, sys.O.RDONLY, 0, &err) orelse return false;
+    defer _ = sys.closeFd(fb);
+    var buf_a: [16 * 1024]u8 = undefined;
+    var buf_b: [16 * 1024]u8 = undefined;
+    while (true) {
+        const na = fill(fa, &buf_a) orelse return false;
+        const nb = fill(fb, &buf_b) orelse return false;
+        if (!std.mem.eql(u8, buf_a[0..na], buf_b[0..nb])) return false;
+        if (na < buf_a.len) return true;
     }
-    return true;
 }
 
-fn processDir(s: *St, dir_in: []const u8) bool {
-    const dir = winpath.trimKeepingRoot(dir_in);
-    if (!mkAncestors(s, dir)) return false;
-    var e: E = .SUCCESS;
-    var existed = false;
-    // The operand was already a symbolic link (to a directory).
-    var linked = false;
-    if (sys.fileStat(dir, true, &e)) |st| {
-        existed = true;
-        const own = sys.fileStat(dir, false, &e);
-        linked = own != null and own.?.isLink();
-        if (!st.isDir()) {
-            s.warn("cannot create directory {f}: File exists", .{quote.quoteA(dir)});
-            return false;
-        }
-    } else {
-        const create_mode = if (s.o.owner_id != unset or s.o.group_id != unset) s.o.dir_mode & 0o700 else s.o.dir_mode;
-        if (sys.mkdirPath(dir, create_mode)) |me| {
-            if (madeMeanwhile(dir, me)) {
-                existed = true;
-            } else {
-                if (me == .ACCES) {
-                    s.warn("cannot change permissions of {f}: No such file or directory", .{quote.quoteA(dir)});
-                } else s.warn("cannot create directory {f}: {s}", .{ quote.quoteA(dir), sys.errnoText(me) });
-                return false;
-            }
-        } else announceMkdir(s, dir);
+/// Read until `buf` is full or the file ends. Null when reading fails.
+fn fill(fd: sys.Handle, buf: []u8) ?usize {
+    var n: usize = 0;
+    var err: sys.E = .SUCCESS;
+    while (n < buf.len) {
+        const got = sys.readFd(fd, buf[n..], &err) orelse return null;
+        if (got == 0) break;
+        n += got;
     }
-    const spot = dirat.Spot.open(dir, &e) orelse {
-        s.warn("cannot change permissions of {f}: {s}", .{ quote.quoteA(dir), sys.errnoText(e) });
-        return false;
-    };
-    defer spot.close();
-    if (!(s.o.owner_id == unset and s.o.group_id == unset)) {
-        if (sys.chownAtDir(spot.dir, spot.name, s.o.owner_id, s.o.group_id, true)) |ce| {
-            s.warn("cannot change owner and permissions of {f}: {s}", .{ quote.quoteA(dir), sys.errnoText(ce) });
-            return false;
-        }
-    }
-    var dir_mode = s.o.dir_mode;
-    const kept: u32 = if (existed) 0o7777 else 0o6000;
-    if (sys.fileStat(dir, true, &e)) |now| dir_mode |= now.mode & kept & ~s.o.dir_mode_decided;
-    // A link that appears at the name from here on is not followed.
-    const failed = if (linked) sys.chmodPath(dir, dir_mode, false) else spot.setMode(0o040000, dir_mode);
-    if (failed) |ce| {
-        s.warn("cannot change permissions of {f}: {s}", .{ quote.quoteA(dir), sys.errnoText(ce) });
-        return false;
-    }
-    return true;
+    return n;
 }

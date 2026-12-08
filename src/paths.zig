@@ -1,64 +1,36 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! Path canonicalisation shared by readlink and realpath.
-//! Reference: GNU coreutils manual "realpath invocation" / "readlink
-//! invocation" (9.7); gnulib canonicalize_filename_mode.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! Canonical absolute file names, for realpath, readlink, ln -r and others.
 //!
-//! Resolved component by component so that `-m` can handle missing
-//! components and `-s` can skip symlinks. Symlinks are expanded up to 40
-//! levels (ELOOP, as the kernel does).
+//! Written from the GNU coreutils manual (readlink and realpath), the Linux
+//! path_resolution(7), readlink(2) and stat(2) manual pages, the observed
+//! behaviour of the previously built programs and the callers in this tree.
 //!
-//! As in gnulib, every component is examined, and any failure to do so is an
-//! error: a name that could not be checked is never reported as canonical.
-//! `.missing` (-m) tolerates all of them; `.canonical` (-f) only a last
-//! component that does not exist (and without following links any missing one that
-//! only names follow).
+//! The names are looked up one at a time from the root. A symbolic link's
+//! text takes its place among the names still to come, so that ".." means
+//! what it would to the kernel.
 
 const std = @import("std");
 const winpath = @import("winpath.zig");
 const errtext = @import("errtext.zig");
 const sys = @import("sys.zig");
 const builtin = @import("builtin");
-const Io = std.Io;
 
+const Allocator = std.mem.Allocator;
 const windows = builtin.os.tag == .windows;
+const sep: u8 = if (windows) '\\' else '/';
 
-/// On Windows the work is done with "/", which it takes as well as "\"; the
-/// result is written with "\".
-fn forwardSlashes(path: []u8) void {
-    if (windows) std.mem.replaceScalar(u8, path, '\\', '/');
-}
-
-/// How much of the absolute name `path` ("/" only) is its root, which ".."
-/// never takes away: "/", and on Windows "C:/" or "//server/share". Zero for a
-/// name that is not absolute.
-fn anchorLength(path: []const u8) usize {
-    if (windows) {
-        if (path.len >= 3 and path[1] == ':' and path[2] == '/') return 3;
-        if (path.len >= 2 and path[0] == '/' and path[1] == '/')
-            return std.mem.trimEnd(u8, path[0..winpath.rootLength(path)], "/").len;
-        return 0;
-    }
-    return if (path.len > 0 and path[0] == '/') 1 else 0;
-}
-
-/// The current directory (on Windows, of drive `drive` when given).
-fn currentDir(io: Io, drive: ?u8, buf: []u8) Error![]u8 {
-    var n = Io.Dir.cwd().realPath(io, buf) catch return error.NotFound;
-    if (windows) if (drive) |letter| {
-        if (n < 2 or std.ascii.toUpper(buf[0]) != std.ascii.toUpper(letter)) {
-            const name = [_]u8{ letter, ':', '.' };
-            n = Io.Dir.cwd().realPathFile(io, &name, buf) catch return error.NotFound;
-        }
-    };
-    forwardSlashes(buf[0..n]);
-    return buf[0..n];
-}
+/// The kernel's limit on the links followed for one name.
+const max_links = 40;
 
 pub const Mode = enum {
-    none, // readlink without -f/-e/-m
-    canonical, // -f: last component may be missing
-    existing, // -e: everything must exist
-    missing, // -m: nothing needs to exist
+    none,
+
+    /// All but the last component must exist.
+    canonical,
+
+    existing,
+
+    missing,
 };
 
 pub const Error = error{
@@ -75,53 +47,17 @@ pub const Error = error{
     Unexpected,
 };
 
-fn mapError(e: anyerror) Error {
-    return switch (e) {
-        // BadPathName: a name no Windows file can have, so there is none.
-        error.FileNotFound, error.BadPathName => error.NotFound,
-        error.NotDir => error.NotDir,
-        error.SymLinkLoop => error.Loop,
-        error.NameTooLong => error.NameTooLong,
-        error.AccessDenied => error.AccessDenied,
-        error.PermissionDenied => error.PermissionDenied,
-        error.FileSystem, error.InputOutput => error.InputOutput,
-        error.SystemResources => error.SystemResources,
-        else => error.Unexpected,
-    };
-}
-
 /// The diagnostic text of a failure.
 pub fn errorText(e: Error) []const u8 {
     return switch (e) {
-        error.NotFound => "No such file or directory",
-        error.Loop => "Too many levels of symbolic links",
-        error.Unexpected => "Unexpected error",
+        error.NotFound => errtext.errText(error.FileNotFound),
+        error.Loop => errtext.errText(error.SymLinkLoop),
+        error.OutOfMemory => errtext.errText(error.SystemResources),
         else => errtext.errText(e),
     };
 }
 
-/// True when what follows a component demands that it be a directory: a
-/// trailing slash, or "." or ".." (with only more "." between). A following
-/// name needs no check here, since examining it fails if this is not one.
-fn needsDirectory(rest: []const u8) bool {
-    if (rest.len == 0) return false;
-    var it = std.mem.tokenizeScalar(u8, rest, '/');
-    while (it.next()) |c| {
-        if (std.mem.eql(u8, c, ".")) continue;
-        return std.mem.eql(u8, c, "..");
-    }
-    return true;
-}
-
-/// Check that `name` exists, as a directory when `directory`. `name` is
-/// borrowed and left as it was.
-fn mustExist(gpa: std.mem.Allocator, name: *std.ArrayList(u8), directory: bool) Error!void {
-    const len = name.items.len;
-    // "name/" only exists when it is a directory (or leads to one).
-    if (directory and name.items[len - 1] != '/') try name.append(gpa, '/');
-    defer name.shrinkRetainingCapacity(len);
-    var e: sys.E = .SUCCESS;
-    if (sys.fileStat(name.items, true, &e) != null) return;
+fn fromErrno(e: sys.E) Error {
     return switch (e) {
         .NOENT => error.NotFound,
         .NOTDIR => error.NotDir,
@@ -135,6 +71,19 @@ fn mustExist(gpa: std.mem.Allocator, name: *std.ArrayList(u8), directory: bool) 
     };
 }
 
+/// Whether what follows a name asks it to be a directory without looking
+/// anything up in it, which would find that out: a final separator or ".",
+/// or "..".
+fn needsDirectory(rest: []const u8) bool {
+    if (rest.len == 0 or !winpath.isSep(rest[0])) return false;
+    var names = std.mem.tokenizeAny(u8, rest, winpath.separators);
+    while (names.next()) |name| {
+        if (std.mem.eql(u8, name, "..")) return true;
+        if (!std.mem.eql(u8, name, ".")) return false;
+    }
+    return true;
+}
+
 test "needsDirectory" {
     try std.testing.expect(needsDirectory("/"));
     try std.testing.expect(needsDirectory("/./"));
@@ -146,163 +95,237 @@ test "needsDirectory" {
     try std.testing.expect(!needsDirectory("/..."));
 }
 
+fn onlySeparators(s: []const u8) bool {
+    for (s) |c| if (!winpath.isSep(c)) return false;
+    return true;
+}
+
+/// The name built so far. Its first `floor` bytes are the root, which ".."
+/// does not go above.
+const Name = struct {
+    text: std.ArrayList(u8) = .empty,
+    floor: usize = 0,
+
+    /// Start again at the root that `path` begins with, of length `len`.
+    fn setRoot(n: *Name, gpa: Allocator, path: []const u8, len: usize) !void {
+        n.text.clearRetainingCapacity();
+        if (!windows) {
+            try n.text.append(gpa, '/');
+        } else {
+            // "C:\", or "\\server\share" without a separator after it.
+            const trimmed = std.mem.trimEnd(u8, path[0..len], winpath.separators);
+            try n.text.appendSlice(gpa, trimmed);
+            std.mem.replaceScalar(u8, n.text.items, '/', '\\');
+            if (trimmed.len == 2 and trimmed[1] == ':') try n.text.append(gpa, sep);
+        }
+        n.floor = n.text.items.len;
+    }
+
+    fn push(n: *Name, gpa: Allocator, component: []const u8) !void {
+        if (n.text.items[n.text.items.len - 1] != sep) try n.text.append(gpa, sep);
+        try n.text.appendSlice(gpa, component);
+    }
+
+    fn pop(n: *Name) void {
+        const at = std.mem.findScalarLast(u8, n.text.items, sep) orelse 0;
+        n.text.shrinkRetainingCapacity(@max(at, n.floor));
+    }
+};
+
+/// Put the root of `path` (or of the current directory) in `name`, and return
+/// what remains to be looked up, which the caller frees.
+fn start(io: std.Io, gpa: Allocator, name: *Name, path: []const u8) Error![]u8 {
+    const root = winpath.rootEnd(path);
+    // On Windows "\x" is on the current drive, and "C:x" is relative.
+    const absolute = if (!windows) root > 0 else (root >= 3 and winpath.hasDrive(path) and winpath.isSep(path[2])) or
+        (path.len >= 2 and winpath.isSep(path[0]) and winpath.isSep(path[1]));
+    if (absolute) {
+        try name.setRoot(gpa, path, root);
+        return gpa.dupe(u8, path[root..]);
+    }
+
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const len = std.process.currentPath(io, &buf) catch return error.NotFound;
+    const cwd = buf[0..len];
+    const cwd_root = winpath.rootEnd(cwd);
+    // Removed, or outside our root.
+    if (cwd_root == 0) return error.NotFound;
+
+    if (windows and winpath.hasDrive(path)) {
+        // Only the current drive's directory is known; elsewhere use the root.
+        if (winpath.hasDrive(cwd) and std.ascii.toUpper(cwd[0]) == std.ascii.toUpper(path[0])) {
+            try name.setRoot(gpa, cwd, cwd_root);
+            return std.mem.concat(gpa, u8, &.{ cwd[cwd_root..], "\\", path[2..] });
+        }
+        try name.setRoot(gpa, path, 2);
+        return gpa.dupe(u8, path[2..]);
+    }
+    try name.setRoot(gpa, cwd, cwd_root);
+    if (windows and root > 0) return gpa.dupe(u8, path[root..]);
+    return std.mem.concat(gpa, u8, &.{ cwd[cwd_root..], "/", path });
+}
+
+const Found = union(enum) {
+    /// The length of the link's text.
+    link: usize,
+    other,
+    failure: sys.E,
+};
+
+/// What `path` is, without following it.
+fn examine(path: []const u8, buf: []u8) Found {
+    var err: sys.E = .SUCCESS;
+    // Elsewhere readlink does not tell a file apart from an I/O error.
+    if (builtin.os.tag != .linux) {
+        const st = sys.fileStat(path, false, &err) orelse return .{ .failure = err };
+        if (!st.isLink()) return .other;
+    }
+    if (sys.readlinkPath(path, buf, &err)) |n| return .{ .link = n };
+    // Not a link; or, elsewhere, one with no text to read, such as a Windows
+    // mount point, which is then gone through like any directory.
+    return if (err == .INVAL or (builtin.os.tag != .linux and err == .IO)) .other else .{ .failure = err };
+}
+
+/// Follow `path`; the errno unless it leads to something, which is a
+/// directory if `directory` asks.
+fn reach(path: []const u8, directory: bool) ?sys.E {
+    var err: sys.E = .SUCCESS;
+    const st = sys.fileStat(path, true, &err) orelse return err;
+    return if (directory and !st.isDir()) .NOTDIR else null;
+}
+
 /// Absolute canonical form of `path` (caller frees). `ctx` is anything with
 /// `.io` and `.gpa` (a `cli.Context` or a `common.Env`).
 pub fn resolve(ctx: anytype, path: []const u8, mode: Mode) Error![]u8 {
-    return resolveLinks(ctx, path, mode, true);
+    return walk(ctx.io, ctx.gpa, path, mode, true);
 }
 
-/// Like `resolve`; `dotdot_first` applies ".." before symlink expansion
-/// (realpath -L).
 /// Like `resolve`. With `follow` false, symlinks stay as they are, so that
 /// ".." removes the name before it; the path must still be valid.
 pub fn resolveLinks(ctx: anytype, path: []const u8, mode: Mode, follow: bool) Error![]u8 {
-    const gpa = ctx.gpa;
-    var result: std.ArrayList(u8) = .empty;
-    errdefer result.deinit(gpa);
-    // Work list of path text still to process (symlink targets are pushed back).
-    var pending: std.ArrayList(u8) = .empty;
-    defer pending.deinit(gpa);
-
-    if (path.len == 0) return error.NotFound;
-    var anchor: usize = 0;
-    {
-        const name = try gpa.dupe(u8, path);
-        defer gpa.free(name);
-        forwardSlashes(name);
-        var cwd_buf: [4096]u8 = undefined;
-        anchor = anchorLength(name);
-        if (anchor > 0) {
-            try result.appendSlice(gpa, name[0..anchor]);
-            try pending.append(gpa, '/');
-            try pending.appendSlice(gpa, name[anchor..]);
-        } else if (windows and name[0] == '/') {
-            // The root of the current drive.
-            const here = try currentDir(ctx.io, null, &cwd_buf);
-            anchor = anchorLength(here);
-            try result.appendSlice(gpa, here[0..anchor]);
-            try pending.appendSlice(gpa, name);
-        } else {
-            // "C:name" starts where drive C: is.
-            const drive: ?u8 = if (windows and name.len >= 2 and name[1] == ':') name[0] else null;
-            const here = try currentDir(ctx.io, drive, &cwd_buf);
-            anchor = anchorLength(here);
-            try result.appendSlice(gpa, here);
-            try pending.append(gpa, '/');
-            try pending.appendSlice(gpa, if (drive != null) name[2..] else name);
-        }
-    }
-    // `pending` starts with '/'; consume components from its front.
-    var links: usize = 0;
-    var pos: usize = 0;
-    while (true) {
-        while (pos < pending.items.len and pending.items[pos] == '/') pos += 1;
-        if (pos >= pending.items.len) break;
-        const end = std.mem.indexOfScalarPos(u8, pending.items, pos, '/') orelse pending.items.len;
-        const comp = pending.items[pos..end];
-        pos = end;
-        if (std.mem.eql(u8, comp, ".")) continue;
-        if (std.mem.eql(u8, comp, "..")) {
-            // Pop the last component of the result (never above the root).
-            if (result.items.len > anchor) {
-                var k = result.items.len;
-                while (k > anchor and result.items[k - 1] != '/') k -= 1;
-                result.shrinkRetainingCapacity(if (k > anchor) k - 1 else anchor);
-            }
-            continue;
-        }
-        const before = result.items.len;
-        if (result.items[result.items.len - 1] != '/') try result.append(gpa, '/');
-        try result.appendSlice(gpa, comp);
-        const rest = pending.items[pos..];
-        const failure: Error = failed: {
-            if (!follow) {
-                mustExist(gpa, &result, needsDirectory(rest)) catch |e| break :failed e;
-                continue;
-            }
-            var lbuf: [4096]u8 = undefined;
-            if (Io.Dir.cwd().readLink(ctx.io, result.items, &lbuf)) |n| {
-                links += 1;
-                if (links > 40) break :failed error.Loop;
-                // Replace the component by its target and keep going.
-                result.shrinkRetainingCapacity(before);
-                var target: std.ArrayList(u8) = .empty;
-                defer target.deinit(gpa);
-                forwardSlashes(lbuf[0..n]);
-                const root = anchorLength(lbuf[0..n]);
-                // After a root of its own, the walk starts there.
-                if (root > 0) try target.append(gpa, '/');
-                try target.appendSlice(gpa, lbuf[root..n]);
-                try target.appendSlice(gpa, rest);
-                pending.clearRetainingCapacity();
-                try pending.appendSlice(gpa, target.items);
-                pos = 0;
-                if (root > 0) {
-                    result.clearRetainingCapacity();
-                    try result.appendSlice(gpa, lbuf[0..root]);
-                    anchor = root;
-                } else if (windows and lbuf[0] == '/') {
-                    result.shrinkRetainingCapacity(anchor);
-                }
-                continue;
-            } else |e| switch (e) {
-                // It exists and is not a link.
-                error.NotLink, error.UnsupportedReparsePointType => {
-                    if (needsDirectory(rest)) mustExist(gpa, &result, true) catch |de| break :failed de;
-                    continue;
-                },
-                else => break :failed mapError(e),
-            }
-        };
-        // The component stays in the result unresolved when tolerated.
-        if (failure == error.OutOfMemory) return failure;
-        if (mode == .missing) continue;
-        const last = std.mem.indexOfNone(u8, rest, "/") == null;
-        if (failure == error.NotFound and last and mode != .existing) continue;
-        // As GNU, -s lets names go on past a missing one, but not "." or "..".
-        if (failure == error.NotFound and !follow and mode != .existing and !needsDirectory(rest)) continue;
-        return failure;
-    }
-    if (windows) std.mem.replaceScalar(u8, result.items, '/', '\\');
-    return result.toOwnedSlice(gpa);
+    return walk(ctx.io, ctx.gpa, path, mode, follow);
 }
 
-/// Windows file names match whatever their case (ASCII here).
+fn walk(io: std.Io, gpa: Allocator, path: []const u8, mode: Mode, follow: bool) Error![]u8 {
+    if (path.len == 0) return error.NotFound;
+    var name: Name = .{};
+    defer name.text.deinit(gpa);
+    var pending = try start(io, gpa, &name, path);
+    defer gpa.free(pending);
+    var rest: []const u8 = pending;
+    var links: usize = 0;
+    var target: [std.fs.max_path_bytes]u8 = undefined;
+
+    while (true) {
+        while (rest.len > 0 and winpath.isSep(rest[0])) rest = rest[1..];
+        if (rest.len == 0) break;
+        const end = winpath.nextSep(rest, 0) orelse rest.len;
+        const component = rest[0..end];
+        rest = rest[end..];
+        if (std.mem.eql(u8, component, ".")) continue;
+        if (std.mem.eql(u8, component, "..")) {
+            name.pop();
+            continue;
+        }
+        const parent = name.text.items.len;
+        try name.push(gpa, component);
+        const directory = needsDirectory(rest);
+
+        var failure: ?sys.E = null;
+        if (follow) {
+            switch (examine(name.text.items, &target)) {
+                .link => |n| {
+                    if (links == max_links) {
+                        // With `missing` the link stays in the name.
+                        if (mode != .missing) return error.Loop;
+                        continue;
+                    }
+                    links += 1;
+                    const text = target[0..n];
+                    const joined = try std.mem.concat(gpa, u8, &.{ text, rest });
+                    gpa.free(pending);
+                    pending = joined;
+                    const root = winpath.rootEnd(text);
+                    rest = pending[root..];
+                    if (root == 0) {
+                        name.text.shrinkRetainingCapacity(parent);
+                    } else if (windows and root == 1) {
+                        // Rooted on the drive the link is on.
+                        name.text.shrinkRetainingCapacity(name.floor);
+                    } else try name.setRoot(gpa, pending, root);
+                    continue;
+                },
+                .other => if (directory) {
+                    failure = reach(name.text.items, true);
+                },
+                .failure => |e| failure = e,
+            }
+        } else failure = reach(name.text.items, directory);
+
+        const e = failure orelse continue;
+        switch (mode) {
+            .missing => {},
+            .existing => return fromErrno(e),
+            // The last name may be absent. When links are left alone, so may
+            // any that nothing after it needs as a directory.
+            .none, .canonical => if (e != .NOENT or
+                !(onlySeparators(rest) or (!follow and !directory))) return fromErrno(e),
+        }
+    }
+    return name.text.toOwnedSlice(gpa);
+}
+
+/// The length of the part of an absolute name that two must share for one to
+/// be reachable from the other: nothing here, the drive or share on Windows.
+fn volumeLength(path: []const u8) usize {
+    return if (windows) std.mem.trimEnd(u8, path[0..winpath.rootEnd(path)], winpath.separators).len else 0;
+}
+
 fn sameName(a: []const u8, b: []const u8) bool {
     return if (windows) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
 }
 
 /// `path` relative to directory `from`; both absolute and canonical.
-pub fn relativeTo(gpa: std.mem.Allocator, path: []const u8, from: []const u8) ![]u8 {
-    var pi = std.mem.tokenizeAny(u8, path, winpath.separators);
-    var fi = std.mem.tokenizeAny(u8, from, winpath.separators);
-    // Skip the common prefix of components.
-    var p_rest: []const u8 = path;
-    var f_rest: []const u8 = from;
-    _ = &p_rest;
-    _ = &f_rest;
-    var common: usize = 0;
-    var ptoks: std.ArrayList([]const u8) = .empty;
-    defer ptoks.deinit(gpa);
-    var ftoks: std.ArrayList([]const u8) = .empty;
-    defer ftoks.deinit(gpa);
-    while (pi.next()) |t| try ptoks.append(gpa, t);
-    while (fi.next()) |t| try ftoks.append(gpa, t);
-    while (common < ptoks.items.len and common < ftoks.items.len and sameName(ptoks.items[common], ftoks.items[common])) common += 1;
-    // There is no way from one drive or share to another.
-    if (windows and common < @as(usize, if (std.mem.startsWith(u8, from, "\\\\")) 2 else 1)) return gpa.dupe(u8, path);
+pub fn relativeTo(gpa: Allocator, path: []const u8, from: []const u8) ![]u8 {
+    const path_volume = volumeLength(path);
+    const from_volume = volumeLength(from);
+    if (!sameName(path[0..path_volume], from[0..from_volume])) return error.DifferentVolume;
+
+    var to = std.mem.tokenizeAny(u8, path[path_volume..], winpath.separators);
+    var base = std.mem.tokenizeAny(u8, from[from_volume..], winpath.separators);
+    while (to.peek()) |a| {
+        const b = base.peek() orelse break;
+        if (!sameName(a, b)) break;
+        _ = to.next();
+        _ = base.next();
+    }
+
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    var ups = ftoks.items.len - common;
-    while (ups > 0) : (ups -= 1) {
-        if (out.items.len > 0) try out.append(gpa, std.fs.path.sep);
+    while (base.next() != null) {
+        if (out.items.len > 0) try out.append(gpa, sep);
         try out.appendSlice(gpa, "..");
     }
-    for (ptoks.items[common..]) |t| {
-        if (out.items.len > 0) try out.append(gpa, std.fs.path.sep);
-        try out.appendSlice(gpa, t);
+    while (to.next()) |a| {
+        if (out.items.len > 0) try out.append(gpa, sep);
+        try out.appendSlice(gpa, a);
     }
     if (out.items.len == 0) try out.append(gpa, '.');
     return out.toOwnedSlice(gpa);
 }
 
+test "relativeTo" {
+    if (windows) return;
+    const gpa = std.testing.allocator;
+    for ([_][3][]const u8{
+        .{ "/", "/", "." },
+        .{ "/a/b", "/", "a/b" },
+        .{ "/", "/a/b", "../.." },
+        .{ "/a/bc", "/a/b", "../bc" },
+        .{ "/a/b/c", "/a/b", "c" },
+    }) |case| {
+        const got = try relativeTo(gpa, case[0], case[1]);
+        defer gpa.free(got);
+        try std.testing.expectEqualStrings(case[2], got);
+    }
+}

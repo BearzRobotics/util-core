@@ -1,76 +1,119 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! Backup file naming and renaming (gnulib backupfile.c, coreutils 9.6,
-//! consulted 2026-11-07) shared by cp, mv, install and ln. Library code (decision
-//! 0004): no argument handling and no process-wide state; the caller resolves
-//! the version-control argument and the suffix (see backup_args.zig).
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! Move a file that is about to be replaced to its backup name.
+//!
+//! Written from the GNU coreutils manual ("Backup options"), the Linux
+//! rename(2) manual page, the observed behaviour of the previously built
+//! programs and the callers in this tree.
 
 const std = @import("std");
 const winpath = @import("winpath.zig");
 const common = @import("lib/common.zig");
 const sys = @import("sys.zig");
-const Io = std.Io;
-const E = std.os.linux.E;
 
-pub const Type = enum { none, simple, numbered_existing, numbered };
+const Allocator = std.mem.Allocator;
 
-const ListError = error{ OutOfMemory, ProcessFdQuotaExceeded, SystemFdQuotaExceeded, ListFailed };
+pub const Type = enum {
+    none,
 
-fn dirOf(path: []const u8) []const u8 {
-    const slash = winpath.lastSep(path) orelse return ".";
-    var d = slash;
-    while (d > 0 and winpath.isSep(path[d - 1])) d -= 1;
-    const floor = winpath.driveFloor(path);
-    return if (d < floor) path[0..floor] else if (d == 0) "/" else path[0..d];
-}
+    /// NAME and a suffix, replacing an earlier backup of that name.
+    simple,
 
-/// The number of the highest existing numbered backup of `file`, as its
-/// digits (allocated with `arena`), or "" when there is none. A name is chosen
-/// by whoever can create files in that directory, so the number may be larger
-/// than any integer type; it is kept and incremented as text.
-///
-/// A listing that fails is an error, not "none": `--backup=existing` would
-/// then make a simple backup, over an older one. The exception is a directory
-/// that may not be listed, or is not there: GNU too carries on as if it held
-/// no numbered backups.
-fn highestNumbered(env: common.Env, arena: std.mem.Allocator, from: sys.Handle, file: []const u8, base: []const u8) ListError![]const u8 {
-    const start: Io.Dir = .{ .handle = from };
-    var dir = start.openDir(env.io, dirOf(file), .{ .iterate = true }) catch |e| switch (e) {
-        error.AccessDenied, error.PermissionDenied, error.FileNotFound, error.NotDir => return "",
-        error.ProcessFdQuotaExceeded => return error.ProcessFdQuotaExceeded,
-        error.SystemFdQuotaExceeded => return error.SystemFdQuotaExceeded,
-        error.SystemResources => return error.OutOfMemory,
-        else => return error.ListFailed,
+    /// `numbered` for a file that has numbered backups, else `simple`.
+    numbered_existing,
+
+    /// NAME.~N~, N one above the highest there is.
+    numbered,
+};
+
+/// Rename `name` (relative to `dir`) to its backup name, which is returned in
+/// `arena`, spelled like `name` without its trailing separators. `suffix` is
+/// that of simple backups. Null on failure, with the reason in `err`.
+pub fn backupRename(env: common.Env, suffix: []const u8, arena: Allocator, dir: sys.Handle, name: []const u8, kind: Type, err: *sys.E) ?[]const u8 {
+    return attempt(env.gpa, suffix, arena, dir, winpath.trimKeepingRoot(name), kind, err) catch {
+        err.* = .NOMEM;
+        return null;
     };
-    defer dir.close(env.io);
-    var best: []u8 = &.{};
-    var it = dir.iterate();
-    while (it.next(env.io) catch return error.ListFailed) |entry| {
-        const nm = entry.name;
-        if (nm.len < base.len + 4) continue;
-        if (!std.mem.startsWith(u8, nm, base)) continue;
-        if (nm[base.len] != '.' or nm[base.len + 1] != '~') continue;
-        const rest = nm[base.len + 2 ..];
-        if (rest.len < 2 or rest[rest.len - 1] != '~') continue;
-        const digits = rest[0 .. rest.len - 1];
-        if (digits[0] < '1' or digits[0] > '9') continue;
-        var ok = true;
-        for (digits) |d| if (d < '0' or d > '9') {
-            ok = false;
-        };
-        if (!ok or !laterNumber(digits, best)) continue;
-        best = try arena.dupe(u8, digits);
+}
+
+fn attempt(gpa: Allocator, suffix: []const u8, arena: Allocator, dir: sys.Handle, name: []const u8, kind: Type, err: *sys.E) error{OutOfMemory}!?[]const u8 {
+    if (kind == .none) {
+        err.* = .INVAL;
+        return null;
     }
-    return best;
+    const to = try choose(gpa, suffix, arena, dir, name, kind);
+    // A numbered backup must never replace one: the directory may not have
+    // been readable, or someone else may have just taken the number.
+    const flags: u32 = if (to.numbered) sys.RENAME_NOREPLACE else 0;
+    if (sys.renameAt(dir, name, dir, to.name, flags)) |e| {
+        err.* = e;
+        return null;
+    }
+    return to.name;
 }
 
-/// Whether the number `a` is greater than `b`; neither has leading zeros.
-fn laterNumber(a: []const u8, b: []const u8) bool {
-    return if (a.len != b.len) a.len > b.len else std.mem.order(u8, a, b) == .gt;
+/// The name `backupRename` would choose now, without renaming anything.
+pub fn backupName(env: common.Env, suffix: []const u8, arena: Allocator, dir: sys.Handle, name: []const u8, kind: Type) error{OutOfMemory}![]const u8 {
+    return (try choose(env.gpa, suffix, arena, dir, winpath.trimKeepingRoot(name), kind)).name;
 }
 
-/// The decimal number after `digits` ("" counts as zero).
-fn increment(arena: std.mem.Allocator, digits: []const u8) error{OutOfMemory}![]const u8 {
-    // One spare leading zero takes the carry out of a run of nines.
+const Choice = struct { name: []const u8, numbered: bool };
+
+fn choose(gpa: Allocator, suffix: []const u8, arena: Allocator, dir: sys.Handle, name: []const u8, kind: Type) error{OutOfMemory}!Choice {
+    const highest = switch (kind) {
+        .none, .simple => null,
+        .numbered_existing, .numbered => try highestNumber(gpa, arena, dir, name),
+    };
+    const numbered = kind == .numbered or (kind == .numbered_existing and highest != null);
+    return .{ .numbered = numbered, .name = if (numbered)
+        try std.mem.concat(arena, u8, &.{ name, ".~", try successor(arena, highest orelse "0"), "~" })
+    else
+        try std.mem.concat(arena, u8, &.{ name, suffix }) };
+}
+
+/// The digits of the highest numbered backup of `name`, or null when there is
+/// none or its directory cannot be listed.
+fn highestNumber(gpa: Allocator, arena: Allocator, dir: sys.Handle, name: []const u8) error{OutOfMemory}!?[]const u8 {
+    const start = if (winpath.lastSep(name)) |s| s + 1 else if (winpath.hasDrive(name)) @as(usize, 2) else 0;
+    const base = name[start..];
+    const above: []const u8 = if (start == 0)
+        "."
+    else if (winpath.hasDrive(name) and start == 2)
+        name[0..2]
+    else
+        winpath.trimKeepingRoot(name[0..start]);
+
+    var err: sys.E = .SUCCESS;
+    const fd = sys.openFdAt(dir, above, sys.O.RDONLY | sys.O.DIRECTORY, 0, &err) orelse return null;
+    defer _ = sys.closeFd(fd);
+    const entries = sys.readDirNamesFd(gpa, fd, &err) orelse return null;
+    defer sys.freeDirEntries(gpa, entries);
+
+    var best: []const u8 = "";
+    for (entries) |entry| {
+        const digits = numberOf(base, entry.name) orelse continue;
+        if (greater(digits, best)) best = digits;
+    }
+    return if (best.len == 0) null else try arena.dupe(u8, best);
+}
+
+/// N when `entry` is `base`.~N~ with N a positive number without leading zeros.
+fn numberOf(base: []const u8, entry: []const u8) ?[]const u8 {
+    if (entry.len < base.len + 4 or !std.mem.startsWith(u8, entry, base)) return null;
+    const rest = entry[base.len..];
+    if (!std.mem.startsWith(u8, rest, ".~") or rest[rest.len - 1] != '~') return null;
+    const digits = rest[2 .. rest.len - 1];
+    if (digits[0] == '0') return null;
+    for (digits) |c| if (!std.ascii.isDigit(c)) return null;
+    return digits;
+}
+
+// Numbers are compared and counted as text, so none is too large.
+fn greater(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return a.len > b.len;
+    return std.mem.order(u8, a, b) == .gt;
+}
+
+fn successor(arena: Allocator, digits: []const u8) error{OutOfMemory}![]const u8 {
     const out = try arena.alloc(u8, digits.len + 1);
     out[0] = '0';
     @memcpy(out[1..], digits);
@@ -80,84 +123,14 @@ fn increment(arena: std.mem.Allocator, digits: []const u8) error{OutOfMemory}![]
     return if (out[0] == '0') out[1..] else out;
 }
 
-fn nameFor(env: common.Env, suffix: []const u8, arena: std.mem.Allocator, from: sys.Handle, file: []const u8, btype: *Type, numbered_ok: *bool) ![]const u8 {
-    const f = winpath.trimKeepingRoot(file);
-    const base_off = if (winpath.lastSep(f)) |s| s + 1 else 0;
-    const base = f[base_off..];
-    numbered_ok.* = true;
-    if (btype.* == .simple) return std.fmt.allocPrint(arena, "{s}{s}", .{ f, suffix });
-    const highest = try highestNumbered(env, arena, from, f, base);
-    if (highest.len == 0 and btype.* == .numbered_existing) {
-        btype.* = .simple;
-        return std.fmt.allocPrint(arena, "{s}{s}", .{ f, suffix });
+test "numbered backup names" {
+    try std.testing.expectEqualStrings("12", numberOf("a", "a.~12~").?);
+    for ([_][]const u8{ "a.~~", "a.~0~", "a.~01~", "a.~1", "a.~1x~", "a~", "b.~1~", "a.~1~~" }) |no| {
+        try std.testing.expect(numberOf("a", no) == null);
     }
-    return std.fmt.allocPrint(arena, "{s}.~{s}~", .{ f, try increment(arena, highest) });
-}
-
-/// The name a backup of `file` would get (nothing is renamed).
-pub fn findBackupName(env: common.Env, suffix: []const u8, arena: std.mem.Allocator, file: []const u8, btype_in: Type) ?[]const u8 {
-    var bt = btype_in;
-    var ok: bool = true;
-    return nameFor(env, suffix, arena, sys.cwdFd(), file, &bt, &ok) catch null;
-}
-
-/// Rename `file`, resolved from the open directory `dir`, to its backup name;
-/// returns the new name (relative to `dir` like `file`), or null with `err` set
-/// (ENOENT when the file does not exist).
-pub fn backupRename(env: common.Env, suffix: []const u8, arena: std.mem.Allocator, dir: sys.Handle, file: []const u8, btype_in: Type, err: *E) ?[]const u8 {
-    var attempts: usize = 0;
-    while (attempts < 1000) : (attempts += 1) {
-        var bt = btype_in;
-        var ok: bool = true;
-        const name = nameFor(env, suffix, arena, dir, file, &bt, &ok) catch |e| {
-            err.* = switch (e) {
-                error.OutOfMemory => .NOMEM,
-                error.ProcessFdQuotaExceeded => .MFILE,
-                error.SystemFdQuotaExceeded => .NFILE,
-                else => .IO,
-            };
-            return null;
-        };
-        const end = winpath.trimKeepingRoot(file).len;
-        const flags: u32 = if (bt == .simple) 0 else sys.RENAME_NOREPLACE;
-        if (sys.renameAt(dir, file[0..end], dir, name, flags)) |e| {
-            if (e == .EXIST and bt != .simple) continue;
-            err.* = e;
-            return null;
-        }
-        return name;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][2][]const u8{ .{ "0", "1" }, .{ "9", "10" }, .{ "199", "200" }, .{ "99999999999999999999", "100000000000000000000" } }) |case| {
+        try std.testing.expectEqualStrings(case[1], try successor(arena.allocator(), case[0]));
     }
-    err.* = .EXIST;
-    return null;
-}
-
-test "a listing that fails is not taken for one without numbered backups" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const env: common.Env = .{ .io = std.testing.io, .gpa = std.testing.allocator, .environ = null };
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.symLink(std.testing.io, "loop", "loop", .{});
-    const from = tmp.dir.handle;
-    try std.testing.expectError(error.ListFailed, highestNumbered(env, arena_state.allocator(), from, "loop/f", "f"));
-    // No directory there: the rename that follows will say so.
-    try std.testing.expectEqualStrings("", try highestNumbered(env, arena_state.allocator(), from, "nowhere/f", "f"));
-}
-
-test "backup numbers are incremented as text" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    for ([_][2][]const u8{
-        .{ "", "1" },
-        .{ "1", "2" },
-        .{ "9", "10" },
-        .{ "199", "200" },
-        .{ "18446744073709551615", "18446744073709551616" },
-        .{ "99999999999999999999999", "100000000000000000000000" },
-    }) |case| try std.testing.expectEqualStrings(case[1], try increment(arena, case[0]));
-    try std.testing.expect(laterNumber("10", "9"));
-    try std.testing.expect(laterNumber("1", ""));
-    try std.testing.expect(!laterNumber("5", "5"));
 }

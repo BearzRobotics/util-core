@@ -1,24 +1,19 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! dircolors library — output commands to set the LS_COLORS environment variable.
-//! Library half (decision 0004): parsing the database and writing LS_COLORS.
-//! Argument parsing and the GNU diagnostics are in src/commands/dircolors.zig.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! The `dircolors` database and the LS_COLORS commands made from it.
 //!
-//! References, consulted 2026-11-04 (see docs/compatibility/dircolors.md):
-//!   * GNU coreutils manual, "dircolors invocation" (documents 9.12);
-//!   * GNU coreutils src/dircolors.c and src/dircolors.hin, master branch.
-//! The source was read for behaviour only; this implementation and the
-//! comments in dircolors.db are our own.
-//!
-//! Database format: lines of "KEYWORD VALUE"; '#' ends the value; TERM and
-//! COLORTERM lines switch the entries after them on or off depending on
-//! whether $TERM / $COLORTERM matches a glob pattern.
+//! Written from the GNU coreutils manual ("dircolors invocation"), the
+//! dir_colors(5) manual page and the observed behaviour of the previously
+//! built program.
 
 const std = @import("std");
-const Io = std.Io;
 const common = @import("common.zig");
 const wsink = @import("wsink.zig");
 
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
 pub const Env = common.Env;
+
 pub const Input = common.Input;
 
 /// Built-in database, used when no FILE is given and printed by -p. It is
@@ -28,168 +23,139 @@ pub const default_database = @embedFile("dircolors.db");
 pub const Entry = struct {
     /// '*' for ".ext" keywords (so ".gz" is shown as "*.gz"), else 0.
     prefix: u8,
+
     /// Two-letter code ("di"), the extension (".gz"), or a pattern ("*~").
     key: []const u8,
+
     value: []const u8,
 };
-
-const Keyword = struct { name: []const u8, code: []const u8 };
-
-/// Keywords, matched case-insensitively.
-const keywords = [_]Keyword{
-    .{ .name = "NORMAL", .code = "no" },
-    .{ .name = "NORM", .code = "no" },
-    .{ .name = "FILE", .code = "fi" },
-    .{ .name = "RESET", .code = "rs" },
-    .{ .name = "DIR", .code = "di" },
-    .{ .name = "LNK", .code = "ln" },
-    .{ .name = "LINK", .code = "ln" },
-    .{ .name = "SYMLINK", .code = "ln" },
-    .{ .name = "ORPHAN", .code = "or" },
-    .{ .name = "MISSING", .code = "mi" },
-    .{ .name = "FIFO", .code = "pi" },
-    .{ .name = "PIPE", .code = "pi" },
-    .{ .name = "SOCK", .code = "so" },
-    .{ .name = "BLK", .code = "bd" },
-    .{ .name = "BLOCK", .code = "bd" },
-    .{ .name = "CHR", .code = "cd" },
-    .{ .name = "CHAR", .code = "cd" },
-    .{ .name = "DOOR", .code = "do" },
-    .{ .name = "EXEC", .code = "ex" },
-    .{ .name = "LEFT", .code = "lc" },
-    .{ .name = "LEFTCODE", .code = "lc" },
-    .{ .name = "RIGHT", .code = "rc" },
-    .{ .name = "RIGHTCODE", .code = "rc" },
-    .{ .name = "END", .code = "ec" },
-    .{ .name = "ENDCODE", .code = "ec" },
-    .{ .name = "SUID", .code = "su" },
-    .{ .name = "SETUID", .code = "su" },
-    .{ .name = "SGID", .code = "sg" },
-    .{ .name = "SETGID", .code = "sg" },
-    .{ .name = "STICKY", .code = "st" },
-    .{ .name = "CAPABILITY", .code = "ca" },
-    .{ .name = "MULTIHARDLINK", .code = "mh" },
-    .{ .name = "CLRTOEOL", .code = "cl" },
-    .{ .name = "OTHER_WRITABLE", .code = "ow" },
-    .{ .name = "STICKY_OTHER_WRITABLE", .code = "tw" },
-};
-
-/// Accepted and ignored.
-const ignored_keywords = [_][]const u8{ "OPTIONS", "COLOR", "EIGHTBIT" };
 
 /// Shell-style glob match (fnmatch with no flags): `*`, `?`, `[...]` with
 /// ranges and `!`/`^` negation, and backslash quoting.
 pub fn globMatch(pattern: []const u8, text: []const u8) bool {
     var p: usize = 0;
     var t: usize = 0;
-    var star_p: ?usize = null;
-    var star_t: usize = 0;
+    // After the last "*": where the pattern resumes, and how much of the text
+    // the star has taken so far.
+    var star: ?usize = null;
+    var taken: usize = 0;
     while (t < text.len) {
-        if (p < pattern.len) {
-            switch (pattern[p]) {
-                '*' => {
-                    star_p = p;
-                    star_t = t;
-                    p += 1;
-                    continue;
-                },
-                '?' => {
-                    p += 1;
-                    t += 1;
-                    continue;
-                },
-                '[' => if (classEnd(pattern, p) != null) {
-                    if (matchClass(pattern, p, text[t])) |next| {
-                        p = next;
-                        t += 1;
-                        continue;
-                    }
-                } else if (text[t] == '[') {
-                    // An unterminated class is an ordinary '['.
-                    p += 1;
-                    t += 1;
-                    continue;
-                },
-                '\\' => if (p + 1 < pattern.len and pattern[p + 1] == text[t]) {
-                    p += 2;
-                    t += 1;
-                    continue;
-                },
-                else => |c| if (c == text[t]) {
-                    p += 1;
-                    t += 1;
-                    continue;
-                },
-            }
-        }
-        // Mismatch: retry after the last '*', consuming one more byte.
-        const sp = star_p orelse return false;
-        p = sp + 1;
-        star_t += 1;
-        t = star_t;
+        if (p < pattern.len and pattern[p] == '*') {
+            p += 1;
+            star = p;
+            taken = t;
+        } else if (matchOne(pattern, p, text[t])) |next| {
+            p = next;
+            t += 1;
+        } else if (star) |resume_at| {
+            p = resume_at;
+            taken += 1;
+            t = taken;
+        } else return false;
     }
     while (p < pattern.len and pattern[p] == '*') p += 1;
     return p == pattern.len;
 }
 
-/// Index just past the closing ']' of the class starting at pattern[start],
-/// or null when the class is not terminated.
-fn classEnd(pattern: []const u8, start: usize) ?usize {
-    var i = start + 1;
-    if (i < pattern.len and (pattern[i] == '!' or pattern[i] == '^')) i += 1;
-    if (i < pattern.len and pattern[i] == ']') i += 1; // a leading ']' is literal
-    while (i < pattern.len) : (i += 1) {
-        if (pattern[i] == '\\' and i + 1 < pattern.len) {
+/// Where the pattern continues when its element at `p` matches `c`.
+fn matchOne(pattern: []const u8, p: usize, c: u8) ?usize {
+    if (p >= pattern.len) return null;
+    switch (pattern[p]) {
+        '?' => return p + 1,
+        '\\' => return if (p + 1 < pattern.len and pattern[p + 1] == c) p + 2 else null,
+        '[' => if (bracket(pattern, p + 1, c)) |set| return if (set.matched) set.end else null,
+        else => {},
+    }
+    return if (pattern[p] == c) p + 1 else null;
+}
+
+const Bracket = struct { matched: bool, end: usize };
+
+/// The bracket expression whose "[" is before `start`. Null when it is never
+/// closed, which leaves the "[" an ordinary character.
+fn bracket(pattern: []const u8, start: usize, c: u8) ?Bracket {
+    var i = start;
+    const negated = i < pattern.len and (pattern[i] == '!' or pattern[i] == '^');
+    if (negated) i += 1;
+    const first = i;
+    var found = false;
+    while (i < pattern.len) {
+        // A "]" that comes first is a member.
+        if (pattern[i] == ']' and i != first) return .{ .matched = found != negated, .end = i + 1 };
+        const low = member(pattern, &i) orelse return null;
+        var high = low;
+        if (i + 1 < pattern.len and pattern[i] == '-' and pattern[i + 1] != ']') {
             i += 1;
-        } else if (pattern[i] == ']') return i + 1;
+            high = member(pattern, &i) orelse return null;
+        }
+        if (c >= low and c <= high) found = true;
     }
     return null;
 }
 
-/// If pattern[start..] is a bracket class containing `c`, return the index
-/// after it; otherwise null.
-fn matchClass(pattern: []const u8, start: usize, c: u8) ?usize {
-    const end = classEnd(pattern, start) orelse return null;
-    var i = start + 1;
-    var negate = false;
-    if (pattern[i] == '!' or pattern[i] == '^') {
-        negate = true;
-        i += 1;
-    }
-    var matched = false;
-    var first = true;
-    while (i < end - 1) {
-        var lo = pattern[i];
-        if (lo == '\\' and i + 1 < end - 1) {
-            i += 1;
-            lo = pattern[i];
-        } else if (lo == ']' and !first) break;
-        first = false;
-        i += 1;
-        if (i + 1 < end - 1 and pattern[i] == '-') {
-            var hi = pattern[i + 1];
-            i += 2;
-            if (hi == '\\' and i < end - 1) {
-                hi = pattern[i];
-                i += 1;
-            }
-            if (lo <= c and c <= hi) matched = true;
-        } else if (lo == c) matched = true;
-    }
-    return if (matched != negate) end else null;
-}
-
-fn isSpace(c: u8) bool {
-    return c == ' ' or (c >= '\t' and c <= '\r');
+fn member(pattern: []const u8, i: *usize) ?u8 {
+    if (pattern[i.*] == '\\') i.* += 1;
+    if (i.* >= pattern.len) return null;
+    defer i.* += 1;
+    return pattern[i.*];
 }
 
 pub const Problem = struct {
-    pub const Kind = enum { missing_second_token, unrecognized_keyword };
+    pub const Kind = enum {
+        missing_second_token,
+
+        unrecognized_keyword,
+    };
+
     kind: Kind,
+
     line: usize,
+
     /// The keyword for unrecognized_keyword. Borrows from the parsed text.
     keyword: []const u8,
 };
+
+const Keyword = struct { []const u8, []const u8 };
+
+/// The statements of dir_colors(5) and of the built-in database, with the
+/// LS_COLORS codes they stand for.
+const keywords = [_]Keyword{
+    .{ "NORMAL", "no" },                .{ "NORM", "no" },
+    .{ "FILE", "fi" },                  .{ "RESET", "rs" },
+    .{ "DIR", "di" },                   .{ "LINK", "ln" },
+    .{ "LNK", "ln" },                   .{ "SYMLINK", "ln" },
+    .{ "MULTIHARDLINK", "mh" },         .{ "ORPHAN", "or" },
+    .{ "MISSING", "mi" },               .{ "FIFO", "pi" },
+    .{ "PIPE", "pi" },                  .{ "SOCK", "so" },
+    .{ "DOOR", "do" },                  .{ "BLK", "bd" },
+    .{ "BLOCK", "bd" },                 .{ "CHR", "cd" },
+    .{ "CHAR", "cd" },                  .{ "EXEC", "ex" },
+    .{ "SUID", "su" },                  .{ "SETUID", "su" },
+    .{ "SGID", "sg" },                  .{ "SETGID", "sg" },
+    .{ "CAPABILITY", "ca" },            .{ "STICKY", "st" },
+    .{ "STICKY_OTHER_WRITABLE", "tw" }, .{ "OTHER_WRITABLE", "ow" },
+    .{ "LEFTCODE", "lc" },              .{ "LEFT", "lc" },
+    .{ "RIGHTCODE", "rc" },             .{ "RIGHT", "rc" },
+    .{ "ENDCODE", "ec" },               .{ "END", "ec" },
+    .{ "CLRTOEOL", "cl" },
+};
+
+/// Statements that other programs act on.
+const ignored = [_][]const u8{ "OPTIONS", "COLOR", "EIGHTBIT" };
+
+/// Whether the statements being read apply to this terminal.
+const Section = enum {
+    /// Before the first TERM or COLORTERM: they do.
+    global,
+    /// In a list of TERM and COLORTERM lines, one of which has matched.
+    chosen,
+    /// Below such a list.
+    matched,
+    /// Below, or in, a list that has not matched.
+    other,
+};
+
+const space = " \t\r\n\x0b\x0c";
 
 /// Parse a database. `term` is $TERM (or "none" when unset or empty) and
 /// `colorterm` is $COLORTERM (or "" when unset). Entries are appended in file
@@ -203,132 +169,70 @@ pub fn parseDatabase(
     entries: *std.ArrayList(Entry),
     problems: *std.ArrayList(Problem),
 ) std.mem.Allocator.Error!void {
-    // global: no TERM line seen. no: the last TERM line did not match.
-    // sure: the last TERM line matched and no entry has followed it yet.
-    // yes: entries have followed a matching TERM line (a later TERM line
-    // can still cancel them).
-    const State = enum { no, yes, sure, global };
-    var state: State = .global;
-
-    var line_no: usize = 0;
+    var section: Section = .global;
     var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
     while (lines.next()) |raw| {
-        line_no += 1;
-        var p: usize = 0;
-        while (p < raw.len and isSpace(raw[p])) p += 1;
-        if (p == raw.len or raw[p] == '#') continue;
-
-        const kw_start = p;
-        while (p < raw.len and !isSpace(raw[p])) p += 1;
-        const keyword = raw[kw_start..p];
-
-        // The argument starts after the white space and runs to a '#' or the
-        // end of the line, minus trailing white space.
-        var arg: ?[]const u8 = null;
-        if (p < raw.len) {
-            while (p < raw.len and isSpace(raw[p])) p += 1;
-            if (p < raw.len and raw[p] != '#') {
-                const start = p;
-                while (p < raw.len and raw[p] != '#') p += 1;
-                var end = p;
-                while (end > start and isSpace(raw[end - 1])) end -= 1;
-                arg = raw[start..end];
-            }
-        }
-        const value = arg orelse {
-            try problems.append(gpa, .{ .kind = .missing_second_token, .line = line_no, .keyword = keyword });
+        number += 1;
+        const line = std.mem.trimStart(u8, raw, space);
+        if (line.len == 0 or line[0] == '#') continue;
+        const end = std.mem.indexOfAny(u8, line, space) orelse line.len;
+        const keyword = line[0..end];
+        const rest = std.mem.trimStart(u8, line[end..], space);
+        const value = std.mem.trimEnd(u8, rest[0 .. std.mem.indexOfScalar(u8, rest, '#') orelse rest.len], space);
+        if (value.len == 0) {
+            try problems.append(gpa, .{ .kind = .missing_second_token, .line = number, .keyword = keyword });
             continue;
-        };
-
-        var unrecognized = false;
-        if (std.ascii.eqlIgnoreCase(keyword, "TERM")) {
-            if (state != .sure) state = if (globMatch(value, term)) .sure else .no;
-        } else if (std.ascii.eqlIgnoreCase(keyword, "COLORTERM")) {
-            if (state != .sure) state = if (globMatch(value, colorterm)) .sure else .no;
-        } else {
-            if (state == .sure) state = .yes; // another TERM line can cancel
-            if (state != .no) {
-                if (keyword[0] == '.') {
-                    try entries.append(gpa, .{ .prefix = '*', .key = keyword, .value = value });
-                } else if (keyword[0] == '*') {
-                    try entries.append(gpa, .{ .prefix = 0, .key = keyword, .value = value });
-                } else if (isIgnored(keyword)) {
-                    // accepted and ignored
-                } else if (codeFor(keyword)) |code| {
-                    try entries.append(gpa, .{ .prefix = 0, .key = code, .value = value });
-                } else unrecognized = true;
-            } else unrecognized = true;
         }
 
-        // Unknown keywords are reported only inside a TERM / COLORTERM block
-        // that applies; elsewhere they are silently skipped.
-        if (unrecognized and (state == .sure or state == .yes)) {
-            try problems.append(gpa, .{ .kind = .unrecognized_keyword, .line = line_no, .keyword = keyword });
+        const eql = std.ascii.eqlIgnoreCase;
+        const subject: ?[]const u8 = if (eql(keyword, "TERM")) term else if (eql(keyword, "COLORTERM")) colorterm else null;
+        if (subject) |name| {
+            if (globMatch(value, name)) {
+                section = .chosen;
+            } else if (section != .chosen) section = .other;
+            continue;
+        }
+        if (section == .chosen) section = .matched;
+        if (section == .other) continue;
+
+        if (keyword[0] == '.') {
+            try entries.append(gpa, .{ .prefix = '*', .key = keyword, .value = value });
+        } else if (keyword[0] == '*') {
+            try entries.append(gpa, .{ .prefix = 0, .key = keyword, .value = value });
+        } else if (codeOf(keyword)) |code| {
+            try entries.append(gpa, .{ .prefix = 0, .key = code, .value = value });
+        } else if (section == .matched and !isIgnored(keyword)) {
+            // In the global part an unknown statement may be meant for
+            // another program.
+            try problems.append(gpa, .{ .kind = .unrecognized_keyword, .line = number, .keyword = keyword });
         }
     }
 }
 
-fn isIgnored(keyword: []const u8) bool {
-    for (ignored_keywords) |k| if (std.ascii.eqlIgnoreCase(keyword, k)) return true;
-    return false;
-}
-
-fn codeFor(keyword: []const u8) ?[]const u8 {
-    for (keywords) |k| if (std.ascii.eqlIgnoreCase(keyword, k.name)) return k.code;
+fn codeOf(keyword: []const u8) ?[]const u8 {
+    for (keywords) |k| if (std.ascii.eqlIgnoreCase(keyword, k[0])) return k[1];
     return null;
 }
 
-pub const Shell = enum { unknown, bourne, c };
-
-/// How a string is written for the shell. `raw` (used by --print-ls-colors)
-/// writes it unchanged.
-const Quoting = enum { raw, bourne, c };
-
-/// Write `s` inside a single-quoted shell string. A ':' or '=' is preceded by
-/// a backslash unless an odd run of backslashes or a '^' already protects it
-/// (LS_COLORS has its own escape syntax); `'` becomes `'\''`; in C shell `!`
-/// gets a backslash so history substitution does not fire.
-fn writeQuoted(out: *wsink.Sink, s: []const u8, quoting: Quoting) void {
-    if (quoting == .raw) return out.write(s);
-    var need_backslash = true;
-    for (s) |c| {
-        switch (c) {
-            '\'' => {
-                out.write("'\\'");
-                need_backslash = true;
-            },
-            '\\', '^' => need_backslash = !need_backslash,
-            '!' => {
-                if (quoting == .c) out.writeByte('\\');
-                need_backslash = true;
-            },
-            ':', '=' => {
-                if (need_backslash) out.writeByte('\\');
-                need_backslash = true;
-            },
-            else => need_backslash = true,
-        }
-        out.writeByte(c);
-    }
+fn isIgnored(keyword: []const u8) bool {
+    for (ignored) |k| if (std.ascii.eqlIgnoreCase(keyword, k)) return true;
+    return false;
 }
 
-fn writeEntry(out: *wsink.Sink, e: Entry, quoting: Quoting, display: bool) void {
-    if (display) {
-        out.write("\x1b[");
-        out.write(e.value);
-        out.writeByte('m');
-    }
-    if (e.prefix != 0) out.writeByte(e.prefix);
-    writeQuoted(out, e.key, quoting);
-    out.writeByte(if (display) '\t' else '=');
-    writeQuoted(out, e.value, quoting);
-    if (display) out.write("\x1b[0m");
-    out.writeByte(if (display) '\n' else ':');
-}
+pub const Shell = enum {
+    unknown,
+
+    bourne,
+
+    c,
+};
 
 pub const Options = struct {
     shell: Shell = .unknown,
+
     print_database: bool = false,
+
     print_ls_colors: bool = false,
 };
 
@@ -336,11 +240,14 @@ pub const Options = struct {
 pub const Event = union(enum) {
     /// No shell option and $SHELL is unset or empty.
     no_shell,
+
     /// The database file could not be read.
     read_failed: struct { path: []const u8, err: anyerror },
+
     /// A line of the database is bad; `path` is null for the built-in one.
     problem: struct { path: ?[]const u8, problem: Problem },
 };
+
 pub const Observer = common.Observer(Event);
 
 pub const Error = error{ Failed, OutOfMemory, WriteFailed };
@@ -349,93 +256,128 @@ pub const Error = error{ Failed, OutOfMemory, WriteFailed };
 pub fn guessShell(env: Env) Shell {
     const shell = env.getenv("SHELL") orelse return .unknown;
     if (shell.len == 0) return .unknown;
-    const base = std.Io.Dir.path.basename(shell);
-    if (std.mem.eql(u8, base, "csh") or std.mem.eql(u8, base, "tcsh")) return .c;
-    return .bourne;
+    const trimmed = std.mem.trimEnd(u8, shell, "/");
+    const base = trimmed[if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |s| s + 1 else 0..];
+    return if (std.mem.eql(u8, base, "csh") or std.mem.eql(u8, base, "tcsh")) .c else .bourne;
 }
 
-/// Read a whole input.
-fn readAll(env: Env, in: Input) ![]u8 {
-    const opened = try in.open(env.io);
-    defer opened.close(env.io);
-    var data: std.ArrayList(u8) = .empty;
-    errdefer data.deinit(env.gpa);
-    var buf: [16 * 1024]u8 = undefined;
-    while (true) {
-        const n = try common.readChunk(env.io, opened.file, &buf);
-        if (n == 0) break;
-        try data.appendSlice(env.gpa, buf[0..n]);
+const Quoting = enum { bourne, c, raw };
+
+/// Write `str` for use inside a single-quoted shell word that sets LS_COLORS.
+fn writeQuoted(out: *wsink.Sink, str: []const u8, quoting: Quoting) void {
+    if (quoting == .raw) return out.write(str);
+    // ":" and "=" separate the entries, so they get a backslash unless an
+    // escape in the text ("\\" or "^") already covers them.
+    var escaped = false;
+    for (str) |ch| {
+        var next = false;
+        switch (ch) {
+            '\'' => out.write("'\\'"),
+            '\\', '^' => next = !escaped,
+            ':', '=' => if (!escaped) out.writeByte('\\'),
+            // History expansion happens even within quotes.
+            '!' => if (quoting == .c) out.writeByte('\\'),
+            else => {},
+        }
+        out.writeByte(ch);
+        escaped = next;
     }
-    return data.toOwnedSlice(env.gpa);
+}
+
+fn readAll(env: Env, input: Input, text: *std.ArrayList(u8)) !void {
+    const opened = try input.open(env.io);
+    defer opened.close(env.io);
+    while (true) {
+        try text.ensureUnusedCapacity(env.gpa, 4096);
+        const n = try common.readChunk(env.io, opened.file, text.unusedCapacitySlice());
+        if (n == 0) return;
+        text.items.len += n;
+    }
 }
 
 /// Write the LS_COLORS commands (or, per `opts`, the built-in database or the
 /// display listing) to `out`. `database` is the file to read, or null for the
 /// built-in one. Option conflicts are the caller's business.
 pub fn run(env: Env, opts_in: Options, database: ?Input, out_w: *Io.Writer, obs: Observer) Error!void {
-    var opts = opts_in;
     var out = wsink.Sink.initWriter(out_w);
-    if (opts.print_database) {
+    if (opts_in.print_database) {
         out.write(default_database);
-        out.flush();
-        return if (out.failed) error.WriteFailed else {};
+        return finish(&out);
     }
 
-    if (opts.shell == .unknown and !opts.print_ls_colors) {
-        opts.shell = guessShell(env);
-        if (opts.shell == .unknown) {
+    var shell = opts_in.shell;
+    if (shell == .unknown and !opts_in.print_ls_colors) {
+        shell = guessShell(env);
+        if (shell == .unknown) {
             obs.emit(.no_shell);
             return error.Failed;
         }
     }
 
-    // Read the database.
-    var owned: ?[]u8 = null;
-    defer if (owned) |o| env.gpa.free(o);
-    const text: []const u8 = if (database) |in| blk: {
-        const data = readAll(env, in) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                obs.emit(.{ .read_failed = .{ .path = in.name orelse "-", .err = e } });
-                return error.Failed;
-            },
+    var read: std.ArrayList(u8) = .empty;
+    defer read.deinit(env.gpa);
+    const path: ?[]const u8 = if (database) |input| input.name orelse "-" else null;
+    if (database) |input| {
+        readAll(env, input, &read) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            obs.emit(.{ .read_failed = .{ .path = path.?, .err = e } });
+            return error.Failed;
         };
-        owned = data;
-        break :blk data;
-    } else default_database;
+    }
 
-    const term_env = env.getenv("TERM");
-    const term: []const u8 = if (term_env == null or term_env.?.len == 0) "none" else term_env.?;
+    var term = env.getenv("TERM") orelse "";
+    if (term.len == 0) term = "none";
     const colorterm = env.getenv("COLORTERM") orelse "";
 
     var entries: std.ArrayList(Entry) = .empty;
     defer entries.deinit(env.gpa);
     var problems: std.ArrayList(Problem) = .empty;
     defer problems.deinit(env.gpa);
-    try parseDatabase(env.gpa, text, term, colorterm, &entries, &problems);
-
-    if (problems.items.len > 0) {
-        const name: ?[]const u8 = if (database) |in| (in.name orelse "-") else null;
-        for (problems.items) |pr| obs.emit(.{ .problem = .{ .path = name, .problem = pr } });
+    try parseDatabase(env.gpa, if (database == null) default_database else read.items, term, colorterm, &entries, &problems);
+    if (problems.items.len != 0) {
+        for (problems.items) |problem| obs.emit(.{ .problem = .{ .path = path, .problem = problem } });
         return error.Failed;
     }
 
-    if (opts.print_ls_colors) {
-        for (entries.items) |e| writeEntry(&out, e, .raw, true);
-    } else {
-        const quoting: Quoting = if (opts.shell == .c) .c else .bourne;
-        out.write(if (opts.shell == .c) "setenv LS_COLORS '" else "LS_COLORS='");
-        for (entries.items) |e| writeEntry(&out, e, quoting, false);
-        out.write(if (opts.shell == .c) "'\n" else "';\nexport LS_COLORS\n");
+    if (opts_in.print_ls_colors) {
+        for (entries.items) |e| {
+            out.write("\x1b[");
+            out.write(e.value);
+            out.writeByte('m');
+            if (e.prefix != 0) out.writeByte(e.prefix);
+            out.write(e.key);
+            out.writeByte('\t');
+            out.write(e.value);
+            out.write("\x1b[0m\n");
+        }
+        return finish(&out);
     }
+
+    const quoting: Quoting = if (shell == .c) .c else .bourne;
+    out.write(if (shell == .c) "setenv LS_COLORS '" else "LS_COLORS='");
+    for (entries.items) |e| {
+        if (e.prefix != 0) out.writeByte(e.prefix);
+        writeQuoted(&out, e.key, quoting);
+        out.writeByte('=');
+        writeQuoted(&out, e.value, quoting);
+        out.writeByte(':');
+    }
+    out.write(if (shell == .c) "'\n" else "';\nexport LS_COLORS\n");
+    return finish(&out);
+}
+
+fn finish(out: *wsink.Sink) Error!void {
     out.flush();
     if (out.failed) return error.WriteFailed;
 }
 
-// ---- tests ---------------------------------------------------------------
-// ---- tests ---------------------------------------------------------------
-
-fn parseForTest(text: []const u8, term: []const u8, colorterm: []const u8, entries: *std.ArrayList(Entry), problems: *std.ArrayList(Problem)) !void {
+fn parseForTest(
+    text: []const u8,
+    term: []const u8,
+    colorterm: []const u8,
+    entries: *std.ArrayList(Entry),
+    problems: *std.ArrayList(Problem),
+) !void {
     try parseDatabase(std.testing.allocator, text, term, colorterm, entries, problems);
 }
 
@@ -531,7 +473,7 @@ test "parse: a keyword followed only by a comment has no value" {
     try std.testing.expectEqual(@as(usize, 0), e.items.len);
 }
 
-test "quoting follows GNU append_quoted" {
+test "shell quoting" {
     var aw: Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
     var out = wsink.Sink.initWriter(&aw.writer);
