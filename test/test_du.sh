@@ -88,6 +88,7 @@ run_cmp "-B 1x"             -B 1x $N
 run_cmp "-B empty"          -B '' $N
 run_cmp "-B 0"              -B 0 $N
 run_cmp "--block-size bad"  --block-size=zz $N
+run_cmp "block size past half of 64 bits" --apparent-size -B 9223372036854775808 $N
 run_cmp "--threshold bad"   --threshold=zz $N
 DU_BLOCK_SIZE=1M run_cmp "DU_BLOCK_SIZE=1M" $N
 DU_BLOCK_SIZE=human-readable run_cmp "DU_BLOCK_SIZE=hr" $N

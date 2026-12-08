@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `du`, `ls` and the other size printers no longer crash on a block size of
+  9223372036854775808 or more (`du --apparent-size -B 9223372036854775808`).
 - regex-zig 0.8.0 (no change in behaviour; its license is now
   LGPL-2.1-or-later with a library usage exception).
 - `--version` of `find`, `grep`, `sed`, `xargs`, `locate`, `updatedb` and

@@ -48,7 +48,7 @@ Two entry points: `run` writes the GNU text (or `--json`) to a writer; `walk` an
 
 - Algorithms follow GNU ls.c: entries are collected per directory, sorted with a stable merge sort (names compare bytewise, as in the C locale), and printed in columns using the same width search as GNU, including tab indentation and the quoted-name alignment space.
 - The long format column widths, the `total` line, the six-month `recent` rule for dates, the `?` placeholders for entries that cannot be examined, device numbers, symlink targets and `+` for entries carrying an ACL attribute follow GNU.
-- Quoting is a port of the gnulib quotearg algorithm (all ten styles, extra quoted characters for `-F` indicators and `:` in directory headings).
+- Quoting follows GNU's `--quoting-style` (all ten styles, extra quoted characters for `-F` indicators and `:` in directory headings).
 - `-R` detects directory cycles through the device and inode of each directory being listed (`not listing already-listed directory`).
 - Exit status is 0, 1 for minor problems (for example an unreadable subdirectory) and 2 for serious trouble (an unreadable command-line argument or a usage error).
 - Colours use the LS_COLORS grammar of GNU (including extension globs with case folding rules, `ln=target`, escape sequences, and the known-terminal fallback when LS_COLORS is unset). An unparsable value disables colour with `unparsable value for LS_COLORS environment variable`.

@@ -59,3 +59,7 @@ build, and our own tests. Not GNU source, and not the files being replaced.
 Whoever writes a replacement gets the sources without history, with the old file
 cut down to its public declarations and tests. This cannot rule out what a
 model remembers of GNU's code.
+
+Rewritten so far: `src/argmatch.zig`, `src/human.zig`, `src/quotearg.zig`.
+Their public declarations are unchanged. Their interface names (the option bits
+and error names of `human`) still follow gnulib's design.

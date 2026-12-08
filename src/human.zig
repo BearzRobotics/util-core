@@ -1,233 +1,199 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! Human-readable sizes and block-size specifications: ports of GNU
-//! gnulib's human_readable() and human_options() (coreutils 9.6 lib/human.c,
-//! consulted 2026-11-07) and of the part of xstrtoumax() they rely on.
-//! `readable` writes the C locale; `readableIn` groups digits for a locale.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! Human-readable sizes (`-h`, `--si`, `-B`), and the numbers with size
+//! suffixes that name a block size or a byte count.
+//!
+//! Written from the GNU coreutils manual ("Block size"), the SI and IEC
+//! prefixes, POSIX strtoul, the output of the installed programs (du, df, ls,
+//! dd, shred) around the rounding and unit boundaries, and the callers here.
+//!
+//! Sizes are computed with integers wide enough to be exact.
 
 const std = @import("std");
 const localedata = @import("localedata.zig");
-const fmt_float = @import("fmt_float.zig");
+const argmatch = @import("argmatch.zig");
+
+// Option bits for `readable`. The two lowest choose how to round.
 
 pub const ceiling: u32 = 0;
+
 pub const round_to_nearest: u32 = 1;
+
 pub const floor: u32 = 2;
+
+/// Group the digits and use the locale's decimal point.
 pub const group_digits: u32 = 4;
+
+/// Write "1" rather than "1.0".
 pub const suppress_point_zero: u32 = 8;
+
+/// Choose the largest unit that keeps the number below the base.
 pub const autoscale: u32 = 16;
+
+/// Units are powers of 1024 rather than of 1000.
 pub const base_1024: u32 = 32;
+
 pub const space_before_unit: u32 = 64;
+
+/// Write the unit's prefix letter.
 pub const si: u32 = 128;
+
+/// Write "B" after the prefix, or "iB" for a prefix of 1024.
 pub const b_suffix: u32 = 256;
 
 /// Longest text human_readable can produce.
 pub const longest = 48;
 
-const power_letter = [_]u8{ 0, 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y', 'R', 'Q' };
+const rounding_mask: u32 = 3;
 
-fn adjustValue(style: u32, value: f80) f80 {
-    if (style != round_to_nearest and value < 18446744073709551615.0) {
-        const u: u64 = @intFromFloat(value);
-        const uf: f80 = @floatFromInt(u);
-        return @floatFromInt(u + @intFromBool(style == ceiling and uf != value));
-    }
-    return value;
+/// kilo, mega, ... quetta.
+const prefixes = "KMGTPEZYRQ";
+
+/// Wide enough for any product of two u64 values and the scaling on top.
+const Wide = u256;
+
+fn divide(num: Wide, den: Wide, rounding: u32) Wide {
+    const q = num / den;
+    const r = num % den;
+    const up = switch (rounding) {
+        floor => false,
+        // A tie goes to the even neighbour.
+        round_to_nearest => r > den - r or (r == den - r and q & 1 == 1),
+        else => r != 0,
+    };
+    return q + @intFromBool(up);
 }
 
-fn fmtLong(buf: []u8, prec: usize, v: f80) []const u8 {
-    var fba_buf: [1024]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
-    const s = fmt_float.formatAllocLong(fba.allocator(), .{ .precision = prec, .conv = 'f' }, v) catch return "0";
-    @memcpy(buf[0..s.len], s);
-    return buf[0..s.len];
+/// A size ready to be written: whole part, perhaps one decimal, and the power
+/// of the base it is counted in.
+const Scaled = struct {
+    whole: Wide,
+    tenth: ?u8 = null,
+    power: usize,
+};
+
+/// Scale `num / den` units to the largest unit that fits. A quantity that is
+/// not a whole number of units to begin with (a rate) is never shown in the
+/// smallest unit, and keeps its decimal up to 100 instead of up to 10.
+fn scale(num: Wide, den: Wide, opts: u32, fractional: bool) Scaled {
+    const base: Wide = if (opts & base_1024 != 0) 1024 else 1000;
+    const rounding = opts & rounding_mask;
+
+    var power: usize = 0;
+    var unit = den;
+    while (power < prefixes.len and (num / base >= unit or (fractional and power == 0))) {
+        unit *= base;
+        power += 1;
+    }
+
+    while (true) {
+        if (power == 0 or num == 0) return .{ .whole = divide(num, unit, rounding), .power = power };
+
+        const tenths = divide(num * 10, unit, rounding);
+        if (tenths < @as(Wide, if (fractional) 1000 else 100)) {
+            const tenth: u8 = @intCast(tenths % 10);
+            const drop = tenth == 0 and opts & suppress_point_zero != 0;
+            return .{ .whole = tenths / 10, .tenth = if (drop) null else tenth, .power = power };
+        }
+
+        const whole = divide(num, unit, rounding);
+        if (whole < base or power == prefixes.len) return .{ .whole = whole, .power = power };
+        // Rounding reached the next unit: say it in that one.
+        unit *= base;
+        power += 1;
+    }
+}
+
+/// The unit a fixed block size is called by: the first power of the base that
+/// is not smaller than it.
+fn powerOf(block: u64, opts: u32) usize {
+    const base: Wide = if (opts & base_1024 != 0) 1024 else 1000;
+    var unit: Wide = 1;
+    var power: usize = 0;
+    while (unit < block and power < prefixes.len) : (power += 1) unit *= base;
+    return power;
+}
+
+fn writeUnit(w: *std.Io.Writer, power: usize, opts: u32) std.Io.Writer.Error!void {
+    const letter = opts & si != 0 and power > 0;
+    const byte = opts & b_suffix != 0;
+    if (!letter and !byte) return;
+    if (opts & space_before_unit != 0) try w.writeByte(' ');
+    if (letter) {
+        // SI writes kilo in lower case; the binary prefix is a capital.
+        const decimal_kilo = power == 1 and opts & base_1024 == 0;
+        try w.writeByte(if (decimal_kilo) 'k' else prefixes[power - 1]);
+        if (byte and opts & base_1024 != 0) try w.writeByte('i');
+    }
+    if (byte) try w.writeByte('B');
 }
 
 /// Format `n` (in units of `from_block`) in units of `to_block` into `buf`
 /// (at least `longest` bytes) and return the text.
 pub fn readable(n: u64, buf: []u8, opts: u32, from_block: u64, to_block: u64) []const u8 {
-    const style = opts & (round_to_nearest | floor | ceiling);
-    const base: u64 = if (opts & base_1024 != 0) 1024 else 1000;
-    var amt: u64 = 0;
-    var tenths: u64 = 0;
-    var rounding: u64 = 0;
-    var exponent: i32 = -1;
-    const exponent_max: i32 = power_letter.len - 1;
-
-    // The number is built right-to-left into `digits` ending at `psuffix`.
-    var tmp: [longest + 8]u8 = undefined;
-    const suffix_room = 4;
-    const psuffix: usize = tmp.len - suffix_room;
-    var p: usize = psuffix;
-
-    var integer = false;
-    if (to_block <= from_block) {
-        if (from_block % to_block == 0) {
-            const multiplier = from_block / to_block;
-            const m = @mulWithOverflow(n, multiplier);
-            if (m[1] == 0) {
-                amt = m[0];
-                tenths = 0;
-                rounding = 0;
-                integer = true;
-            }
-        }
-    } else if (from_block != 0 and to_block % from_block == 0) {
-        const divisor = to_block / from_block;
-        const r10 = (n % divisor) * 10;
-        const r2 = (r10 % divisor) * 2;
-        amt = n / divisor;
-        tenths = r10 / divisor;
-        rounding = if (r2 < divisor) @as(u64, @intFromBool(0 < r2)) else 2 + @as(u64, @intFromBool(divisor < r2));
-        integer = true;
-    }
-
-    if (!integer) {
-        const dto: f80 = @floatFromInt(to_block);
-        const from: f80 = @floatFromInt(from_block);
-        const nf: f80 = @floatFromInt(n);
-        var damt: f80 = nf * (from / dto);
-        var tb: [256]u8 = undefined;
-        var text: []const u8 = undefined;
-        if (opts & autoscale == 0) {
-            text = fmtLong(&tb, 0, adjustValue(style, damt));
-        } else {
-            var e: f80 = 1;
-            exponent = 0;
-            const basef: f80 = @floatFromInt(base);
-            while (true) {
-                e *= basef;
-                exponent += 1;
-                if (!(e * basef <= damt and exponent < exponent_max)) break;
-            }
-            damt /= e;
-            text = fmtLong(&tb, 1, adjustValue(style, damt));
-            const nonint: usize = 2;
-            const need = 1 + nonint + @as(usize, @intFromBool(opts & base_1024 == 0)) < text.len or
-                (opts & suppress_point_zero != 0 and text[text.len - 1] == '0');
-            if (need) {
-                var t2: [256]u8 = undefined;
-                text = fmtLong(&t2, 0, adjustValue(style, damt * 10) / 10);
-                @memcpy(tb[0..text.len], text);
-                text = tb[0..text.len];
-            }
-        }
-        p = psuffix - text.len;
-        @memcpy(tmp[p..][0..text.len], text);
-    } else {
-        if (opts & autoscale != 0) {
-            exponent = 0;
-            if (base <= amt) {
-                while (true) {
-                    const r10: u64 = (amt % base) * 10 + tenths;
-                    const r2: u64 = (r10 % base) * 2 + (rounding >> 1);
-                    amt /= base;
-                    tenths = r10 / base;
-                    rounding = if (r2 < base) @as(u64, @intFromBool(r2 + rounding != 0)) else 2 + @as(u64, @intFromBool(base < r2 + rounding));
-                    exponent += 1;
-                    if (!(base <= amt and exponent < exponent_max)) break;
-                }
-                if (amt < 10) {
-                    const bump = if (style == round_to_nearest) 2 < rounding + (tenths & 1) else (style == ceiling and 0 < rounding);
-                    if (bump) {
-                        tenths += 1;
-                        rounding = 0;
-                        if (tenths == 10) {
-                            amt += 1;
-                            tenths = 0;
-                        }
-                    }
-                    if (amt < 10 and (tenths != 0 or opts & suppress_point_zero == 0)) {
-                        p -= 1;
-                        tmp[p] = '0' + @as(u8, @intCast(tenths));
-                        p -= 1;
-                        tmp[p] = '.';
-                        tenths = 0;
-                        rounding = 0;
-                    }
-                }
-            }
-        }
-        const up = if (style == round_to_nearest) 5 < tenths + @as(u64, @intFromBool(0 < rounding + (amt & 1))) else (style == ceiling and 0 < tenths + rounding);
-        if (up) {
-            amt += 1;
-            if (opts & autoscale != 0 and amt == base and exponent < exponent_max) {
-                exponent += 1;
-                if (opts & suppress_point_zero == 0) {
-                    p -= 1;
-                    tmp[p] = '0';
-                    p -= 1;
-                    tmp[p] = '.';
-                }
-                amt = 1;
-            }
-        }
-        while (true) {
-            p -= 1;
-            tmp[p] = '0' + @as(u8, @intCast(amt % 10));
-            amt /= 10;
-            if (amt == 0) break;
-        }
-    }
-
-    var ps: usize = psuffix;
-    if (opts & si != 0) {
-        if (exponent < 0) {
-            exponent = 0;
-            var power: u64 = 1;
-            while (power < to_block) : (power *%= base) {
-                exponent += 1;
-                if (exponent == exponent_max) break;
-            }
-        }
-        if ((exponent != 0 or opts & b_suffix != 0) and opts & space_before_unit != 0) {
-            tmp[ps] = ' ';
-            ps += 1;
-        }
-        if (exponent != 0) {
-            tmp[ps] = if (opts & base_1024 == 0 and exponent == 1) 'k' else power_letter[@intCast(exponent)];
-            ps += 1;
-        }
-        if (opts & b_suffix != 0) {
-            if (opts & base_1024 != 0 and exponent != 0) {
-                tmp[ps] = 'i';
-                ps += 1;
-            }
-            tmp[ps] = 'B';
-            ps += 1;
-        }
-    }
-    const text = tmp[p..ps];
-    @memcpy(buf[0..text.len], text);
-    return buf[0..text.len];
+    return readableIn(n, buf, opts, from_block, to_block, null);
 }
 
 /// `readable`, and with `group_digits` asked for and a locale given, the
 /// whole digits grouped as it groups them. `buf` must hold `longest` bytes.
 pub fn readableIn(n: u64, buf: []u8, opts: u32, from_block: u64, to_block: u64, locale: ?localedata.Numeric) []const u8 {
-    const text = readable(n, buf, opts, from_block, to_block);
-    const l = locale orelse return text;
-    if (opts & group_digits == 0) return text;
-    var end: usize = 0;
-    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
-    var storage: [1024]u8 = undefined;
-    var fixed: std.heap.FixedBufferAllocator = .init(&storage);
-    var out: std.ArrayList(u8) = .empty;
-    l.writeGrouped(&out, fixed.allocator(), text[0..end]) catch return text;
-    var rest = text[end..];
-    if (rest.len > 0 and rest[0] == '.') {
-        out.appendSlice(fixed.allocator(), l.decimal_point) catch return text;
-        rest = rest[1..];
+    const num = @as(Wide, n) * from_block;
+    const den: Wide = to_block;
+    const size: Scaled = if (opts & autoscale != 0)
+        scale(num, den, opts, from_block % to_block != 0)
+    else
+        .{
+            .whole = divide(num, den, opts & rounding_mask),
+            .power = if (opts & si != 0) powerOf(to_block, opts) else 0,
+        };
+
+    if (opts & group_digits != 0) {
+        if (locale) |l| {
+            // A locale with long separators may not fit; then go without.
+            if (write(buf, size, opts, l)) |text| return text else |_| {}
+        }
     }
-    out.appendSlice(fixed.allocator(), rest) catch return text;
-    if (out.items.len > buf.len) return text;
-    @memcpy(buf[0..out.items.len], out.items);
-    return buf[0..out.items.len];
+    // `longest` bytes hold any size without separators.
+    return write(buf, size, opts, null) catch unreachable;
 }
 
-pub const StrtolError = enum { ok, overflow, invalid_suffix_char, invalid_suffix_char_with_overflow, invalid };
+fn write(buf: []u8, size: Scaled, opts: u32, locale: ?localedata.Numeric) error{ WriteFailed, OutOfMemory }![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    var digit_buf: [80]u8 = undefined;
+    const digits = digit_buf[0..std.fmt.printInt(&digit_buf, size.whole, 10, .lower, .{})];
+    var point: []const u8 = ".";
+    if (locale) |l| {
+        var space: [2048]u8 = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&space);
+        var grouped: std.ArrayList(u8) = .empty;
+        try l.writeGrouped(&grouped, fixed.allocator(), digits);
+        try w.writeAll(grouped.items);
+        if (l.decimal_point.len > 0) point = l.decimal_point;
+    } else try w.writeAll(digits);
+    if (size.tenth) |t| {
+        try w.writeAll(point);
+        try w.writeByte('0' + t);
+    }
+    try writeUnit(&w, size.power, opts);
+    return w.buffered();
+}
+
+pub const StrtolError = enum {
+    ok,
+
+    overflow,
+
+    invalid_suffix_char,
+
+    invalid_suffix_char_with_overflow,
+
+    invalid,
+};
 
 pub const Parsed = struct {
     err: StrtolError,
+
     value: u64 = 0,
+
     /// Offset just past the consumed text.
     end: usize = 0,
 };
@@ -237,176 +203,156 @@ pub fn strtoumax(s: []const u8, valid_suffixes: []const u8) Parsed {
     return strtoumaxBase(s, valid_suffixes, false);
 }
 
-/// Like strtoumax; `decimal` forces base 10 (no 0x / leading-zero octal).
-pub fn strtoumaxBase(s: []const u8, valid_suffixes: []const u8, decimal: bool) Parsed {
-    var i: usize = 0;
-    while (i < s.len and (s[i] == ' ' or (s[i] >= '\t' and s[i] <= '\r'))) i += 1;
-    if (i < s.len and s[i] == '-') return .{ .err = .invalid };
-    if (i < s.len and s[i] == '+') i += 1;
-    var base: u64 = 10;
-    if (!decimal and i < s.len and s[i] == '0') {
-        if (i + 2 < s.len and (s[i + 1] == 'x' or s[i + 1] == 'X') and std.ascii.isHex(s[i + 2])) {
-            base = 16;
-            i += 2;
-        } else base = 8;
+const Suffix = struct {
+    /// The multiplier is `base` to the `power`.
+    base: u64,
+    power: usize = 1,
+    len: usize = 1,
+};
+
+/// The suffix `text` starts with. With `second_letters`, a prefix letter may
+/// be followed by "iB" (1024, as without) or by "B" or "D" (1000).
+fn suffixAt(text: []const u8, second_letters: bool) ?Suffix {
+    switch (text[0]) {
+        'b' => return .{ .base = 512 },
+        'B' => return .{ .base = 1024 },
+        'c' => return .{ .base = 1 },
+        'w' => return .{ .base = 2 },
+        else => {},
     }
-    const digits_start = i;
-    var v: u64 = 0;
+    // Only these prefixes are also taken in lower case.
+    const letter = switch (text[0]) {
+        'k', 'm', 'g', 't' => std.ascii.toUpper(text[0]),
+        else => text[0],
+    };
+    const index = std.mem.indexOfScalar(u8, prefixes, letter) orelse return null;
+    var suffix: Suffix = .{ .base = 1024, .power = index + 1 };
+    if (second_letters) {
+        const rest = text[1..];
+        if (std.mem.startsWith(u8, rest, "iB")) {
+            suffix.len = 3;
+        } else if (rest.len > 0 and (rest[0] == 'B' or rest[0] == 'D')) {
+            suffix.base = 1000;
+            suffix.len = 2;
+        }
+    }
+    return suffix;
+}
+
+/// Like strtoumax; `decimal` forces base 10 (no 0x / leading-zero octal).
+///
+/// White space and a "+" may come first; a "-" is refused. A suffix named in
+/// `valid_suffixes` may stand without a number, meaning one of it, and "0"
+/// among them allows the two-letter forms ("kB", "KiB"). A value too large is
+/// returned as the largest u64.
+pub fn strtoumaxBase(s: []const u8, valid_suffixes: []const u8, decimal: bool) Parsed {
+    const max = std.math.maxInt(u64);
+    var i: usize = 0;
+    while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
+    if (i < s.len and s[i] == '+') i += 1;
+
+    var radix: u8 = 10;
+    if (!decimal and i < s.len and s[i] == '0') {
+        radix = 8;
+        // "0x" counts only with a digit after it; else it is "0" and "x".
+        if (i + 2 < s.len and (s[i + 1] == 'x' or s[i + 1] == 'X') and std.ascii.isHex(s[i + 2])) {
+            radix = 16;
+            i += 2;
+        }
+    }
+
+    const first_digit = i;
+    var value: u64 = 0;
     var overflow = false;
     while (i < s.len) : (i += 1) {
-        const c = s[i];
-        const d: u64 = if (c >= '0' and c <= '9') c - '0' else if (base == 16 and std.ascii.isHex(c)) (std.ascii.toLower(c) - 'a' + 10) else break;
-        if (d >= base) break;
-        const m = @mulWithOverflow(v, base);
-        const a = @addWithOverflow(m[0], d);
-        if (m[1] != 0 or a[1] != 0) overflow = true;
-        v = a[0];
+        const digit = std.fmt.charToDigit(s[i], radix) catch break;
+        const next = @as(u128, value) * radix + digit;
+        if (next > max) overflow = true;
+        value = @intCast(@min(next, max));
     }
-    if (i == digits_start) {
-        // No digits: a bare valid suffix means 1 * suffix.
-        if (i < s.len and std.mem.indexOfScalar(u8, valid_suffixes, s[i]) != null) {
-            v = 1;
-        } else return .{ .err = .invalid };
+
+    if (i == first_digit) {
+        if (i == s.len or std.mem.indexOfScalar(u8, valid_suffixes, s[i]) == null)
+            return .{ .err = .invalid };
+        value = 1;
     }
-    if (overflow) v = std.math.maxInt(u64);
-    var err: StrtolError = if (overflow) .overflow else .ok;
+
+    var junk = false;
     if (i < s.len) {
-        var sbase: u64 = 1024;
-        var width: usize = 1;
-        const c = s[i];
-        if (std.mem.indexOfScalar(u8, valid_suffixes, c) == null) {
-            return .{ .err = if (overflow) .invalid_suffix_char_with_overflow else .invalid_suffix_char, .value = v, .end = i };
+        const known = std.mem.indexOfScalar(u8, valid_suffixes, s[i]) != null;
+        const second_letters = std.mem.indexOfScalar(u8, valid_suffixes, '0') != null;
+        if (if (known) suffixAt(s[i..], second_letters) else null) |suffix| {
+            for (0..suffix.power) |_| {
+                const product = std.math.mul(u64, value, suffix.base) catch blk: {
+                    overflow = true;
+                    break :blk max;
+                };
+                value = product;
+            }
+            i += suffix.len;
         }
-        switch (c) {
-            'E', 'G', 'g', 'k', 'K', 'M', 'm', 'P', 'Q', 'R', 'T', 't', 'Y', 'Z' => {
-                if (std.mem.indexOfScalar(u8, valid_suffixes, '0') != null and i + 1 < s.len) {
-                    switch (s[i + 1]) {
-                        'i' => if (i + 2 < s.len and s[i + 2] == 'B') {
-                            width += 2;
-                        },
-                        'B', 'D' => {
-                            sbase = 1000;
-                            width += 1;
-                        },
-                        else => {},
-                    }
-                }
-            },
-            else => {},
-        }
-        const power: u32 = switch (c) {
-            'b', 'B', 'w' => 0,
-            'c' => 0,
-            'E' => 6,
-            'G', 'g' => 3,
-            'k', 'K' => 1,
-            'M', 'm' => 2,
-            'P' => 5,
-            'Q' => 10,
-            'R' => 9,
-            'T', 't' => 4,
-            'Y' => 8,
-            'Z' => 7,
-            else => return .{ .err = if (overflow) .invalid_suffix_char_with_overflow else .invalid_suffix_char, .value = v, .end = i },
-        };
-        var scales: [10]u64 = undefined;
-        var n_scales: usize = 0;
-        switch (c) {
-            'b' => {
-                scales[0] = 512;
-                n_scales = 1;
-            },
-            'B' => {
-                scales[0] = 1024;
-                n_scales = 1;
-            },
-            'w' => {
-                scales[0] = 2;
-                n_scales = 1;
-            },
-            else => {
-                while (n_scales < power) : (n_scales += 1) scales[n_scales] = sbase;
-            },
-        }
-        for (scales[0..n_scales]) |sc| {
-            const m = @mulWithOverflow(v, sc);
-            if (m[1] != 0) {
-                v = std.math.maxInt(u64);
-                err = .overflow;
-            } else v = m[0];
-        }
-        i += width;
-        if (i < s.len) {
-            return .{ .err = if (err == .overflow) .invalid_suffix_char_with_overflow else .invalid_suffix_char, .value = v, .end = i };
-        }
+        junk = i < s.len;
     }
-    return .{ .err = err, .value = v, .end = i };
+
+    const err: StrtolError = if (junk)
+        (if (overflow) .invalid_suffix_char_with_overflow else .invalid_suffix_char)
+    else if (overflow) .overflow else .ok;
+    return .{ .err = err, .value = value, .end = i };
 }
 
-pub const BlockSize = struct { opts: u32 = 0, size: u64 = 0, err: StrtolError = .ok };
+pub const BlockSize = struct {
+    opts: u32 = 0,
 
-fn default_block_size(posixly_correct: bool) u64 {
-    return if (posixly_correct) 512 else 1024;
-}
+    size: u64 = 0,
+
+    err: StrtolError = .ok,
+};
+
+/// The words a block size may be instead of a number, abbreviated or not.
+const formats = [_]argmatch.Entry{
+    .{ .name = "human-readable", .value = autoscale | si | base_1024 },
+    .{ .name = "si", .value = autoscale | si },
+};
+
+/// The suffixes of a block size. The lower case letters that are no
+/// multiplier are refused as suffixes rather than as numbers.
+const block_suffixes = "eEgGkKmMpPtTyYzZ0";
 
 /// GNU human_options. `spec` null means "use BLOCK_SIZE / BLOCKSIZE", which
 /// the caller passes in already resolved (`env_block_size`).
+///
+/// With `err` set, `opts` is empty and `size` is still usable, as a value
+/// from the environment is taken as far as it goes.
 pub fn options(spec: ?[]const u8, env_block_size: ?[]const u8, posixly_correct: bool) BlockSize {
-    var r: BlockSize = .{};
-    var s_opt = spec;
-    if (s_opt == null) s_opt = env_block_size;
-    if (s_opt == null) {
-        r.size = default_block_size(posixly_correct);
-    } else {
-        var s = s_opt.?;
-        if (s.len > 0 and s[0] == '\'') {
-            r.opts |= group_digits;
-            s = s[1..];
-        }
-        if (matchBlockSize(s)) |o| {
-            r.opts |= o;
-            r.size = 1;
-        } else {
-            const p = strtoumax(s, "eEgGkKmMpPtTyYzZ0");
-            if (p.err != .ok) {
-                r.opts = 0;
-                r.err = p.err;
-                r.size = p.value;
-            } else {
-                r.size = p.value;
-                // Walk to the first digit-less prefix: a suffix was present.
-                var k: usize = 0;
-                while (k <= s.len and (k >= s.len or !(s[k] >= '0' and s[k] <= '9'))) : (k += 1) {
-                    if (k == p.end) {
-                        r.opts |= si;
-                        if (s[p.end - 1] == 'B') r.opts |= b_suffix;
-                        if (s[p.end - 1] != 'B' or (p.end >= 2 and s[p.end - 2] == 'i')) r.opts |= base_1024;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    if (r.size == 0) {
-        r.size = default_block_size(posixly_correct);
-        r.err = .invalid;
-    }
-    return r;
-}
+    const default: u64 = if (posixly_correct) 512 else 1024;
+    var text = spec orelse env_block_size orelse return .{ .size = default };
 
-fn matchBlockSize(s: []const u8) ?u32 {
-    // argmatch over {"human-readable", "si"}: exact or unique prefix.
-    if (s.len == 0) return null;
-    const names = [_][]const u8{ "human-readable", "si" };
-    const vals = [_]u32{ autoscale + si + base_1024, autoscale + si };
-    var found: ?usize = null;
-    for (names, 0..) |n, i| {
-        if (std.mem.eql(u8, n, s)) return vals[i];
-        if (std.mem.startsWith(u8, n, s)) {
-            if (found == null) found = i else return null;
-        }
+    var grouping: u32 = 0;
+    if (std.mem.startsWith(u8, text, "'")) {
+        grouping = group_digits;
+        text = text[1..];
     }
-    return if (found) |f| vals[f] else null;
+
+    switch (argmatch.match(text, &formats)) {
+        .ok => |opts| return .{ .opts = opts | grouping, .size = 1 },
+        .invalid, .ambiguous => {},
+    }
+
+    const number = strtoumax(text, block_suffixes);
+    if (number.value == 0) return .{ .size = default, .err = .invalid };
+    if (number.err != .ok) return .{ .size = number.value, .err = number.err };
+
+    var opts = grouping;
+    // A unit without a count ("K", "MB") is also written after each size.
+    for (text) |c| {
+        if (std.ascii.isDigit(c)) break;
+    } else {
+        opts |= si;
+        const bytes = std.mem.endsWith(u8, text, "B");
+        if (bytes) opts |= b_suffix;
+        if (!bytes or std.mem.endsWith(u8, text, "iB")) opts |= base_1024;
+    }
+    return .{ .opts = opts, .size = number.value };
 }
 
 test "readable" {
@@ -416,4 +362,31 @@ test "readable" {
     try t.expectEqualStrings("12", readable(12, &buf, 0, 1, 1));
     try t.expectEqualStrings("2", readable(2048, &buf, 0, 1, 1024));
     try t.expectEqualStrings("1.5M", readable(1572864, &buf, autoscale | si | base_1024, 1, 1));
+}
+
+test "readable rounding and units" {
+    var buf: [longest]u8 = undefined;
+    const t = std.testing;
+    const h = autoscale | si | base_1024;
+    try t.expectEqualStrings("1023K", readable(1023 * 1024, &buf, h, 1, 1));
+    try t.expectEqualStrings("1.0M", readable(1023 * 1024 + 1, &buf, h, 1, 1));
+    try t.expectEqualStrings("10K", readable(10 * 1024 - 1, &buf, h, 1, 1));
+    try t.expectEqualStrings("16E", readable(std.math.maxInt(u64), &buf, h, 1, 1));
+    const dd = autoscale | round_to_nearest | space_before_unit | si | b_suffix;
+    try t.expectEqualStrings("1.2 GiB", readable(5 << 28, &buf, dd | base_1024, 1, 1));
+    try t.expectEqualStrings("0 B", readable(0, &buf, dd, 1, 1));
+    // A rate: bytes in 1000000001 nanoseconds.
+    try t.expectEqualStrings("0 kB", readable(0, &buf, dd, 1_000_000_000, 1_000_000_001));
+    try t.expectEqualStrings("0.4 kB", readable(400, &buf, dd, 1_000_000_000, 1_000_000_001));
+    try t.expectEqualStrings("10.4 kB", readable(10400, &buf, dd, 1_000_000_000, 1_000_000_001));
+    // Block sizes at and beyond half the range of a u64.
+    try t.expectEqualStrings("1", readable(std.math.maxInt(i64), &buf, 0, 1, std.math.maxInt(u64)));
+}
+
+test "block sizes" {
+    const t = std.testing;
+    try t.expectEqual(BlockSize{ .opts = si | b_suffix, .size = 1000 }, options("kB", null, false));
+    try t.expectEqual(BlockSize{ .opts = si | b_suffix | base_1024, .size = 1024 }, options("KiB", null, false));
+    try t.expectEqual(BlockSize{ .size = 512, .err = .invalid }, options(null, "0", true));
+    try t.expectEqual(BlockSize{ .size = 1, .err = .invalid_suffix_char }, options("'1x", null, false));
 }

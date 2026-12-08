@@ -299,9 +299,9 @@ fn outStrPad(out: *Sink, f: Flags, text: []const u8) void {
     padStr(out, ff, text);
 }
 
-/// Write `name` in the QUOTING_STYLE in use, as gnulib quotearg (the port ls
-/// uses). Escaping can make a name several
-/// times as long, so the writer must not have a fixed size.
+/// Write `name` in the QUOTING_STYLE in use.
+/// Escaping can make a name several times as long, so the writer must not
+/// have a fixed size.
 fn quoteName(s: *Ctx, name: []const u8, w: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!void {
     var style: quotearg.Style = .shell_escape_always;
     for (quotearg.style_names, quotearg.style_values) |known, value| {
