@@ -31,6 +31,8 @@ pub const mode = @import("mode.zig");
 pub const fileinfo = @import("fileinfo.zig");
 /// JSON string output helpers for the `--json` modes.
 pub const json = @import("json.zig");
+/// The file names of `--json-in`.
+pub const jsonin = @import("jsonin.zig");
 /// File system usage as data and its `--json` form.
 pub const fsusage = @import("fsusage.zig");
 /// Disk usage per path as data and its `--json` form.

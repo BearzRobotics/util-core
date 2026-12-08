@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--json-in` (not in GNU) on `rm`, `cp`, `mv`, `stat`, `du`, `wc`, `touch`,
+  `shred` and the checksum tools takes the files from JSON records on standard
+  input: `find . -name '*.o' -json | rm --json-in`. Input is never read as
+  JSON without it, and one bad record means nothing is done.
 - `ls`, `dir`, `vdir`, `du` and `df` take `--json=lines`: one object per line
   with no array, so a reader need not wait for the end.
 - `--json` records of files (`ls`, `dir`, `vdir`, `find -json`, `stat`, `du`,

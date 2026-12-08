@@ -42,6 +42,9 @@ Move (rename) files.
 
 `--exchange` says why it failed where GNU 9.7 does not: `No such file or directory` for a missing name (GNU: `Unknown error -1`), and `one is inside the other` for a directory and its subdirectory (GNU: `Operation not supported`).
 
+--json-in
+: Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU mv. A `path` containing U+FFFD with no `path_bytes` is refused. The destination directory must be given with `-t`.
+
 # EXIT STATUS
 
 | Status | Meaning |

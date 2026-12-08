@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const copy = @import("../copy.zig");
@@ -90,7 +91,9 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     var parents_option = false;
     var remove_trailing_slashes = false;
 
+    var json_in = false;
     var p = getopt.Parser.init(ctx, "abdfHilLnprst:uvxPRS:TZ", &.{
+        .{ .name = "json-in", .id = 1190 },
         .{ .name = "archive", .id = 'a' },
         .{ .name = "attributes-only", .id = 1100 },
         .{ .name = "backup", .arg = .optional, .id = 1101 },
@@ -236,6 +239,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
                 make_backups = true;
                 backup_suffix = o.arg.?;
             },
+            1190 => json_in = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
@@ -264,7 +268,14 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     }
     if (x.recursive) x.copy_as_regular = copy_contents;
 
-    const operands = p.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    if (json_in and target_directory == null) {
+        cli.warn(ctx, "--json-in needs a target directory: give it with -t", .{});
+        return usageFail(ctx);
+    }
+    const operands = if (json_in) held.read(ctx, p.operands.items, true) orelse return 1 else p.operands.items;
+    if (json_in and operands.len == 0) return 0;
     var n_files = operands.len;
     var new_dst = false;
     var tgt: ?[]const u8 = target_directory;

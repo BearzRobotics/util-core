@@ -68,6 +68,9 @@ Estimate file space usage.
 --json[=lines]
 : Print one JSON array with one object per line du would print (`path`, `size` in bytes, `inodes`, `time`, `total`). The `total` record names no file. A path that is not valid UTF-8 comes with `path_bytes`, its bytes in hexadecimal. Cannot be combined with `-h`, `--si`, `-k`, `-m`, `-B`, `-0` or `--time-style`. Not in GNU du. With `=lines` the same objects come one per line with no array around them, each as soon as it is known.
 
+--json-in
+: Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU du. It cannot be combined with `--files0-from`.
+
 # EXIT STATUS
 
 | Status | Meaning |

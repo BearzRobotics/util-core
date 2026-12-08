@@ -6,6 +6,7 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const wc = @import("../lib/wc.zig");
 const getopt = @import("../getopt.zig");
 const argmatch = @import("../argmatch.zig");
@@ -14,6 +15,7 @@ const id_debug = 'D';
 const id_json = 2000;
 
 const longs = [_]getopt.Long{
+    .{ .name = "json-in", .id = 1190 },
     .{ .name = "bytes", .id = 'c' },
     .{ .name = "chars", .id = 'm' },
     .{ .name = "lines", .id = 'l' },
@@ -39,6 +41,7 @@ pub fn main(ctx: cli.Context) u8 {
     var opts: wc.Options = .{};
     var files0: ?[]const u8 = null;
 
+    var json_in = false;
     var parser = getopt.Parser.init(ctx, "clLmw", &longs);
     defer parser.deinit();
     parser.ext_min = id_json;
@@ -63,12 +66,20 @@ pub fn main(ctx: cli.Context) u8 {
             // nothing to choose here.
             id_debug => {},
             id_json => opts.json = true,
+            1190 => json_in = true,
             getopt.help_id => return help(ctx),
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
         },
     };
-    const operands = parser.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    if (json_in and files0 != null) {
+        cli.warn(ctx, "--json-in cannot be combined with --files0-from", .{});
+        return 1;
+    }
+    const operands = if (json_in) held.read(ctx, parser.operands.items, false) orelse return 1 else parser.operands.items;
+    if (json_in and operands.len == 0) return 0;
 
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
@@ -225,7 +236,8 @@ fn help(ctx: cli.Context) u8 {
         "                           standard input\n" ++
         "      --total=WHEN       when to print a line with total counts: auto,\n" ++
         "                           always, only or never\n" ++
-        "      --json             print one JSON object per input (not in GNU)\n")) 0 else 1;
+        "      --json             print one JSON object per input (not in GNU)\n" ++
+        "      --json-in          take the files from JSON on standard input (not in GNU)\n")) 0 else 1;
 }
 
 fn oom(ctx: cli.Context) u8 {

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const getopt = @import("../getopt.zig");
 const shred = @import("../lib/shred.zig");
 const human = @import("../human.zig");
@@ -26,7 +27,9 @@ fn usageFail(ctx: cli.Context) u8 {
 pub fn main(ctx: cli.Context) u8 {
     var o: shred.Options = .{};
     var random_source: ?[]const u8 = null;
+    var json_in = false;
     var p = getopt.Parser.init(ctx, "fn:s:uvxz", &.{
+        .{ .name = "json-in", .id = 1190 },
         .{ .name = "exact", .id = 'x' },
         .{ .name = "force", .id = 'f' },
         .{ .name = "iterations", .arg = .required, .id = 'n' },
@@ -83,12 +86,16 @@ pub fn main(ctx: cli.Context) u8 {
             'v' => o.verbose = true,
             'x' => o.exact = true,
             'z' => o.zero_fill = true,
+            1190 => json_in = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
         },
     };
-    const files = p.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    const files = if (json_in) held.read(ctx, p.operands.items, true) orelse return 1 else p.operands.items;
+    if (json_in and files.len == 0) return 0;
     if (files.len == 0) {
         cli.warn(ctx, "missing file operand", .{});
         return usageFail(ctx);

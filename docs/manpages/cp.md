@@ -57,6 +57,9 @@ Copy files and directories.
   symbolic link that appears at a destination file after cp examined it is not
   written through, and is reported as such.
 
+--json-in
+: Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU cp. A `path` containing U+FFFD with no `path_bytes` is refused. The destination directory must be given with `-t`.
+
 # EXIT STATUS
 
 | Status | Meaning |

@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const stat = @import("../lib/stat.zig");
@@ -49,7 +50,9 @@ pub fn main(ctx: cli.Context) u8 {
     var follow = false;
     var as_json = false;
 
+    var json_in = false;
     var p = getopt.Parser.init(ctx, "c:fLt", &.{
+        .{ .name = "json-in", .id = 1190 },
         .{ .name = "dereference", .id = 'L' },
         .{ .name = "file-system", .id = 'f' },
         .{ .name = "format", .arg = .required, .id = 'c' },
@@ -86,6 +89,7 @@ pub fn main(ctx: cli.Context) u8 {
                     return 1;
                 }
             },
+            1190 => json_in = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
@@ -112,7 +116,10 @@ pub fn main(ctx: cli.Context) u8 {
             }
         }
     }
-    const files = p.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    const files = if (json_in) held.read(ctx, p.operands.items, false) orelse return 1 else p.operands.items;
+    if (json_in and files.len == 0) return 0;
     if (files.len == 0) {
         getopt.usageError(ctx, "missing operand", .{});
         return 1;

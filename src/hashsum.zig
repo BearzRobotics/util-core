@@ -16,6 +16,7 @@
 const std = @import("std");
 const numparse = @import("numparse.zig");
 const cli = @import("cli.zig");
+const jsonin = @import("jsonin.zig");
 const hash = @import("hash.zig");
 const Io = std.Io;
 const lib = @import("lib/hashsum.zig");
@@ -28,7 +29,7 @@ const alg_names = lib.alg_names;
 const long_names = [_][]const u8{
     "algorithm", "base64", "binary", "check", "debug", "help", "ignore-missing", "length", "quiet", "raw", //  0-9
     "status", "strict", "tag", "text", "untagged", "version", "warn", "zero", //  10-17
-    "json", //  18
+    "json", "json-in", //  18-19
 };
 
 pub fn main(ctx: cli.Context, tool: Tool) u8 {
@@ -40,6 +41,7 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
 
     var i: usize = 0;
     var only_operands = false;
+    var json_in = false;
     while (i < ctx.args.len) : (i += 1) {
         const a: []const u8 = ctx.args[i];
         if (only_operands or a.len < 2 or a[0] != '-') {
@@ -115,6 +117,7 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
                 15 => return if (cli.printVersion(ctx)) 0 else 1,
                 16 => cfg.warn = true,
                 17 => cfg.zero = true,
+                19 => json_in = true,
                 else => cfg.json = true,
             }
             continue;
@@ -203,6 +206,18 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
     if (cfg.check and !cfg.algo.isDigest() and cfg.algo_given) {
         cli.warn(ctx, "--check is not supported with --algorithm={{bsd,sysv,crc,crc32b}}", .{});
         return 1;
+    }
+
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    if (json_in) {
+        if (cfg.check) {
+            cli.warn(ctx, "--json-in cannot be combined with --check", .{});
+            return 1;
+        }
+        const names = held.read(ctx, files.items, false) orelse return 1;
+        if (names.len == 0) return 0;
+        files.appendSlice(ctx.gpa, names) catch return oom(ctx);
     }
 
     // Without operands, generating reads standard input unnamed; checking
@@ -341,6 +356,7 @@ fn help(ctx: cli.Context, tool: Tool) u8 {
         "  -w, --warn            warn about improperly formatted checksum lines\n\n" ++
         "{s}" ++ // --debug
         "      --json        print the result as JSON (not in GNU)\n" ++
+        "      --json-in     take the files from JSON on standard input (not in GNU)\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n" ++
         "{s}", .{

@@ -16,6 +16,7 @@ test {
     _ = @import("fileinfo.zig");
     _ = @import("localedata.zig");
     _ = @import("json.zig");
+    _ = @import("jsonin.zig");
     _ = @import("fsusage.zig");
     _ = @import("diskusage.zig");
     _ = @import("wordcount.zig");

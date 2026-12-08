@@ -24,6 +24,7 @@ If you specify more than one of -i, -f, -n, only the final one takes effect.
   -v, --verbose                explain what is being done
   -Z, --context                set SELinux security context of destination
                                  file to default type
+      --json-in       take the files from JSON on standard input (not in GNU)
       --help        display this help and exit
       --version     output version information and exit
 

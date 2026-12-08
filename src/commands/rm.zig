@@ -7,11 +7,12 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const rm = @import("../lib/rm.zig");
 const sys = @import("../sys.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "force", "interactive", "one-file-system", "no-preserve-root", "preserve-root", "recursive", "dir", "verbose", "help", "version" };
+const long_names = [_][]const u8{ "force", "interactive", "one-file-system", "no-preserve-root", "preserve-root", "recursive", "dir", "verbose", "help", "version", "json-in" };
 
 const Interactive = rm.Interactive;
 const Config = rm.Options;
@@ -26,6 +27,7 @@ pub fn main(ctx: cli.Context) u8 {
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(ctx.gpa);
     var only_operands = false;
+    var json_in = false;
     for (ctx.args) |a_z| {
         const a: []const u8 = a_z;
         if (only_operands or a.len < 2 or a[0] != '-') {
@@ -90,6 +92,7 @@ pub fn main(ctx: cli.Context) u8 {
                 6 => cfg.dirs = true,
                 7 => cfg.verbose = true,
                 8 => return help(ctx),
+                10 => json_in = true,
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -118,6 +121,13 @@ pub fn main(ctx: cli.Context) u8 {
                 return 1;
             },
         };
+    }
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    if (json_in) {
+        const names = held.read(ctx, files.items, true) orelse return 1;
+        if (names.len == 0) return 0;
+        files.appendSlice(ctx.gpa, names) catch return 1;
     }
     if (files.items.len == 0) {
         if (cfg.force) return 0;
@@ -201,5 +211,5 @@ fn kindWords(kind: Io.File.Kind, size: u64) []const u8 {
 }
 
 fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: rm [OPTION]... [FILE]...\nRemove (unlink) the FILE(s).\n\n  -f, --force           ignore nonexistent files and arguments, never prompt\n  -i                    prompt before every removal\n  -I                    prompt once before removing more than three files, or\n                          when removing recursively; less intrusive than -i,\n                          while still giving protection against most mistakes\n      --interactive[=WHEN]  prompt according to WHEN: never, once (-I), or\n                          always (-i); without WHEN, prompt always\n      --one-file-system  when removing a hierarchy recursively, skip any\n                          directory that is on a file system different from\n                          that of the corresponding command line argument\n      --no-preserve-root  do not treat '/' specially\n      --preserve-root[=all]  do not remove '/' (default);\n                              with 'all', reject any command line argument\n                              on a separate device from its parent\n  -r, -R, --recursive   remove directories and their contents recursively\n  -d, --dir             remove empty directories\n  -v, --verbose         explain what is being done\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
+    return if (cli.writeStdout(ctx.io, "Usage: rm [OPTION]... [FILE]...\nRemove (unlink) the FILE(s).\n\n  -f, --force           ignore nonexistent files and arguments, never prompt\n  -i                    prompt before every removal\n  -I                    prompt once before removing more than three files, or\n                          when removing recursively; less intrusive than -i,\n                          while still giving protection against most mistakes\n      --interactive[=WHEN]  prompt according to WHEN: never, once (-I), or\n                          always (-i); without WHEN, prompt always\n      --one-file-system  when removing a hierarchy recursively, skip any\n                          directory that is on a file system different from\n                          that of the corresponding command line argument\n      --no-preserve-root  do not treat '/' specially\n      --preserve-root[=all]  do not remove '/' (default);\n                              with 'all', reject any command line argument\n                              on a separate device from its parent\n  -r, -R, --recursive   remove directories and their contents recursively\n  -d, --dir             remove empty directories\n  -v, --verbose         explain what is being done\n      --json-in       take the files from JSON on standard input (not in GNU)\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
 }

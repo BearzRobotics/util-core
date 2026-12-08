@@ -37,6 +37,9 @@ Remove files or directories.
 --help, --version
 : Print help or version and exit.
 
+--json-in
+: Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU rm. A `path` containing U+FFFD with no `path_bytes` is refused. Questions (`-i`, `-I`) find standard input used up and are answered no. A directory listed before its contents needs `-r`, and `-f` to be quiet about what is then gone.
+
 # EXIT STATUS
 
 | Status | Meaning |

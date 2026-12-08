@@ -40,6 +40,9 @@ Count lines, words and bytes (default) of each FILE, or of standard input, and p
 --json
 : Print one JSON object per input and, with more than one input, a last object with `total: true`; only the selected counts are present. `file` is the operand and `path` the file it names (null for standard input and the total), with `path_bytes` when that is not valid UTF-8. Not in GNU wc.
 
+--json-in
+: Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU wc. It cannot be combined with `--files0-from`.
+
 # EXIT STATUS
 
 | Status | Meaning |

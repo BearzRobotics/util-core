@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const tzmod = @import("../tz.zig");
@@ -34,7 +35,9 @@ pub fn main(ctx: cli.Context) u8 {
     var zone = tzmod.load(gpa, ctx.io, tz_env);
     defer zone.deinit();
 
+    var json_in = false;
     var p = getopt.Parser.init(ctx, "acd:fhmr:t:", &.{
+        .{ .name = "json-in", .id = 1190 },
         .{ .name = "time", .arg = .required, .id = 1100 },
         .{ .name = "no-create", .id = 'c' },
         .{ .name = "date", .arg = .required, .id = 'd' },
@@ -77,6 +80,7 @@ pub fn main(ctx: cli.Context) u8 {
                 }
                 change_times |= if (found.? < 3) ch_atime else ch_mtime;
             },
+            1190 => json_in = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
@@ -156,7 +160,10 @@ pub fn main(ctx: cli.Context) u8 {
         }
     }
 
-    const files = p.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    const files = if (json_in) held.read(ctx, p.operands.items, true) orelse return 1 else p.operands.items;
+    if (json_in and files.len == 0) return 0;
     if (files.len == 0) {
         getopt.usageError(ctx, "missing file operand", .{});
         return 1;

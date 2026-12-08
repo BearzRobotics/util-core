@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
 const copy = @import("../copy.zig");
@@ -52,7 +53,9 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     var target_directory: ?[]const u8 = null;
     var no_target_directory = false;
 
+    var json_in = false;
     var p = getopt.Parser.init(ctx, "bfint:uvS:TZ", &.{
+        .{ .name = "json-in", .id = 1190 },
         .{ .name = "backup", .arg = .optional, .id = 'b' },
         .{ .name = "context", .id = 'Z' },
         .{ .name = "debug", .id = 1100 },
@@ -115,13 +118,21 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
                 backup_suffix = o.arg.?;
             },
             'Z' => {},
+            1190 => json_in = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
         },
     };
     x.exchange = exchange;
-    var operands = p.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    if (json_in and target_directory == null) {
+        cli.warn(ctx, "--json-in needs a target directory: give it with -t", .{});
+        return usageFail(ctx);
+    }
+    var operands = if (json_in) held.read(ctx, p.operands.items, true) orelse return 1 else p.operands.items;
+    if (json_in and operands.len == 0) return 0;
     var n_files = operands.len;
     if (n_files <= @intFromBool(target_directory == null)) {
         if (n_files == 0) {

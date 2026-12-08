@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const jsonin = @import("../jsonin.zig");
 const jsonout = @import("../json.zig");
 const getopt = @import("../getopt.zig");
 const sys = @import("../sys.zig");
@@ -207,7 +208,9 @@ fn realMain(s: *S) u8 {
         s.block_size = bs.size;
     }
 
+    var json_in = false;
     var p = getopt.Parser.init(ctx, "0aAbd:chHklmst:xB:DLPSX:", &.{
+        .{ .name = "json-in", .id = 1190 },
         .{ .name = "all", .id = 'a' },
         .{ .name = "apparent-size", .id = 'A' },
         .{ .name = "block-size", .arg = .required, .id = 'B' },
@@ -398,6 +401,7 @@ fn realMain(s: *S) u8 {
                     }
                 }
             },
+            1190 => json_in = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
@@ -475,7 +479,14 @@ fn realMain(s: *S) u8 {
         }
     }
 
-    const operands = p.operands.items;
+    var held: jsonin.Held = .{};
+    defer held.deinit();
+    if (json_in and files_from != null) {
+        cli.warn(ctx, "--json-in cannot be combined with --files0-from", .{});
+        return usageFail(ctx);
+    }
+    const operands = if (json_in) held.read(ctx, p.operands.items, false) orelse return 1 else p.operands.items;
+    if (json_in and operands.len == 0) return 0;
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(ctx.gpa);
     var files0_data: ?[]u8 = null;

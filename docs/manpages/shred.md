@@ -40,6 +40,9 @@ Overwrite a file to hide its contents, and optionally delete it.
   warning on standard error before removing it. GNU says nothing. The exit
   status is GNU's.
 
+--json-in
+: Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU shred. A `path` containing U+FFFD with no `path_bytes` is refused.
+
 # EXIT STATUS
 
 | Status | Meaning |

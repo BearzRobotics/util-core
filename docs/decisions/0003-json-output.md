@@ -147,12 +147,13 @@ docs/compatibility/tree.md. Verified: `test/test_tree.sh` 741/741 (657 before).
   `name_bytes`/`path_bytes` (convention 5 of decision 0007). `link_target`,
   `file` and `dir` have no such twin: act on `path`.
 
-## Reading JSON: `--json-in` (design, 2026-12-07; not built yet)
+## Reading JSON: `--json-in` (2026-12-07)
 
 Maintainer: no program guesses that its input is JSON; the flag is needed.
 These rules were also given to util-terminal.
 
-- For commands that take file names. Records come from standard input, as one
+- For commands that take file names: rm, cp, mv, stat, du, wc, touch, shred
+  and the checksum tools (`src/jsonin.zig`, test/test_json_in.sh). Records come from standard input, as one
   array or one object per line.
 - The file is `path_bytes` if the record has it, else `path`; other keys are
   ignored. Records with `"total":true` are skipped. Any other record without a
