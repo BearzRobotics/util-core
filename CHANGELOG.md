@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `pr` no longer loops forever when a column is too narrow for the first
+  character of a line (GNU does).
 - Accounts that are not in `/etc/passwd` and `/etc/group` (LDAP and the like)
   are found through nscd, nsncd or unscd when one is running: `ls`, `stat`,
   `find`, `tree`, `whoami`, `logname`, `chroot`, `install` and `updatedb`.

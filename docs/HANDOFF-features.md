@@ -39,6 +39,14 @@ the next release, move dkman to it.
       to do: chmod, chown, chgrp in util-unix)
 - [ ] release, then dkman
 
+## Seen while rewriting, kept as before
+
+- `csplit`: a standard output write error is lost (status 0) when `/re/ {*}`
+  runs out of matches; GNU reports it. Running out of memory while reading
+  exits 1 with no message. `-b %#.3o` gives `0001`, GNU `001`.
+- The `locale` quoting style prints ASCII quotes in UTF-8 locales; GNU prints
+  curly ones.
+
 ## util-core
 
 - [x] `wc --files0-from`, `--total`

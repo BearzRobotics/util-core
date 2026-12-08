@@ -60,6 +60,9 @@ Whoever writes a replacement gets the sources without history, with the old file
 cut down to its public declarations and tests. This cannot rule out what a
 model remembers of GNU's code.
 
-Rewritten so far: `src/argmatch.zig`, `src/human.zig`, `src/quotearg.zig`.
-Their public declarations are unchanged. Their interface names (the option bits
-and error names of `human`) still follow gnulib's design.
+Rewritten so far: `src/argmatch.zig`, `src/human.zig`, `src/quotearg.zig`,
+`src/lib/csplit.zig`, `src/lib/pr.zig`. Their public declarations are
+unchanged, and some names in them still follow GNU's design: the option bits and
+error names of `human`, many fields of `pr.Options` (`storing_columns`,
+`print_across_flag`, ...) and some of csplit's. Renaming those changes the
+library API.

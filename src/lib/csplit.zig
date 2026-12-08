@@ -1,59 +1,67 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-//! csplit library — split a file into sections determined by context lines
-//! (decision 0004). Argument parsing (including the pattern operands and the
-//! --suffix-format check) and the GNU diagnostics are in
-//! src/commands/csplit.zig.
-//! Reference: GNU coreutils manual "csplit invocation" (9.7); POSIX.1-2024
-//! csplit.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! The engine of `csplit`: cuts one input into numbered files at line numbers
+//! and at lines matching regular expressions.
 //!
-//! The control flow of GNU csplit.c (coreutils 9.6 sources, consulted
-//! 2026-11-07) is kept, including its order of side effects: output files are
-//! created as each piece starts, the byte count of a piece is printed when it
-//! is closed (also for the piece being written when an error stops the run),
-//! and files created so far are removed on error unless -k is given. The whole
-//! input is read into memory and indexed by line instead of being buffered in
-//! 8 KiB blocks, which does not change observable behaviour.
+//! The whole input is read first and indexed by line, so that every pattern is
+//! a matter of arithmetic on line numbers: a piece is a run of whole lines,
+//! and a negative offset needs no look-behind buffer.
+//!
+//! Sources: POSIX.1-2024 `csplit`, the GNU coreutils manual and man page for
+//! `csplit`, C `printf` for the suffix format, and the observed behaviour of
+//! the installed programs. No GNU source code was used.
 
 const std = @import("std");
 const rx = @import("../regexutil.zig");
-const Io = std.Io;
 const common = @import("common.zig");
-const wsink = @import("wsink.zig");
 const posixre = @import("../posixre.zig");
+const Io = std.Io;
 
 pub const Env = common.Env;
 
 pub const Control = struct {
     offset: i64 = 0,
+
     lines_required: i64 = 0,
+
     repeat: i64 = 0,
+
     /// Index of the pattern operand, for diagnostics (into `Options.args`).
     argnum: usize = 0,
+
     repeat_forever: bool = false,
+
     ignore: bool = false,
+
     regexpr: bool = false,
+
     re: ?posixre.Compiled = null,
 };
-
-const Line = struct { start: usize, len: usize };
 
 pub const Options = struct {
     /// The pattern operands as given (index 0 is the input file name); only
     /// used to quote the offending pattern in events.
     args: []const []const u8,
+
     /// Parsed patterns, in order.
     controls: []Control,
+
     prefix: []const u8 = "xx",
+
     /// --suffix-format (already validated); null: zero-padded decimal.
     suffix_format: ?[]const u8 = null,
+
     /// -n: minimum digits of the default suffix.
     digits: usize = 2,
+
     /// -s/-q: do not print the byte counts.
     suppress_count: bool = false,
+
     /// -k: keep the files created so far when an error stops the run.
     keep_files: bool = false,
+
     /// -z: remove empty output files.
     elide_empty_files: bool = false,
+
     /// --suppress-matched.
     suppress_matched: bool = false,
 };
@@ -63,453 +71,429 @@ pub const Options = struct {
 pub const Event = union(enum) {
     /// The input is a directory: GNU fails on the first read.
     read_error_directory,
+
     /// Reading the input failed.
     read_error,
+
     create_failed: struct { name: []const u8, err: anyerror },
+
     write_error: []const u8,
+
     delete_failed: struct { name: []const u8, err: anyerror },
+
     /// `text` is the pattern operand (or the line number); `repetition` 0 means none.
     line_out_of_range: struct { text: []const u8, repetition: i64 },
+
     match_not_found: struct { text: []const u8, repetition: i64 },
+
     memory_exhausted,
 };
+
 pub const Observer = common.Observer(Event);
 
 pub const Result = struct {
     /// Process exit status the run ended with (0 or 1).
     status: u8 = 0,
+
     /// Writing the byte counts to the caller's writer failed (only
     /// reported when the run otherwise ended normally, as before).
     stdout_failed: bool = false,
 };
 
-/// The run stopped (fatal condition already reported or a final success).
+/// Output goes to the file in portions of at least this size, the last one
+/// when the piece is closed. It decides whether a failing disk is noticed
+/// before or after a diagnostic about the pattern.
+const portion = 64 * 1024;
+
+/// The widest suffix (field width or precision) that is built at all.
+const max_suffix_width = 1 << 20;
+
+/// How the names of the output files are made: the prefix, then the suffix
+/// format with the file's number put in.
+const Naming = struct {
+    prefix: []const u8,
+    /// Text around the conversion; "%%" in it stands for "%".
+    before: []const u8 = "",
+    after: []const u8 = "",
+    left: bool = false,
+    zero: bool = false,
+    alternate: bool = false,
+    width: usize = 0,
+    precision: ?usize = null,
+    conversion: u8 = 'd',
+
+    fn init(opts: Options) Naming {
+        var n: Naming = .{ .prefix = opts.prefix };
+        const fmt = opts.suffix_format orelse {
+            n.zero = true;
+            n.width = opts.digits;
+            return n;
+        };
+        var i: usize = 0;
+        while (i + 1 < fmt.len) : (i += 1) {
+            if (fmt[i] != '%') continue;
+            if (fmt[i + 1] != '%') break;
+            i += 1;
+        }
+        n.before = fmt[0..i];
+        i = @min(i + 1, fmt.len);
+        while (i < fmt.len) : (i += 1) switch (fmt[i]) {
+            '-' => n.left = true,
+            '0' => n.zero = true,
+            '#' => n.alternate = true,
+            '\'' => {}, // no digit grouping in the C locale
+            else => break,
+        };
+        n.width = decimal(fmt, &i);
+        if (i < fmt.len and fmt[i] == '.') {
+            i += 1;
+            n.precision = decimal(fmt, &i);
+        }
+        if (i < fmt.len) {
+            n.conversion = fmt[i];
+            n.after = fmt[i + 1 ..];
+        }
+        return n;
+    }
+
+    fn decimal(text: []const u8, i: *usize) usize {
+        var v: usize = 0;
+        while (i.* < text.len and std.ascii.isDigit(text[i.*])) : (i.* += 1) {
+            v = v *| 10 +| (text[i.*] - '0');
+        }
+        return v;
+    }
+
+    /// The name of file `number`, owned by the caller. A suffix too wide to
+    /// build counts as running out of memory.
+    fn name(n: Naming, gpa: std.mem.Allocator, number: u64) error{OutOfMemory}![]u8 {
+        if (n.width > max_suffix_width or (n.precision orelse 0) > max_suffix_width) return error.OutOfMemory;
+
+        var buf: [32]u8 = undefined;
+        var digits: []const u8 = switch (n.conversion) {
+            'o' => std.fmt.bufPrint(&buf, "{o}", .{number}) catch unreachable,
+            'x' => std.fmt.bufPrint(&buf, "{x}", .{number}) catch unreachable,
+            'X' => std.fmt.bufPrint(&buf, "{X}", .{number}) catch unreachable,
+            else => std.fmt.bufPrint(&buf, "{d}", .{number}) catch unreachable,
+        };
+        if (number == 0 and n.precision == 0) digits = "";
+        const zeros = (n.precision orelse 0) -| digits.len;
+        const mark: []const u8 = if (!n.alternate) "" else switch (n.conversion) {
+            // "#o" adds a zero unless the result is a lone "0" already.
+            'o' => if (zeros == 0 and std.mem.eql(u8, digits, "0")) "" else "0",
+            'x' => if (number == 0) "" else "0x",
+            'X' => if (number == 0) "" else "0X",
+            else => "",
+        };
+        const pad = n.width -| (mark.len + zeros + digits.len);
+        const zero_pad = n.zero and !n.left and n.precision == null;
+
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        try out.appendSlice(gpa, n.prefix);
+        try appendLiteral(gpa, &out, n.before);
+        if (!n.left and !zero_pad) try out.appendNTimes(gpa, ' ', pad);
+        try out.appendSlice(gpa, mark);
+        if (zero_pad) try out.appendNTimes(gpa, '0', pad);
+        try out.appendNTimes(gpa, '0', zeros);
+        try out.appendSlice(gpa, digits);
+        if (n.left) try out.appendNTimes(gpa, ' ', pad);
+        try appendLiteral(gpa, &out, n.after);
+        return out.toOwnedSlice(gpa);
+    }
+
+    fn appendLiteral(gpa: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) error{OutOfMemory}!void {
+        var i: usize = 0;
+        while (i < text.len) : (i += 1) {
+            try out.append(gpa, text[i]);
+            if (text[i] == '%') i += 1;
+        }
+    }
+};
+
+/// The output file being filled. Its bytes are `data[start..end]` of the
+/// input, of which those before `sent` are in the file already.
+const Piece = struct {
+    file: Io.File,
+    name: []u8,
+    start: usize,
+    sent: usize,
+    end: usize,
+};
+
+/// The run has been ended and everything about that has been done.
 const Stop = error{Stop};
 
-const State = struct {
+const Splitter = struct {
     env: Env,
+    opts: Options,
+    out: *Io.Writer,
     obs: Observer,
-    gpa: std.mem.Allocator, // arena
-    out: wsink.Sink, // stdout (counts)
-    data: []u8 = &.{},
-    lines: std.ArrayList(Line) = .empty,
-    first_available: usize = 1,
-    current_line: i64 = 0,
-    prefix: []const u8 = "xx",
-    suffix: ?[]const u8 = null,
-    digits: usize = 2,
-    files_created: usize = 0,
-    bytes_written: i64 = 0,
-    out_file: ?Io.File = null,
-    out_name: []const u8 = "",
-    wbuf: std.ArrayList(u8) = .empty,
-    suppress_count: bool = false,
-    remove_files: bool = true,
-    elide_empty_files: bool = false,
-    suppress_matched: bool = false,
-    args: []const []const u8 = &.{},
-    controls: []Control = &.{},
-    read_error: bool = false,
-    status: u8 = 1,
+    naming: Naming,
 
-    fn ensureLoaded(s: *State) Stop!void {
-        if (s.read_error) {
-            s.obs.emit(.read_error_directory);
-            return s.cleanupFatal();
-        }
+    data: []const u8 = "",
+    /// Where each line of `data` ends, its newline included.
+    ends: []const usize = &.{},
+    /// The input operand was a directory: it fails when first looked at.
+    unreadable: bool = false,
+
+    /// The first line (counted from 0) not yet written or skipped.
+    next: usize = 0,
+    /// The first line no pattern has looked at yet; never less than `next`.
+    /// It runs ahead of `next` after a match with a negative offset.
+    unseen: usize = 0,
+    /// Output files in existence, which is also the next file's number.
+    files: u64 = 0,
+    piece: ?Piece = null,
+    stdout_failed: bool = false,
+    /// A "{*}" that ran out of matches ends the run successfully, whatever
+    /// became of the byte counts.
+    ran_out: bool = false,
+
+    fn lineStart(s: *const Splitter, line: usize) usize {
+        return if (line == 0) 0 else s.ends[line - 1];
     }
 
-    fn lineAt(s: *const State, n: i64) ?Line {
-        if (n < 1) return null;
-        const i: usize = @intCast(n);
-        if (i > s.lines.items.len) return null;
-        return s.lines.items[i - 1];
+    fn lineText(s: *const Splitter, line: usize) []const u8 {
+        const text = s.data[s.lineStart(line)..s.ends[line]];
+        return if (text.len > 0 and text[text.len - 1] == '\n') text[0 .. text.len - 1] else text;
     }
 
-    fn findLine(s: *State, n: i64) Stop!?Line {
-        try s.ensureLoaded();
-        return s.lineAt(n);
-    }
-
-    /// First line not yet removed, or 0 when none is left.
-    fn getFirstLine(s: *State) Stop!i64 {
-        try s.ensureLoaded();
-        return if (s.first_available <= s.lines.items.len) @intCast(s.first_available) else 0;
-    }
-
-    fn removeLine(s: *State) Stop!?Line {
-        try s.ensureLoaded();
-        if (s.first_available > s.lines.items.len) return null;
-        if (s.current_line < @as(i64, @intCast(s.first_available))) s.current_line = @intCast(s.first_available);
-        const l = s.lines.items[s.first_available - 1];
-        s.first_available += 1;
-        return l;
-    }
-
-    fn noMoreLines(s: *State) Stop!bool {
-        return (try s.findLine(s.current_line + 1)) == null;
-    }
-
-    fn makeFilename(s: *State, num: usize, buf: *std.ArrayList(u8)) !void {
-        buf.clearRetainingCapacity();
-        try buf.appendSlice(s.gpa, s.prefix);
-        if (s.suffix) |sf| {
-            try formatSuffix(s.gpa, buf, sf, @intCast(num));
-        } else {
-            if (s.digits > max_field) return error.OutOfMemory;
-            var tmp: [32]u8 = undefined;
-            const d = std.fmt.bufPrint(&tmp, "{d}", .{num}) catch unreachable;
-            if (d.len < s.digits) try buf.appendNTimes(s.gpa, '0', s.digits - d.len);
-            try buf.appendSlice(s.gpa, d);
-        }
-    }
-
-    fn createOutputFile(s: *State) Stop!void {
-        var name: std.ArrayList(u8) = .empty;
-        s.makeFilename(s.files_created, &name) catch return s.fatal();
-        const file = Io.Dir.cwd().createFile(s.env.io, name.items, .{ .truncate = true }) catch |e| {
-            s.obs.emit(.{ .create_failed = .{ .name = name.items, .err = e } });
-            name.deinit(s.gpa);
-            return s.cleanupFatal();
+    fn flushCounts(s: *Splitter) void {
+        s.out.flush() catch {
+            s.stdout_failed = true;
         };
-        s.files_created += 1;
-        if (s.out_name.len > 0) s.gpa.free(s.out_name);
-        s.out_name = s.gpa.dupe(u8, name.items) catch return s.fatal();
-        name.deinit(s.gpa);
-        s.out_file = file;
-        s.bytes_written = 0;
-        s.wbuf.clearRetainingCapacity();
     }
 
-    fn flushOut(s: *State) bool {
-        if (s.out_file) |f| {
-            if (s.wbuf.items.len > 0) {
-                f.writeStreamingAll(s.env.io, s.wbuf.items) catch return false;
-                s.wbuf.clearRetainingCapacity();
+    /// Report why the run cannot go on, finish the open piece, and remove the
+    /// output files unless they are to be kept.
+    fn stop(s: *Splitter, why: Event) Stop {
+        s.obs.emit(why);
+        // A second failure, while finishing, is reported by `close` itself.
+        s.close() catch {};
+        s.removeFiles();
+        return error.Stop;
+    }
+
+    /// As `stop`, with the byte counts so far shown ahead of the diagnostic.
+    fn stopAfterCounts(s: *Splitter, why: Event) Stop {
+        s.flushCounts();
+        return s.stop(why);
+    }
+
+    fn removeFiles(s: *Splitter) void {
+        if (s.opts.keep_files) return;
+        while (s.files > 0) {
+            s.files -= 1;
+            // The name was built once already, so only memory can fail here.
+            const name = s.naming.name(s.env.gpa, s.files) catch continue;
+            defer s.env.gpa.free(name);
+            Io.Dir.cwd().deleteFile(s.env.io, name) catch |e| s.obs.emit(.{ .delete_failed = .{ .name = name, .err = e } });
+        }
+    }
+
+    fn open(s: *Splitter) Stop!void {
+        const name = s.naming.name(s.env.gpa, s.files) catch return s.stop(.memory_exhausted);
+        const file = Io.Dir.cwd().createFile(s.env.io, name, .{}) catch |e| {
+            defer s.env.gpa.free(name);
+            return s.stop(.{ .create_failed = .{ .name = name, .err = e } });
+        };
+        const at = s.lineStart(s.next);
+        s.piece = .{ .file = file, .name = name, .start = at, .sent = at, .end = at };
+        s.files += 1;
+    }
+
+    /// Write what the open piece has not sent yet. On failure the file is
+    /// closed and the failure reported; no byte count is printed for it.
+    fn send(s: *Splitter) Stop!void {
+        const p = &s.piece.?;
+        if (p.sent == p.end) return;
+        p.file.writeStreamingAll(s.env.io, s.data[p.sent..p.end]) catch {
+            const lost = p.*;
+            s.piece = null;
+            defer s.env.gpa.free(lost.name);
+            s.obs.emit(.{ .write_error = lost.name });
+            lost.file.close(s.env.io);
+            s.removeFiles();
+            return error.Stop;
+        };
+        p.sent = p.end;
+    }
+
+    /// Finish the open piece, if any: print its size, or drop it when it is
+    /// empty and empty files are not wanted.
+    fn close(s: *Splitter) Stop!void {
+        if (s.piece == null) return;
+        try s.send();
+        const p = s.piece.?;
+        s.piece = null;
+        defer s.env.gpa.free(p.name);
+        p.file.close(s.env.io);
+        const size = p.end - p.start;
+        if (size == 0 and s.opts.elide_empty_files) {
+            // A file that cannot be removed is left; its name is used again.
+            Io.Dir.cwd().deleteFile(s.env.io, p.name) catch {};
+            s.files -= 1;
+        } else if (!s.opts.suppress_count) {
+            s.out.print("{d}\n", .{size}) catch {
+                s.stdout_failed = true;
+            };
+        }
+    }
+
+    /// Move on to line `to`, copying the lines passed into the open piece if
+    /// there is one.
+    fn advance(s: *Splitter, to: usize) Stop!void {
+        while (s.next < to) : (s.next += 1) {
+            if (s.piece) |*p| {
+                p.end = s.ends[s.next];
+                if (p.end - p.sent >= portion) try s.send();
             }
         }
+        s.unseen = @max(s.unseen, s.next);
+    }
+
+    fn needInput(s: *Splitter) Stop!void {
+        if (s.unreadable) return s.stop(.read_error_directory);
+    }
+
+    /// --suppress-matched: the line a split was made at belongs to no piece.
+    fn dropBoundaryLine(s: *Splitter) void {
+        if (s.opts.suppress_matched and s.next < s.ends.len) {
+            s.next += 1;
+            s.unseen = @max(s.unseen, s.next);
+        }
+    }
+
+    /// Split before line number `number` (counted from 1).
+    fn splitAtLine(s: *Splitter, number: u64, text: []const u8, repetition: i64) Stop!void {
+        const out_of_range: Event = .{ .line_out_of_range = .{ .text = text, .repetition = repetition } };
+        const boundary = number -| 1;
+        try s.open();
+        try s.needInput();
+        // There has to be input left: something to copy, or, when the boundary
+        // line is going to be dropped, a line no pattern has been through.
+        const remaining = if (s.opts.suppress_matched) s.unseen else s.next;
+        if (remaining >= s.ends.len) return s.stopAfterCounts(out_of_range);
+        try s.advance(@intCast(@min(boundary, s.ends.len)));
+        if (boundary > s.ends.len) return s.stopAfterCounts(out_of_range);
+        try s.close();
+        // The line split at has to exist, unless it was to be dropped anyway.
+        if (!s.opts.suppress_matched and s.unseen >= s.ends.len) return s.stopAfterCounts(out_of_range);
+        s.dropBoundaryLine();
+    }
+
+    /// Split at the next line matching `searcher`'s pattern. False when the
+    /// patterns are exhausted: a "{*}" repetition found no further match.
+    fn splitAtMatch(s: *Splitter, searcher: anytype, c: Control, text: []const u8, repetition: i64) Stop!bool {
+        // "%REGEXP%" discards what it passes over: no file is open for it.
+        if (!c.ignore) try s.open();
+        try s.needInput();
+
+        const first = s.unseen;
+        var line = first;
+        while (line < s.ends.len) : (line += 1) {
+            const found = searcher.find(s.lineText(line), 0) catch |e| switch (e) {
+                error.OutOfMemory => return s.stop(.memory_exhausted),
+                else => null,
+            };
+            if (found != null) break;
+        } else {
+            try s.advance(s.ends.len);
+            if (!c.repeat_forever) return s.stopAfterCounts(.{ .match_not_found = .{ .text = text, .repetition = repetition } });
+            try s.close();
+            return false;
+        }
+
+        const boundary = @as(i128, line) + c.offset;
+        // An offset that leaves the input is reported without the repetition.
+        const out_of_range: Event = .{ .line_out_of_range = .{ .text = text, .repetition = 0 } };
+        if (boundary < s.next) return s.stop(out_of_range);
+        if (boundary > s.ends.len) {
+            // The piece takes all that is left. But when even the match's line
+            // number (counted from 1) plus the offset is beyond counting, it
+            // only grows by as many lines as the search went past.
+            const countable = boundary + 1 <= std.math.maxInt(i64);
+            try s.advance(if (countable) s.ends.len else s.next + (line - first));
+            return s.stop(out_of_range);
+        }
+        try s.advance(@intCast(boundary));
+        try s.close();
+        s.unseen = @max(line, s.next) + 1;
+        s.dropBoundaryLine();
         return true;
     }
 
-    fn closeOutputFile(s: *State) Stop!void {
-        const f = s.out_file orelse return;
-        if (!s.flushOut()) {
-            s.obs.emit(.{ .write_error = s.out_name });
-            s.out_file = null;
-            f.close(s.env.io);
-            return s.cleanupFatal();
-        }
-        f.close(s.env.io);
-        s.out_file = null;
-        if (s.bytes_written == 0 and s.elide_empty_files) {
-            Io.Dir.cwd().deleteFile(s.env.io, s.out_name) catch {};
-            s.files_created -= 1;
-        } else if (!s.suppress_count) {
-            s.out.print("{d}\n", .{s.bytes_written});
-        }
-    }
+    fn split(s: *Splitter) Stop!void {
+        for (s.opts.controls) |*c| {
+            const text = s.opts.args[c.argnum];
+            var searcher = if (c.re) |*compiled|
+                rx.searcher(&compiled.re, s.env.gpa) catch return s.stop(.memory_exhausted)
+            else
+                null;
+            defer if (searcher) |*sr| sr.deinit();
 
-    fn deleteAllFiles(s: *State) void {
-        if (!s.remove_files) return;
-        var name: std.ArrayList(u8) = .empty;
-        defer name.deinit(s.gpa);
-        var i = s.files_created;
-        while (i > 0) {
-            i -= 1;
-            s.makeFilename(i, &name) catch continue;
-            Io.Dir.cwd().deleteFile(s.env.io, name.items) catch |e| {
-                if (e != error.FileNotFound) s.obs.emit(.{ .delete_failed = .{ .name = name.items, .err = e } });
-            };
-        }
-        s.files_created = 0;
-    }
-
-    /// End the run with status 1: close the current piece, remove the files
-    /// (unless -k) and flush the counts.
-    fn cleanupFatal(s: *State) Stop {
-        // A failure to close the piece here ends the run just the same.
-        s.closeOutputFile() catch {};
-        s.deleteAllFiles();
-        s.out.flush();
-        s.status = 1;
-        return error.Stop;
-    }
-
-    fn fatal(s: *State) Stop {
-        s.obs.emit(.memory_exhausted);
-        return s.cleanupFatal();
-    }
-
-    fn saveLine(s: *State, l: Line) Stop!void {
-        s.wbuf.appendSlice(s.gpa, s.data[l.start .. l.start + l.len]) catch return s.fatal();
-        s.bytes_written += @intCast(l.len);
-        if (s.wbuf.items.len >= 1 << 16) {
-            if (!s.flushOut()) {
-                s.obs.emit(.{ .write_error = s.out_name });
-                if (s.out_file) |f| f.close(s.env.io);
-                s.out_file = null;
-                return s.cleanupFatal();
+            var repetition: i64 = 0;
+            while (true) : (repetition +|= 1) {
+                if (searcher) |*sr| {
+                    if (!try s.splitAtMatch(sr, c.*, text, repetition)) {
+                        s.ran_out = true;
+                        return;
+                    }
+                } else {
+                    // Each repetition of N is a further N lines on.
+                    const number = @as(u64, @intCast(c.lines_required)) *| (@as(u64, @intCast(repetition)) + 1);
+                    try s.splitAtLine(number, text, repetition);
+                }
+                if (!c.repeat_forever and repetition >= c.repeat) break;
             }
         }
-    }
-
-    fn dumpRestOfFile(s: *State) Stop!void {
-        while (try s.removeLine()) |l| try s.saveLine(l);
-    }
-
-    fn writeToFile(s: *State, last_line: i64, ignore: bool, argnum: usize) Stop!void {
-        const first = try s.getFirstLine();
-        if (first == 0 or first > last_line) {
-            s.obs.emit(.{ .line_out_of_range = .{ .text = s.args[argnum], .repetition = 0 } });
-            return s.cleanupFatal();
-        }
-        var i: i64 = 0;
-        const lines = last_line - first;
-        while (i < lines) : (i += 1) {
-            const l = (try s.removeLine()) orelse {
-                s.obs.emit(.{ .line_out_of_range = .{ .text = s.args[argnum], .repetition = 0 } });
-                return s.cleanupFatal();
-            };
-            if (!ignore) try s.saveLine(l);
-        }
-    }
-
-    fn handleLineError(s: *State, p: *const Control, repetition: i64) Stop {
-        s.out.flush();
-        var buf: [64]u8 = undefined;
-        const n = std.fmt.bufPrint(&buf, "{d}", .{p.lines_required}) catch unreachable;
-        s.obs.emit(.{ .line_out_of_range = .{ .text = n, .repetition = repetition } });
-        return s.cleanupFatal();
-    }
-
-    fn processLineCount(s: *State, p: *const Control, repetition: i64) Stop!void {
-        const last_line_to_save = p.lines_required * (repetition + 1);
-        try s.createOutputFile();
-        if ((try s.noMoreLines()) and s.suppress_matched) return s.handleLineError(p, repetition);
-        var linenum = try s.getFirstLine();
-        if (linenum == 0) return s.handleLineError(p, repetition);
-        while (linenum < last_line_to_save) {
-            linenum += 1;
-            const l = (try s.removeLine()) orelse return s.handleLineError(p, repetition);
-            try s.saveLine(l);
-        }
-        try s.closeOutputFile();
-        if (s.suppress_matched) _ = try s.removeLine();
-        if ((try s.noMoreLines()) and !s.suppress_matched) return s.handleLineError(p, repetition);
-    }
-
-    fn regexpError(s: *State, p: *const Control, repetition: i64, ignore: bool) Stop {
-        s.out.flush();
-        s.obs.emit(.{ .match_not_found = .{ .text = s.args[p.argnum], .repetition = repetition } });
-        if (!ignore) {
-            s.dumpRestOfFile() catch return error.Stop;
-            s.closeOutputFile() catch return error.Stop;
-        }
-        return s.cleanupFatal();
-    }
-
-    fn matches(s: *State, p: *Control, l: Line) Stop!bool {
-        var len = l.len;
-        if (len > 0 and s.data[l.start + len - 1] == '\n') len -= 1;
-        var searcher = rx.searcher(p.re.?.re, s.gpa) catch return s.fatal();
-        defer searcher.deinit();
-        return (searcher.find(s.data[l.start .. l.start + len], 0) catch null) != null;
-    }
-
-    /// The pattern ran off the end of the input with a `{*}` repeat: finish
-    /// the piece and end the run successfully.
-    fn finishRepeatForever(s: *State, ignore: bool) Stop {
-        if (!ignore) {
-            s.dumpRestOfFile() catch return error.Stop;
-            s.closeOutputFile() catch return error.Stop;
-        }
-        s.out.flush();
-        s.status = 0;
-        return error.Stop;
-    }
-
-    fn processRegexp(s: *State, p: *Control, repetition: i64) Stop!void {
-        const ignore = p.ignore;
-        if (!ignore) try s.createOutputFile();
-        if (p.offset >= 0) {
-            while (true) {
-                s.current_line += 1;
-                const line = (try s.findLine(s.current_line)) orelse {
-                    if (p.repeat_forever) return s.finishRepeatForever(ignore);
-                    return s.regexpError(p, repetition, ignore);
-                };
-                if (!try s.matches(p, line)) {
-                    const l = (try s.removeLine()).?;
-                    if (!ignore) try s.saveLine(l);
-                } else break;
-            }
-        } else {
-            while (true) {
-                s.current_line += 1;
-                const line = (try s.findLine(s.current_line)) orelse {
-                    if (p.repeat_forever) return s.finishRepeatForever(ignore);
-                    return s.regexpError(p, repetition, ignore);
-                };
-                if (try s.matches(p, line)) break;
-            }
-        }
-        // A line number that cannot be represented: nothing more is written.
-        const break_line = std.math.add(i64, s.current_line, p.offset) catch {
-            s.obs.emit(.{ .line_out_of_range = .{ .text = s.args[p.argnum], .repetition = 0 } });
-            return s.cleanupFatal();
-        };
-        try s.writeToFile(break_line, ignore, p.argnum);
-        if (!ignore) try s.closeOutputFile();
-        if (p.offset > 0) s.current_line = break_line;
-        if (s.suppress_matched) _ = try s.removeLine();
-    }
-
-    fn splitFile(s: *State) Stop!void {
-        for (s.controls) |*c| {
-            var j: i64 = 0;
-            while (c.repeat_forever or j <= c.repeat) : (j += 1) {
-                if (c.regexpr) try s.processRegexp(c, j) else try s.processLineCount(c, j);
-            }
-        }
-        try s.createOutputFile();
-        try s.dumpRestOfFile();
-        try s.closeOutputFile();
+        // Whatever the patterns left over is the last piece.
+        try s.open();
+        try s.needInput();
+        try s.advance(s.ends.len);
+        try s.close();
     }
 };
-/// The largest --digits, field width or precision that is padded out. It is
-/// far beyond any file name; larger ones are "memory exhausted" (GNU says so
-/// from INT_MAX on) instead of gigabytes of padding.
-const max_field = 1 << 20;
-
-/// sprintf(format, num) for the integer conversions allowed in --suffix-format.
-fn formatSuffix(gpa: std.mem.Allocator, out: *std.ArrayList(u8), fmt: []const u8, num: i32) !void {
-    var i: usize = 0;
-    while (i < fmt.len) {
-        const c = fmt[i];
-        if (c != '%') {
-            try out.append(gpa, c);
-            i += 1;
-            continue;
-        }
-        i += 1;
-        if (i < fmt.len and fmt[i] == '%') {
-            try out.append(gpa, '%');
-            i += 1;
-            continue;
-        }
-        var left = false;
-        var zero = false;
-        var alt = false;
-        while (i < fmt.len) : (i += 1) {
-            switch (fmt[i]) {
-                '-' => left = true,
-                '0' => zero = true,
-                '#' => alt = true,
-                '\'' => {},
-                else => break,
-            }
-        }
-        var width: usize = 0;
-        while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) width = width *| 10 +| (fmt[i] - '0');
-        var prec: ?usize = null;
-        if (i < fmt.len and fmt[i] == '.') {
-            i += 1;
-            var pv: usize = 0;
-            while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) pv = pv *| 10 +| (fmt[i] - '0');
-            prec = pv;
-        }
-        if (width > max_field or (prec orelse 0) > max_field) return error.OutOfMemory;
-        const conv = if (i < fmt.len) fmt[i] else 'd';
-        i += 1;
-        var digits_buf: [48]u8 = undefined;
-        var prefix: []const u8 = "";
-        var neg = false;
-        const body: []const u8 = switch (conv) {
-            'o' => blk: {
-                if (alt) prefix = "0";
-                break :blk std.fmt.bufPrint(&digits_buf, "{o}", .{@as(u32, @bitCast(num))}) catch unreachable;
-            },
-            'x' => blk: {
-                if (alt and num != 0) prefix = "0x";
-                break :blk std.fmt.bufPrint(&digits_buf, "{x}", .{@as(u32, @bitCast(num))}) catch unreachable;
-            },
-            'X' => blk: {
-                if (alt and num != 0) prefix = "0X";
-                break :blk std.fmt.bufPrint(&digits_buf, "{X}", .{@as(u32, @bitCast(num))}) catch unreachable;
-            },
-            else => blk: {
-                neg = num < 0;
-                break :blk std.fmt.bufPrint(&digits_buf, "{d}", .{@abs(@as(i64, num))}) catch unreachable;
-            },
-        };
-        var digits: []const u8 = body;
-        var zeros_needed: usize = 0;
-        if (prec) |pv| {
-            if (pv == 0 and num == 0) digits = "";
-            if (digits.len < pv) zeros_needed = pv - digits.len;
-        }
-        if (conv == 'o' and alt and zeros_needed == 0 and digits.len > 0 and digits[0] == '0') prefix = "";
-        const sign: []const u8 = if (neg) "-" else "";
-        const total = sign.len + prefix.len + zeros_needed + digits.len;
-        if (total < width and !left and zero and prec == null) zeros_needed += width - total;
-        const total2 = sign.len + prefix.len + zeros_needed + digits.len;
-        if (!left and total2 < width) try out.appendNTimes(gpa, ' ', width - total2);
-        try out.appendSlice(gpa, sign);
-        try out.appendSlice(gpa, prefix);
-        try out.appendNTimes(gpa, '0', zeros_needed);
-        try out.appendSlice(gpa, digits);
-        if (left and total2 < width) try out.appendNTimes(gpa, ' ', width - total2);
-    }
-}
 
 /// Split the input into pieces. `input` is the open input file; null means the
 /// input operand was a directory (GNU opens it fine and fails on the first
 /// read). The byte count of each piece is written to `out_w`; files are
 /// created in the current directory.
 pub fn run(env: Env, opts: Options, input: ?Io.File, out_w: *Io.Writer, obs: Observer) Result {
-    var arena_state = std.heap.ArenaAllocator.init(env.gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const s = arena.create(State) catch return .{ .status = 1 };
-    s.* = .{
-        .env = env,
-        .obs = obs,
-        .gpa = arena,
-        .out = wsink.Sink.initWriter(out_w),
-        .prefix = opts.prefix,
-        .suffix = opts.suffix_format,
-        .digits = opts.digits,
-        .suppress_count = opts.suppress_count,
-        .remove_files = !opts.keep_files,
-        .elide_empty_files = opts.elide_empty_files,
-        .suppress_matched = opts.suppress_matched,
-        .args = opts.args,
-        .controls = opts.controls,
-        .read_error = input == null,
-    };
-
-    // Read all input and index its lines.
     var data: std.ArrayList(u8) = .empty;
-    var chunk: [65536]u8 = undefined;
-    while (input) |file| {
-        const n = common.readChunk(env.io, file, &chunk) catch {
-            obs.emit(.read_error);
-            return .{ .status = 1 };
-        };
-        if (n == 0) break;
-        data.appendSlice(arena, chunk[0..n]) catch return .{ .status = 1 };
-    }
-    s.data = data.items;
-    var pos: usize = 0;
-    while (pos < s.data.len) {
-        const e = std.mem.indexOfScalarPos(u8, s.data, pos, '\n');
-        const end = if (e) |x| x + 1 else s.data.len;
-        s.lines.append(arena, .{ .start = pos, .len = end - pos }) catch return .{ .status = 1 };
-        pos = end;
+    defer data.deinit(env.gpa);
+    var ends: std.ArrayList(usize) = .empty;
+    defer ends.deinit(env.gpa);
+
+    if (input) |file| {
+        while (true) {
+            data.ensureUnusedCapacity(env.gpa, portion) catch return .{ .status = 1 };
+            const n = common.readChunk(env.io, file, data.unusedCapacitySlice()) catch {
+                obs.emit(.read_error);
+                return .{ .status = 1 };
+            };
+            if (n == 0) break;
+            data.items.len += n;
+        }
+        var at: usize = 0;
+        while (at < data.items.len) {
+            at = if (std.mem.findScalarPos(u8, data.items, at, '\n')) |nl| nl + 1 else data.items.len;
+            ends.append(env.gpa, at) catch return .{ .status = 1 };
+        }
     }
 
-    s.splitFile() catch return .{ .status = s.status };
-    s.out.flush();
-    if (s.out.failed) return .{ .status = 1, .stdout_failed = true };
-    return .{ .status = 0 };
+    var s: Splitter = .{
+        .env = env,
+        .opts = opts,
+        .out = out_w,
+        .obs = obs,
+        .naming = .init(opts),
+        .data = data.items,
+        .ends = ends.items,
+        .unreadable = input == null,
+    };
+    const status: u8 = if (s.split()) 0 else |_| 1;
+    s.flushCounts();
+    return .{ .status = status, .stdout_failed = status == 0 and !s.ran_out and s.stdout_failed };
 }

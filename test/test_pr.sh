@@ -331,5 +331,11 @@ for o in "-t" "-t -l1 +2"; do
     if [ "$g" = "$u" ]; then PASS=$((PASS + 1)); echo "PASS many files $o"
     else FAIL=$((FAIL + 1)); echo "FAIL many files $o: GNU $g, ours $u"; fi
 done
+# A column too narrow for the first character of a line. GNU never returns.
+printf 'a\n\001x\nz\n' > "$TEST_TMP/narrow"
+timeout 10 "$BIN_DIR/pr" -v -l 13 -W 3 "$TEST_TMP/narrow" > /dev/null 2>&1
+rc=$?
+if [ "$rc" -le 1 ]; then PASS=$((PASS + 1)); echo "PASS a column too narrow ends"
+else FAIL=$((FAIL + 1)); echo "FAIL a column too narrow: status $rc"; fi
 print_summary
 [ "$FAIL" -eq 0 ]
