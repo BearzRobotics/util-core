@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `--json` (not in GNU) on the commands whose output is records or a structured
+  value and had none: `sum`, `readlink`, `realpath`, `locate` (`--json[=lines]`),
+  `numfmt`, `factor` (numbers as strings), `env` (the environment as one object),
+  `users`, `time` (the report as one JSON line on stderr or `-o`), `uniq` (one
+  object per group with its count) and `tree` (same as `-J`). Description files
+  in `share/structured/` for all of them. The commands that only pass bytes
+  through (`cat`, `sort`, `sed`, ...) and the single-value ones (`whoami`,
+  `nproc`, ...) stay without.
 - `--json-in` (not in GNU) on every command that takes file names: `cat`, `head`,
   `tail`, `sort`, `grep`, `sed`, `ls`, `diff`, `ln`, `install`, `mkdir`, `truncate`
   and the rest (not `find`, `xargs`, `split`, `csplit`, `link`, `mknod`, `tee`).
