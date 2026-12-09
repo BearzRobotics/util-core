@@ -42,6 +42,9 @@ uniq - report or omit repeated lines
 --help, --version
 : Print help or version and exit.
 
+--json
+: Print one JSON object per output group: `line` (the first line of the group; `line_bytes`, in hex, follows when it is not valid UTF-8) and `count` (a number). The groups are those `-d`, `-u`, `-i`, `-f`, `-s`, `-w` and `-z` select; `-D` selects, like `-d`, the groups of several lines (one object per group, not per line); `-c` has no effect; it cannot be combined with `--group`. The output file operand is allowed. Not in GNU uniq.
+
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. At most 1 record are accepted. Nothing is read as JSON without this option. Not in GNU.
 

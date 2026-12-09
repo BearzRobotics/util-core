@@ -10,12 +10,16 @@
 const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
+const json = @import("../json.zig");
 
 pub const Env = common.Env;
 
 pub const Options = struct {
     /// The utmp-format file to read.
     path: []const u8 = "/var/run/utmp",
+    /// Extension (decision 0003): `{"users":[...],"count":n}`, always written
+    /// (empty when nobody is logged in or the file cannot be read).
+    json: bool = false,
 };
 
 const record_size = 384;
@@ -24,23 +28,21 @@ const user_process = 7;
 /// Writes the sorted, space-separated user names and a newline (nothing at
 /// all when nobody is logged in or the file cannot be read).
 pub fn run(env: Env, opts: Options, out: *Io.Writer) (Io.Writer.Error || error{OutOfMemory})!void {
-    const f = Io.Dir.cwd().openFile(env.io, opts.path, .{}) catch return;
+    const f = Io.Dir.cwd().openFile(env.io, opts.path, .{}) catch return if (opts.json) writeNamesJson(env.gpa, "", out) else {};
     defer f.close(env.io);
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(env.gpa);
     while (true) {
         try data.ensureUnusedCapacity(env.gpa, 64 * 1024);
-        const n = common.readChunk(env.io, f, data.unusedCapacitySlice()) catch return;
+        const n = common.readChunk(env.io, f, data.unusedCapacitySlice()) catch return if (opts.json) writeNamesJson(env.gpa, "", out) else {};
         if (n == 0) break;
         data.items.len += n;
     }
+    if (opts.json) return writeNamesJson(env.gpa, data.items, out);
     try writeNames(env.gpa, data.items, out);
 }
 
-/// `run` on utmp records already in memory.
-pub fn writeNames(gpa: std.mem.Allocator, data: []const u8, out: *Io.Writer) (Io.Writer.Error || error{OutOfMemory})!void {
-    var names: std.ArrayList([]const u8) = .empty;
-    defer names.deinit(gpa);
+fn userNames(gpa: std.mem.Allocator, data: []const u8, names: *std.ArrayList([]const u8)) error{OutOfMemory}!void {
     var off: usize = 0;
     while (off + record_size <= data.len) : (off += record_size) {
         const rec = data[off..][0..record_size];
@@ -55,6 +57,27 @@ pub fn writeNames(gpa: std.mem.Allocator, data: []const u8, out: *Io.Writer) (Io
             return std.mem.order(u8, a, b) == .lt;
         }
     }.lt);
+}
+
+/// `{"users":[...],"count":n}` for utmp records in memory: the same sorted
+/// names `writeNames` prints, one per session.
+pub fn writeNamesJson(gpa: std.mem.Allocator, data: []const u8, out: *Io.Writer) (Io.Writer.Error || error{OutOfMemory})!void {
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    try userNames(gpa, data, &names);
+    try out.writeAll("{\"users\":[");
+    for (names.items, 0..) |n, i| {
+        if (i > 0) try out.writeByte(',');
+        try json.writeString(out, n);
+    }
+    try out.print("],\"count\":{d}}}\n", .{names.items.len});
+}
+
+/// `run` on utmp records already in memory.
+pub fn writeNames(gpa: std.mem.Allocator, data: []const u8, out: *Io.Writer) (Io.Writer.Error || error{OutOfMemory})!void {
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    try userNames(gpa, data, &names);
     for (names.items, 0..) |n, i| {
         if (i > 0) try out.writeByte(' ');
         try out.writeAll(n);
@@ -76,4 +99,15 @@ test "writeNames sorts user processes" {
     defer aw.deinit();
     try writeNames(std.testing.allocator, &data, &aw.writer);
     try std.testing.expectEqualStrings("amy zed\n", aw.written());
+}
+
+test "writeNamesJson" {
+    var data: [record_size]u8 = @splat(0);
+    std.mem.writeInt(i16, data[0..2], user_process, .little);
+    @memcpy(data[44..][0..3], "amy");
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeNamesJson(std.testing.allocator, &data, &aw.writer);
+    try writeNamesJson(std.testing.allocator, "", &aw.writer);
+    try std.testing.expectEqualStrings("{\"users\":[\"amy\"],\"count\":1}\n{\"users\":[],\"count\":0}\n", aw.written());
 }

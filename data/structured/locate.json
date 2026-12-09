@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "command": "locate",
+  "identify": [
+    "--json"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "path_key": "path",
+  "columns": [
+    "path"
+  ]
+}

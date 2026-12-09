@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "command": "factor",
+  "identify": [
+    "--json"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "columns": [
+    "number",
+    "factors"
+  ]
+}

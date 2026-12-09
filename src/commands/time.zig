@@ -18,6 +18,7 @@ const time = @import("../lib/time.zig");
 
 const help_text = @embedFile("../help/time.txt");
 
+const o_json: u32 = 1999;
 const o_bench: u32 = 2000;
 const o_duration: u32 = 2001;
 const o_runs: u32 = 2002;
@@ -47,6 +48,7 @@ const longs = [_]getopt.Long{
     .{ .name = "portability", .id = 'p' },
     .{ .name = "quiet", .id = 'q' },
     .{ .name = "verbose", .id = 'v' },
+    .{ .name = "json", .id = o_json },
     .{ .name = "bench", .id = o_bench },
     .{ .name = "duration", .arg = .required, .id = o_duration },
     .{ .name = "runs", .arg = .required, .id = o_runs },
@@ -103,6 +105,8 @@ pub fn main(ctx: cli.Context) u8 {
     var out_path: ?[]const u8 = null;
     var append = false;
     var quiet = false;
+    var as_json = false;
+    var plain_format = false; // -f, -p or -v was given
     var bench = false;
     var ext_used = false; // a benchmark-only option was given
     var st: BenchSettings = .{};
@@ -117,10 +121,20 @@ pub fn main(ctx: cli.Context) u8 {
             if (o.id > o_bench) ext_used = true;
             switch (o.id) {
                 'a' => append = true,
-                'f' => format = o.arg.?,
+                'f' => {
+                    format = o.arg.?;
+                    plain_format = true;
+                },
                 'o' => out_path = o.arg.?,
-                'p' => format = time.portable_format,
-                'v' => format = time.verbose_format,
+                'p' => {
+                    format = time.portable_format;
+                    plain_format = true;
+                },
+                'v' => {
+                    format = time.verbose_format;
+                    plain_format = true;
+                },
+                o_json => as_json = true,
                 'q' => quiet = true,
                 o_bench => bench = true,
                 'h', getopt.help_id => return if (cli.writeStdout(ctx.io, help_text)) 0 else 125,
@@ -193,11 +207,19 @@ pub fn main(ctx: cli.Context) u8 {
     }
     const env: time.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
     if (bench) {
+        if (as_json) {
+            getopt.usageError(ctx, "--json cannot be combined with --bench (use --export-json)", .{});
+            return 125;
+        }
         if (format != null or out_path != null or append or quiet) {
             getopt.usageError(ctx, "--bench cannot be combined with -a, -f, -o, -p, -q or -v", .{});
             return 125;
         }
         return runBench(ctx, env, arena, ops, &st);
+    }
+    if (as_json and plain_format) {
+        getopt.usageError(ctx, "--json cannot be combined with -f, -p or -v", .{});
+        return 125;
     }
     if (ext_used) {
         getopt.usageError(ctx, "this option only works with --bench", .{});
@@ -205,7 +227,7 @@ pub fn main(ctx: cli.Context) u8 {
     }
 
     const fmt = format orelse cli.getenv(ctx, "TIME") orelse time.default_format;
-    return runOne(ctx, env, ops, fmt, out_path, append, quiet);
+    return runOne(ctx, env, ops, fmt, out_path, append, quiet, as_json);
 }
 
 fn oom(ctx: cli.Context) u8 {
@@ -223,7 +245,7 @@ fn spawnText(e: anyerror) []const u8 {
     };
 }
 
-fn runOne(ctx: cli.Context, env: time.Env, command: []const []const u8, fmt: []const u8, out_path: ?[]const u8, append: bool, quiet: bool) u8 {
+fn runOne(ctx: cli.Context, env: time.Env, command: []const []const u8, fmt: []const u8, out_path: ?[]const u8, append: bool, quiet: bool, as_json: bool) u8 {
     // As GNU, the report file is opened first: when it cannot be, the command
     // is not run.
     var file: ?Io.File = null;
@@ -250,6 +272,11 @@ fn runOne(ctx: cli.Context, env: time.Env, command: []const []const u8, fmt: []c
     const w = &fw.interface;
     const info: time.Info = .{ .argv = command, .m = m, .page_size = std.heap.pageSize() };
     const ok = blk: {
+        if (as_json) {
+            time.writeReportJson(w, info) catch break :blk false;
+            w.flush() catch break :blk false;
+            break :blk true;
+        }
         if (!quiet) time.writeAbnormal(w, m) catch break :blk false;
         const newline = time.writeFormat(w, fmt, info) catch break :blk false;
         if (newline) w.writeByte('\n') catch break :blk false;

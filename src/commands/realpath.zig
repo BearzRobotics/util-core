@@ -8,12 +8,13 @@ const paths = @import("../paths.zig");
 const realpath = @import("../lib/realpath.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "canonicalize-existing", "canonicalize-missing", "logical", "physical", "quiet", "relative-to", "relative-base", "strip", "no-symlinks", "zero", "help", "version", "canonicalize" };
+const long_names = [_][]const u8{ "canonicalize-existing", "canonicalize-missing", "logical", "physical", "quiet", "relative-to", "relative-base", "strip", "no-symlinks", "zero", "help", "version", "canonicalize", "json" };
 
 pub fn main(ctx: cli.Context) u8 {
     var mode: paths.Mode = .canonical;
     var quiet = false;
     var zero = false;
+    var as_json = false;
     var links: realpath.Links = .physical;
     var rel_to: ?[]const u8 = null;
     var rel_base: ?[]const u8 = null;
@@ -66,6 +67,7 @@ pub fn main(ctx: cli.Context) u8 {
                 9 => zero = true,
                 10 => return help(ctx),
                 12 => mode = .canonical,
+                13 => as_json = true,
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -90,6 +92,11 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
 
+    if (as_json and zero) {
+        cli.warn(ctx, "--json cannot be combined with -z", .{});
+        return 1;
+    }
+
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     var rep: Report = .{ .ctx = &ctx, .out = &stdout.interface, .quiet = quiet };
@@ -98,6 +105,7 @@ pub fn main(ctx: cli.Context) u8 {
         .mode = mode,
         .links = links,
         .zero = zero,
+        .json = as_json,
         .relative_to = rel_to,
         .relative_base = rel_base,
     }, files.items, &stdout.interface, .{ .context = &rep, .func = report }) catch |e| switch (e) {
@@ -129,5 +137,5 @@ fn report(context: ?*anyopaque, ev: realpath.Event) void {
 }
 
 fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: realpath [OPTION]... FILE...\nPrint the resolved absolute file name;\nall but the last component must exist\n\n  -E, --canonicalize           all but the last component must exist (default)\n  -e, --canonicalize-existing  all components of the path must exist\n  -m, --canonicalize-missing   no path components need exist or be a directory\n  -L, --logical                resolve '..' components before symlinks\n  -P, --physical               resolve symlinks as encountered (default)\n  -q, --quiet                  suppress most error messages\n      --relative-to=DIR        print the resolved path relative to DIR\n      --relative-base=DIR      print absolute paths unless paths below DIR\n  -s, --strip, --no-symlinks   don't expand symlinks\n  -z, --zero                   end each output line with NUL, not newline\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
+    return if (cli.writeStdout(ctx.io, "Usage: realpath [OPTION]... FILE...\nPrint the resolved absolute file name;\nall but the last component must exist\n\n  -E, --canonicalize           all but the last component must exist (default)\n  -e, --canonicalize-existing  all components of the path must exist\n  -m, --canonicalize-missing   no path components need exist or be a directory\n  -L, --logical                resolve '..' components before symlinks\n  -P, --physical               resolve symlinks as encountered (default)\n  -q, --quiet                  suppress most error messages\n      --relative-to=DIR        print the resolved path relative to DIR\n      --relative-base=DIR      print absolute paths unless paths below DIR\n  -s, --strip, --no-symlinks   don't expand symlinks\n  -z, --zero                   end each output line with NUL, not newline\n      --json                   print one JSON object per name (not in GNU)\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
 }

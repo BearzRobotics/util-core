@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "command": "users",
+  "identify": [
+    "--json"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "columns": [
+    "users",
+    "count"
+  ]
+}

@@ -40,6 +40,9 @@ Find files by name in a prebuilt database.
 --max-database-age D
 : Warning threshold for old databases.
 
+--json[=array|lines]
+: Print the matching names as JSON objects `{"path": name}` (with `path_bytes`, in hex, when the name is not valid UTF-8) instead of text. FORM is `array` (the default: one array) or `lines` (one object per line, written as the names are found). The options that choose which names match (`-b`, `-i`, `-r`, `-A`, `-e`, `-E`, `-l`, `-d`) apply. With `-c` the output is one object `{"count": n}`. Names are never replaced by `?` as on a terminal. It cannot be combined with `-0` or `-S`. Not in GNU locate.
+
 --help, --version
 : Print help or version and exit.
 

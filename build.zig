@@ -34,7 +34,7 @@ const Mode = enum {
 };
 
 /// The commands with a file in data/structured.
-const described = [_][]const u8{ "b2sum", "base32", "base64", "basenc", "cat", "cksum", "cmp", "comm", "cp", "cut", "date", "df", "diff", "diff3", "dir", "dircolors", "du", "expand", "find", "fmt", "fold", "grep", "head", "install", "join", "ln", "ls", "md5sum", "mkdir", "mkfifo", "mv", "nl", "od", "paste", "pathchk", "pr", "printenv", "ptx", "readlink", "realpath", "rm", "rmdir", "sdiff", "sed", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shred", "shuf", "sort", "stat", "sum", "tac", "tail", "touch", "tree", "truncate", "tsort", "unexpand", "uniq", "unlink", "vdir", "wc" };
+const described = [_][]const u8{ "b2sum", "base32", "base64", "basenc", "cat", "cksum", "cmp", "comm", "cp", "cut", "date", "df", "diff", "diff3", "dir", "dircolors", "du", "env", "expand", "factor", "find", "fmt", "fold", "grep", "head", "install", "join", "ln", "locate", "ls", "md5sum", "mkdir", "mkfifo", "mv", "nl", "numfmt", "od", "paste", "pathchk", "pr", "printenv", "ptx", "readlink", "realpath", "rm", "rmdir", "sdiff", "sed", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shred", "shuf", "sort", "stat", "sum", "tac", "tail", "time", "touch", "tree", "truncate", "tsort", "unexpand", "uniq", "unlink", "users", "vdir", "wc" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});

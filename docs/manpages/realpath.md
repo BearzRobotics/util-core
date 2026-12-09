@@ -37,6 +37,9 @@ Print the resolved absolute file name.
 --help, --version
 : Print help or version and exit.
 
+--json
+: Print one JSON object per operand that resolved: `path` (the operand) and `resolved` (the absolute name). With `--relative-to` or `--relative-base` a `relative` member holds what the text form would print (the resolved name itself when it is not below the base). An operand that fails prints no object, only the usual diagnostic and exit status 1. `path_bytes`, `resolved_bytes` and `relative_bytes` carry a name that is not valid UTF-8, in hex. `-z` cannot be combined with `--json`. Not in GNU realpath.
+
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 

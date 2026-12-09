@@ -7,13 +7,13 @@ const std = @import("std");
 const numparse = @import("../numparse.zig");
 const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
+const jsonout = @import("../json.zig");
 const locate = @import("../lib/locate.zig");
 const fu = @import("../lib/fu_common.zig");
 const Io = std.Io;
 
 /// These commands have always used the general-purpose allocator without
 /// leak checking (their results live until exit).
-
 pub const default_db = locate.default_db;
 
 fn q(_: cli.Context, text: []const u8) cli.QuotedC {
@@ -29,6 +29,7 @@ fn usageText(ctx: cli.Context) []const u8 {
     \\      [-P | -H | --nofollow] [-L | --follow] [-m | --mmap] [-s | --stdio]
     \\      [-A | --all] [-p | --print] [-r | --regex] [--regextype=TYPE]
     \\      [--max-database-age D] [--version] [--help]
+    \\      [--json[=array|lines]]   (not in GNU)
     \\      pattern...
     \\
     ;
@@ -75,6 +76,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "statistics", .id = 'S' },
         .{ .name = "follow", .id = 'L' },
         .{ .name = "nofollow", .id = 'P' },
+        .{ .name = "json", .arg = .optional, .id = 2002 },
         .{ .name = "max-database-age", .arg = .required, .id = 2001 },
     });
     defer p.deinit();
@@ -121,6 +123,12 @@ pub fn main(ctx: cli.Context) u8 {
                     return 1;
                 };
             },
+            2002 => {
+                o.json = jsonout.formOf(opt.arg) orelse {
+                    cli.warn(ctx, "invalid argument '{s}' for '--json': use 'array' or 'lines'", .{opt.arg.?});
+                    return 1;
+                };
+            },
             2001 => {
                 const a = opt.arg.?;
                 if (a.len == 0) {
@@ -145,6 +153,10 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     const patterns = p.operands.items;
+    if (o.json != null and (o.separator == 0 or o.statistics)) {
+        cli.warn(ctx, "--json cannot be combined with {s}", .{if (o.separator == 0) "-0" else "--statistics"});
+        return 1;
+    }
     o.print = print_flag or (!o.count_only and !o.statistics);
     if (o.statistics) {
         if (patterns.len == 0) o.limit = null;

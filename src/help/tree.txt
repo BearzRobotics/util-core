@@ -68,6 +68,7 @@ usage: tree [-acdfghilnpqrstuvxACDFJQNSUX] [-L level [-R]] [-H [-]baseHREF]
   ------- XML/HTML/JSON/HYPERLINK options -------
   -X            Prints out an XML representation of the tree.
   -J            Prints out an JSON representation of the tree.
+  --json        Same as -J (not in GNU)
   -H baseHREF   Prints out HTML format with baseHREF as top directory.
   -T string     Replace the default HTML title and H1 header with string.
   --nolinks     Turn off hyperlinks in HTML output.

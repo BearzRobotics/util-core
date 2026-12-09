@@ -8,13 +8,14 @@ const paths = @import("../paths.zig");
 const readlink = @import("../lib/readlink.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "canonicalize", "canonicalize-existing", "canonicalize-missing", "no-newline", "quiet", "silent", "verbose", "zero", "help", "version" };
+const long_names = [_][]const u8{ "canonicalize", "canonicalize-existing", "canonicalize-missing", "no-newline", "quiet", "silent", "verbose", "zero", "help", "version", "json" };
 
 pub fn main(ctx: cli.Context) u8 {
     var mode: paths.Mode = .none;
     var newline = true;
     var verbose = false;
     var zero = false;
+    var as_json = false;
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(ctx.gpa);
     var only_operands = false;
@@ -51,6 +52,7 @@ pub fn main(ctx: cli.Context) u8 {
                 6 => verbose = true,
                 7 => zero = true,
                 8 => return help(ctx),
+                10 => as_json = true,
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -73,6 +75,10 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
+    if (as_json and zero) {
+        cli.warn(ctx, "--json cannot be combined with -z", .{});
+        return 1;
+    }
     if (files.items.len > 1 and !newline) {
         cli.warn(ctx, "ignoring --no-newline with multiple arguments", .{});
         newline = true;
@@ -81,7 +87,7 @@ pub fn main(ctx: cli.Context) u8 {
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     var rep: Report = .{ .ctx = &ctx, .out = &stdout.interface, .verbose = verbose };
     const env: readlink.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const result = readlink.run(env, .{ .mode = mode, .newline = newline, .zero = zero }, files.items, &stdout.interface, .{
+    const result = readlink.run(env, .{ .mode = mode, .newline = newline, .zero = zero, .json = as_json }, files.items, &stdout.interface, .{
         .context = &rep,
         .func = report,
     }) catch |e| switch (e) {
@@ -112,5 +118,5 @@ fn report(context: ?*anyopaque, ev: readlink.Event) void {
 }
 
 fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: readlink [OPTION]... FILE...\nPrint value of a symbolic link or canonical file name\n\n  -f, --canonicalize            canonicalize by following every symlink in\n                                every component of the given name recursively;\n                                all but the last component must exist\n  -e, --canonicalize-existing   canonicalize by following every symlink in\n                                every component of the given name recursively,\n                                all components must exist\n  -m, --canonicalize-missing    canonicalize by following every symlink in\n                                every component of the given name recursively,\n                                without requirements on components existence\n  -n, --no-newline              do not output the trailing delimiter\n  -q, --quiet,\n  -s, --silent                  suppress most error messages (on by default)\n  -v, --verbose                 report error messages\n  -z, --zero                    end each output line with NUL, not newline\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
+    return if (cli.writeStdout(ctx.io, "Usage: readlink [OPTION]... FILE...\nPrint value of a symbolic link or canonical file name\n\n  -f, --canonicalize            canonicalize by following every symlink in\n                                every component of the given name recursively;\n                                all but the last component must exist\n  -e, --canonicalize-existing   canonicalize by following every symlink in\n                                every component of the given name recursively,\n                                all components must exist\n  -m, --canonicalize-missing    canonicalize by following every symlink in\n                                every component of the given name recursively,\n                                without requirements on components existence\n  -n, --no-newline              do not output the trailing delimiter\n  -q, --quiet,\n  -s, --silent                  suppress most error messages (on by default)\n  -v, --verbose                 report error messages\n  -z, --zero                    end each output line with NUL, not newline\n      --json                    print one JSON object per name (not in GNU)\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
 }

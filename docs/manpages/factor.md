@@ -16,6 +16,9 @@ Print the prime factors of each number.
 -h, --exponents
 : Print repeated factors as `p^e` unless e is 1.
 
+--json
+: Print one JSON object per number: `number` (decimal string without leading zeros) and `factors`, the prime factors in ascending order as decimal strings (strings because they can exceed 2^53 and even 2^128; 0 and 1 have none). A token that is not a number gets the usual diagnostic and no object. It cannot be combined with `-h`. Not in GNU factor.
+
 --help, --version
 : Print help or version and exit.
 

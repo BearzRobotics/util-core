@@ -14,7 +14,6 @@ const Io = std.Io;
 
 /// These commands have always used the general-purpose allocator without
 /// leak checking (their results live until exit).
-
 const help_text = @embedFile("../help/tree.txt");
 
 fn oom(ctx: cli.Context) u8 {
@@ -90,6 +89,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "houtro", .arg = .required, .id = 2032 },
         .{ .name = "scheme", .arg = .required, .id = 2033 },
         .{ .name = "authority", .arg = .required, .id = 2034 },
+        .{ .name = "json", .id = 2035 },
     });
     defer p.deinit();
     p.silent = true;
@@ -160,7 +160,7 @@ pub fn main(ctx: cli.Context) u8 {
                 o.mode = .xml;
                 want_html = false;
             },
-            'J' => {
+            'J', 2035 => {
                 o.mode = .json;
                 want_html = false;
             },

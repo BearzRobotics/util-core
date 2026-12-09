@@ -9,6 +9,7 @@ Run COMMAND, then print system resource usage.
                               user %U
                               sys %S
   -q, --quiet               do not report a non-zero exit status or a signal
+      --json                write the report as one JSON object (not in GNU)
   -v, --verbose             print all resource usage information
   -h, --help                display this help and exit
   -V, --version             output version information and exit

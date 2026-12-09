@@ -13,6 +13,7 @@ const sys = @import("../sys.zig");
 const regex = @import("regex");
 const fnmatch = @import("../fnmatch.zig");
 const quote = @import("../quote.zig");
+const json = @import("../json.zig");
 const tzmod = @import("../tz.zig");
 const strftime = @import("../strftime.zig");
 const winpath = @import("../winpath.zig");
@@ -82,6 +83,11 @@ pub const Options = struct {
 
     /// --max-database-age in days.
     max_age_days: u64 = 8,
+
+    /// Extension (decision 0003): write each match as a JSON object (`array`:
+    /// one array, `lines`: one object per line); with `count_only`, one
+    /// object with the count. Names are not made printable.
+    json: ?json.Form = null,
 };
 
 pub const Event = union(enum) {
@@ -144,6 +150,8 @@ pub fn run(env: Env, options: Options, patterns: []const []const u8, writer: *Io
         .observer = observer,
     };
     defer s.deinit();
+    // An abandoned search still leaves a complete array.
+    errdefer s.closeJson();
 
     var list = std.mem.splitScalar(u8, options.database_path orelse default_db, ':');
     while (list.next()) |element| {
@@ -154,9 +162,14 @@ pub fn run(env: Env, options: Options, patterns: []const []const u8, writer: *Io
         }
     }
     if (!s.result.ended_early and options.count_only) {
-        var buf: [32]u8 = undefined;
-        s.write(std.fmt.bufPrint(&buf, "{d}\n", .{s.result.found}) catch unreachable);
+        if (options.json != null) {
+            s.print("{{\"count\":{d}}}\n", .{s.result.found});
+        } else {
+            var buf: [32]u8 = undefined;
+            s.write(std.fmt.bufPrint(&buf, "{d}\n", .{s.result.found}) catch unreachable);
+        }
     }
+    s.closeJson();
     s.flush();
     const zero_is_fine = s.result.ended_early or options.statistics or options.limit == @as(u64, 0);
     s.result.exit_status = if (s.result.found > 0 or zero_is_fine) 0 else 1;
@@ -245,6 +258,35 @@ const Search = struct {
     name: std.ArrayList(u8) = .empty,
     cleaned: std.ArrayList(u8) = .empty,
     stdin_read: bool = false,
+    json_started: bool = false,
+    json_closed: bool = false,
+
+    /// One match as a JSON object (`path`, and `path_bytes` when the name is
+    /// not UTF-8).
+    fn jsonName(s: *Search, name: []const u8) void {
+        if (s.result.write_failed) return;
+        const array = s.options.json.? == .array;
+        if (array) s.write(if (s.json_started) ",\n" else "[\n");
+        s.json_started = true;
+        s.writer.writeByte('{') catch {
+            s.result.write_failed = true;
+            return;
+        };
+        json.writeName(s.writer, "path", &.{name}) catch {
+            s.result.write_failed = true;
+            return;
+        };
+        s.write(if (array) "}" else "}\n");
+    }
+
+    /// End the array form: "]" (or "[]" when nothing matched).
+    fn closeJson(s: *Search) void {
+        if (s.json_closed) return;
+        s.json_closed = true;
+        const form = s.options.json orelse return;
+        if (form != .array or s.options.count_only) return;
+        s.write(if (s.json_started) "\n]\n" else "[]\n");
+    }
 
     fn deinit(s: *Search) void {
         if (s.matchers) |list| for (list) |*m| switch (m.*) {
@@ -426,7 +468,9 @@ const Search = struct {
             if (check != .either and s.exists(name) != (check == .existing)) continue;
             s.result.found += 1;
             if (s.options.statistics) totals.add(name);
-            if (s.options.print) {
+            if (s.options.print and s.options.json != null) {
+                s.jsonName(name);
+            } else if (s.options.print) {
                 if (s.options.terminal and s.options.separator != 0) {
                     s.cleaned.clearRetainingCapacity();
                     try quote.appendForTerminal(&s.cleaned, gpa, name, s.options.utf8);

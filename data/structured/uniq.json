@@ -2,9 +2,17 @@
   "version": 1,
   "command": "uniq",
   "identify": [
+    "--json",
     "--json-in"
+  ],
+  "json_args": [
+    "--json"
   ],
   "json_in_args": [
     "--json-in"
+  ],
+  "columns": [
+    "line",
+    "count"
   ]
 }

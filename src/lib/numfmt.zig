@@ -8,6 +8,7 @@
 const std = @import("std");
 const common = @import("common.zig");
 const fmt_float = @import("../fmt_float.zig");
+const json = @import("../json.zig");
 const localedata = @import("../localedata.zig");
 const unicode = @import("../unicode.zig");
 const Io = std.Io;
@@ -91,6 +92,10 @@ pub const Options = struct {
     debug: bool = false,
     /// Fields to convert (--field), sorted and merged; null: field 1 only.
     fields: ?[]const Range = null,
+    /// Extension (decision 0003): one JSON object per converted field
+    /// (`input`, `output`, `value`) instead of the converted lines. Header
+    /// lines and fields that are not converted are not written.
+    json: bool = false,
 };
 
 /// Diagnostics. Each is a problem with one input; `aborted` runs stop after
@@ -500,6 +505,17 @@ const Converter = struct {
     result: Result = .{},
     /// The number with its unit and suffix, built here before padding.
     text: std.ArrayList(u8) = .empty,
+    /// JSON mode: `w` collects the text path's output in `cap`, and each
+    /// converted field is written to `real` as an object.
+    real: ?*Io.Writer = null,
+    cap: ?*Io.Writer.Allocating = null,
+    /// The number rendered last, in the units it is printed in (before --to
+    /// scaling and rounding), when a double holds it exactly.
+    value: ?f64 = null,
+
+    fn flushOut(c: *Converter) Io.Writer.Error!void {
+        try (c.real orelse c.w).flush();
+    }
 
     /// %Lg, as the diagnostics show a value.
     fn general(c: *Converter, v: f80) Allocator.Error![]u8 {
@@ -545,6 +561,11 @@ const Converter = struct {
             return false;
         }
 
+        c.value = null;
+        {
+            const narrow: f64 = @floatCast(v);
+            if (std.math.isFinite(narrow) and @as(f80, narrow) == v) c.value = narrow;
+        }
         c.text.clearRetainingCapacity();
         if (o.scale_to == .none) {
             try c.appendFixed(roundTo(v, precision, o.round), precision);
@@ -628,6 +649,24 @@ const Converter = struct {
 
     /// Convert one selected field; `index` counts fields from 1.
     fn field(c: *Converter, original: []const u8, index: u64) Error!void {
+        const real = c.real orelse return c.fieldText(original, index);
+        const cap = c.cap.?;
+        const start = cap.written().len;
+        c.value = null;
+        try c.fieldText(original, index);
+        if (!c.result.aborted) {
+            const printed = cap.written()[start..];
+            try real.writeAll("{\"input\":");
+            try json.writeString(real, original);
+            try real.writeAll(",\"output\":");
+            try json.writeString(real, printed);
+            if (c.value) |v| try real.print(",\"value\":{d}", .{v});
+            try real.writeAll("}\n");
+        }
+        cap.shrinkRetainingCapacity(start);
+    }
+
+    fn fieldText(c: *Converter, original: []const u8, index: u64) Error!void {
         const o = c.o;
         var t = original;
         if (o.suffix) |s| {
@@ -685,6 +724,11 @@ const Converter = struct {
     }
 
     fn line(c: *Converter, text: []const u8, terminated: bool) Error!void {
+        defer if (c.cap) |cap| cap.clearRetainingCapacity();
+        return c.lineText(text, terminated);
+    }
+
+    fn lineText(c: *Converter, text: []const u8, terminated: bool) Error!void {
         const o = c.o;
         var start: usize = 0;
         var index: u64 = 1;
@@ -731,16 +775,19 @@ const Converter = struct {
             while (std.mem.findScalar(u8, rest, c.o.line_delim)) |at| {
                 if (header > 0) {
                     header -= 1;
-                    try c.w.writeAll(rest[0 .. at + 1]);
+                    if (c.real == null) try c.w.writeAll(rest[0 .. at + 1]);
                 } else try c.line(rest[0..at], true);
                 if (c.result.aborted) return;
                 rest = rest[at + 1 ..];
             }
-            try c.w.flush();
+            try c.flushOut();
         }
         const tail = batcher.rest();
         if (tail.len == 0) return;
-        if (header > 0) return c.w.writeAll(tail);
+        if (header > 0) {
+            if (c.real == null) try c.w.writeAll(tail);
+            return;
+        }
         try c.line(tail, false);
     }
 };
@@ -757,6 +804,13 @@ pub fn run(env: Env, o: Options, input: Input, w: *Io.Writer, observer: Observer
         .locale = if (o.grouping) localedata.numeric(env.io, arena.allocator(), env.environ) else null,
     };
     defer c.text.deinit(env.gpa);
+    var capture: Io.Writer.Allocating = .init(env.gpa);
+    defer capture.deinit();
+    if (o.json) {
+        c.real = w;
+        c.cap = &capture;
+        c.w = &capture.writer;
+    }
 
     switch (input) {
         .operands => |operands| {

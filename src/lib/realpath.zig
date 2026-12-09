@@ -8,6 +8,7 @@ const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const paths = @import("../paths.zig");
+const json = @import("../json.zig");
 
 pub const Env = common.Env;
 pub const Mode = paths.Mode;
@@ -23,6 +24,8 @@ pub const Options = struct {
     relative_to: ?[]const u8 = null,
     /// --relative-base=DIR.
     relative_base: ?[]const u8 = null,
+    /// Extension (decision 0003): one JSON object per resolved name.
+    json: bool = false,
 };
 
 /// What is done with symlinks (-P, -L, -s: the last one given counts).
@@ -108,6 +111,18 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer, 
                 rel_buf = paths.relativeTo(env.gpa, r, to) catch null;
                 if (rel_buf) |b| shown = b;
             }
+        }
+        if (opts.json) {
+            try out.writeByte('{');
+            try json.writeName(out, "path", &.{f});
+            try out.writeByte(',');
+            try json.writeName(out, "resolved", &.{r});
+            if (base_to != null) {
+                try out.writeByte(',');
+                try json.writeName(out, "relative", &.{shown});
+            }
+            try out.writeAll("}\n");
+            continue;
         }
         try out.writeAll(shown);
         try out.writeByte(if (opts.zero) 0 else '\n');

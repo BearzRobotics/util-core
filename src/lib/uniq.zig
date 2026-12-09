@@ -12,6 +12,7 @@ const Io = std.Io;
 const common = @import("common.zig");
 const lines = @import("../lines.zig");
 const stickyout = @import("stickyout.zig");
+const json = @import("../json.zig");
 
 pub const Env = common.Env;
 pub const Input = common.Input;
@@ -37,6 +38,10 @@ pub const Options = struct {
     check_chars: usize = std.math.maxInt(usize),
     /// Line terminator for input and output.
     term: u8 = '\n',
+    /// Extension (decision 0003): one JSON object per output group, `line`
+    /// and `count`. The groups are those -d, -u and (like -d) -D select; -c
+    /// and the group separators have no effect.
+    json: bool = false,
 };
 
 /// A read error; the groups seen so far are still written.
@@ -50,7 +55,15 @@ pub const Observer = common.Observer(Event);
 
 /// Filter `input` onto `writer`. An input that cannot be opened is returned
 /// as an error (the caller words it); there is nothing to resume then.
-pub fn run(env: Env, options: Options, input: Input, writer: *Io.Writer, observer: Observer) !Result {
+pub fn run(env: Env, options_in: Options, input: Input, writer: *Io.Writer, observer: Observer) !Result {
+    var options = options_in;
+    if (options.json) {
+        // A group is one record, so -D selects the groups of several lines.
+        if (options.all_repeated) options.output_unique = false;
+        options.all_repeated = false;
+        options.group = false;
+        options.count = false;
+    }
     const opened = try input.open(env.io);
     defer opened.close(env.io);
     var out = stickyout.Out.init(writer);
@@ -140,6 +153,21 @@ fn startAllRepeated(out: *stickyout.Out, cfg: Options, printed: *u64) void {
 }
 
 fn finishGroup(out: *stickyout.Out, first: []const u8, count: u64, cfg: Options) void {
+    if (cfg.json) {
+        const wanted = if (count == 1) cfg.output_unique else cfg.output_first_repeated;
+        if (!wanted) return;
+        if (out.failed) return;
+        out.w.writeByte('{') catch {
+            out.failed = true;
+            return;
+        };
+        json.writeName(out.w, "line", &.{first}) catch {
+            out.failed = true;
+            return;
+        };
+        out.print(",\"count\":{d}}}\n", .{count});
+        return;
+    }
     if (cfg.group) {
         if (cfg.method == .append or cfg.method == .both) out.writeByte(cfg.term);
         return;

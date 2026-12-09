@@ -34,6 +34,9 @@ With **--bench** the program is a small benchmarking tool: every operand is a co
 -v, --verbose
 : Print every measurement, one per line.
 
+--json
+: Write the report as one JSON object instead of text, to standard error or to the `-o` file: `command` (array), `exit_status` (null when a signal ended the command), `signal` (null when it exited), `real`, `user` and `sys` in seconds (numbers), `cpu_percent`, `max_rss_kb`, `major_faults`, `minor_faults`, `voluntary_switches`, `involuntary_switches`, `swaps`, `fs_inputs`, `fs_outputs`, `msgs_sent`, `msgs_received`, `signals_delivered` and `page_size`. `-q` has no effect. It cannot be combined with `-f`, `-p`, `-v` or `--bench`. Not in GNU time.
+
 -h, --help, -V, --version
 : Print help or version and exit.
 
