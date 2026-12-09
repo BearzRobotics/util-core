@@ -1,26 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
-//! mkdir library: make directories.
-//! References: GNU coreutils manual "mkdir invocation" (9.7); POSIX.1-2024
-//! mkdir.
+//! mkdir as a library: create directories, with -p their missing parents, and
+//! give them the mode asked for.
 //!
-//! Each directory is created and changed relative to its open parent
-//! (dirat.zig), and the change is refused if a symbolic link has taken the new
-//! directory's place.
-//!
-//! The caller resolves -m MODE against the umask with src/mode.zig and passes
-//! the result and the bits the text decided (`Options.mode_decided`). As in
-//! GNU (gnulib mkdir-p and dirchownmod), the directory gets exactly the mode
-//! in those bits; a set-ID bit it inherited stays unless decided. With
-//! `parents`, missing parents get the umask-modified mode plus u+wx (GNU:
-//! "=rwx,u+wx") and keep what they inherit, and existing directories are not
-//! an error. SELinux/SMACK contexts are not supported.
+//! Written from POSIX mkdir, mkdir(2), the "mkdir invocation" part of the
+//! coreutils manual, docs/compatibility/mkdir.md, and from the behaviour and
+//! system calls of the installed program and an earlier build.
 
 const std = @import("std");
 const winpath = @import("../winpath.zig");
 const sys = @import("../sys.zig");
 const dirat = @import("../dirat.zig");
 const mode_mod = @import("../mode.zig");
-const Io = std.Io;
 const common = @import("common.zig");
 
 pub const Env = common.Env;
@@ -28,15 +18,19 @@ pub const Env = common.Env;
 pub const Options = struct {
     /// -p: create missing parents, no error for an existing directory.
     parents: bool = false,
+
     /// Exact final mode (already resolved against the umask), or null for
     /// a=rwx - umask.
     mode: ?u16 = null,
+
     /// The bits of `mode` that its text decides (the `decided` of mode.zig's
     /// `applyTracked`). Null: as for `mode` written in octal, which leaves an
     /// inherited set-ID bit unless `mode` sets it.
     mode_decided: ?u16 = null,
+
     /// -v: report each created directory (`Event.created`).
     verbose: bool = false,
+
     /// The process umask, supplied by the caller (this library never reads or
     /// changes process-wide state).
     umask: u16 = 0o022,
@@ -45,23 +39,28 @@ pub const Options = struct {
 pub const Event = union(enum) {
     /// A directory was created (the -v message).
     created: []const u8,
+
     /// A prefix of the path exists and is not a directory.
     not_a_directory: []const u8,
+
     /// The final component exists and is not a directory (-p).
     exists: []const u8,
+
     /// Creating `path` failed.
     create_failed: struct { path: []const u8, errno: sys.E },
+
     /// Setting the permissions of `path` failed.
     chmod_failed: struct { path: []const u8, errno: sys.E },
 };
+
 pub const Observer = common.Observer(Event);
 
 /// Create each directory in turn; problems go to `observer` and the run
 /// continues. Returns false when any directory failed.
 pub fn run(env: Env, options: Options, dirs: []const []const u8, observer: Observer) bool {
     var ok = true;
-    for (dirs) |d| {
-        if (!makeOne(env, d, options, observer)) ok = false;
+    for (dirs) |path| {
+        if (!makeOne(env, path, options, observer)) ok = false;
     }
     return ok;
 }
@@ -69,99 +68,127 @@ pub fn run(env: Env, options: Options, dirs: []const []const u8, observer: Obser
 /// Create `path` (and with `parents` its missing ancestors). Returns false
 /// after reporting an error.
 pub fn makeOne(env: Env, path: []const u8, options: Options, observer: Observer) bool {
-    const io = env.io;
-    if (options.parents) {
-        // Walk the prefixes of the path, creating the missing ones.
-        const trimmed = trimSlashes(path);
-        var idx: usize = winpath.rootEnd(trimmed);
-        while (idx < trimmed.len) {
-            // End of the next component (skip leading slashes first).
-            while (idx < trimmed.len and winpath.isSep(trimmed[idx])) idx += 1;
-            while (idx < trimmed.len and !winpath.isSep(trimmed[idx])) idx += 1;
-            const prefix = trimmed[0..idx];
-            const is_last = idx >= trimmed.len;
-            if (is_last) break;
-            const st = Io.Dir.cwd().statFile(io, prefix, .{});
-            if (st) |s| {
-                if (s.kind == .directory) continue;
-                observer.emit(.{ .not_a_directory = prefix });
-                return false;
-            } else |_| {}
-            // Parent mode: umask-modified rwx plus u+wx.
-            const pmode: u16 = (0o777 & ~options.umask) | 0o300;
-            var pe: sys.E = .SUCCESS;
-            const spot = dirat.Spot.open(prefix, &pe) orelse {
-                observer.emit(.{ .create_failed = .{ .path = prefix, .errno = pe } });
-                return false;
-            };
-            defer spot.close();
-            if (sys.mkdirAt(spot.dir, spot.name, pmode)) |e| {
-                if (e == .EXIST) continue;
-                observer.emit(.{ .create_failed = .{ .path = prefix, .errno = e } });
+    _ = env; // only descriptor-level calls are made, through sys
+    if (!options.parents) return create(path, path, .final, options, observer);
+
+    const trimmed = trimSlashes(path);
+    var from = winpath.rootEnd(trimmed);
+    while (winpath.nextSep(trimmed, from)) |sep| {
+        const ancestor = trimmed[0..sep];
+        var err: sys.E = .SUCCESS;
+        if (sys.fileStat(ancestor, true, &err)) |st| {
+            if (!st.isDir()) {
+                observer.emit(.{ .not_a_directory = ancestor });
                 return false;
             }
-            // The kernel's set-group-ID inheritance must survive this.
-            if (pmode != (pmode & ~options.umask)) _ = spot.setModeKeeping(0o040000, pmode, 0o7000);
-            if (options.verbose) observer.emit(.{ .created = prefix });
-        }
-        // Final component: an existing directory is not an error with -p.
-        if (Io.Dir.cwd().statFile(io, trimmed, .{})) |s| {
-            if (s.kind == .directory) return true;
-            observer.emit(.{ .exists = path });
+        } else if (!create(ancestor, ancestor, .ancestor, options, observer)) {
             return false;
-        } else |_| {}
+        }
+        from = sep;
+        while (from < trimmed.len and winpath.isSep(trimmed[from])) from += 1;
     }
-    var decided: u16 = 0;
-    var create_mode: u16 = 0o777;
-    if (options.mode) |m| {
-        decided = options.mode_decided orelse ((m & mode_mod.set_id_bits) | 0o1777);
-        // With special bits to settle afterwards, GNU creates the directory
-        // closed to writing by others, and that shows where the mode leaves
-        // the write bits open ("g-s" gives rwxr-xr-x).
-        const special = decided & mode_mod.set_id_bits != 0 or m & 0o1000 != 0;
-        create_mode = m & @as(u16, if (special) 0o1755 else 0o1777);
+
+    var err: sys.E = .SUCCESS;
+    if (sys.fileStat(trimmed, true, &err)) |st| {
+        if (st.isDir()) return true;
+        observer.emit(.{ .exists = path });
+        return false;
     }
-    var pe: sys.E = .SUCCESS;
-    const spot = dirat.Spot.open(path, &pe) orelse {
-        observer.emit(.{ .create_failed = .{ .path = path, .errno = pe } });
+    // Messages and the call itself keep the trailing separators.
+    return create(path, trimmed, .final, options, observer);
+}
+
+const Role = enum { ancestor, final };
+
+/// Make one directory. With `parents`, finding it there already is not an
+/// error; `lookup` is the name to examine it by then.
+fn create(path: []const u8, lookup: []const u8, role: Role, options: Options, observer: Observer) bool {
+    var err: sys.E = .SUCCESS;
+    // Held open so that the mode is set where the directory was made.
+    const spot = dirat.Spot.open(path, &err) orelse {
+        observer.emit(.{ .create_failed = .{ .path = path, .errno = err } });
         return false;
     };
     defer spot.close();
-    if (sys.mkdirAt(spot.dir, spot.name, create_mode)) |e| {
-        // With -p it does not matter who made the directory, also when that
-        // happened after the look above. Its mode is left as it is.
-        if (options.parents and e == .EXIST) {
-            if (Io.Dir.cwd().statFile(io, path, .{})) |s| {
-                if (s.kind == .directory) return true;
-            } else |_| {}
+
+    // An ancestor must let us create the next one, whatever the umask says.
+    const ancestor_mode: u32 = (0o777 & ~@as(u32, options.umask)) | 0o300;
+    const asked: ?Asked = if (role == .final) Asked.of(options) else null;
+    const initial: u32 = switch (role) {
+        .ancestor => ancestor_mode,
+        .final => if (asked) |a| a.initial() else 0o777,
+    };
+
+    if (sys.mkdirAt(spot.dir, spot.name, initial)) |e| {
+        if (e == .EXIST and options.parents) {
+            // Someone else made it, or it is a link. For an ancestor the
+            // next step finds out whether it will do.
+            if (role == .ancestor) return true;
+            var ignored: sys.E = .SUCCESS;
+            if (sys.fileStat(lookup, true, &ignored)) |st| {
+                if (st.isDir()) return true;
+            }
         }
         observer.emit(.{ .create_failed = .{ .path = path, .errno = e } });
         return false;
     }
     if (options.verbose) observer.emit(.{ .created = path });
-    if (options.mode) |m| {
-        // The kernel applied the umask at creation; set the exact mode now.
-        if (setNewMode(spot, create_mode, m, decided)) |e| {
-            observer.emit(.{ .chmod_failed = .{ .path = path, .errno = e } });
-            return false;
-        }
+
+    switch (role) {
+        // A failure here shows when the next directory cannot be made.
+        .ancestor => if (options.umask & 0o300 != 0) {
+            _ = spot.setModeKeeping(directory_type, ancestor_mode, mode_mod.set_id_bits);
+        },
+        .final => if (asked) |a| {
+            if (a.apply(spot)) |e| {
+                observer.emit(.{ .chmod_failed = .{ .path = path, .errno = e } });
+                return false;
+            }
+        },
     }
     return true;
 }
 
-/// Give the directory just created with `create_mode` its final mode: `mode`
-/// where a decided bit is not yet right, and what it already has (counting an
-/// inherited set-ID bit) everywhere else.
-fn setNewMode(spot: dirat.Spot, create_mode: u16, mode: u16, decided: u16) ?sys.E {
-    var err: sys.E = .SUCCESS;
-    const now = sys.fileStatAt(spot.dir, spot.name, false, &err) orelse return err;
-    const had: u32 = create_mode | (now.mode & mode_mod.set_id_bits);
-    const wrong = (had ^ mode) & decided != 0;
-    return spot.setMode(0o040000, if (wrong) mode | (had & ~@as(u32, decided)) else had);
-}
+const directory_type: u32 = 0o040000;
 
-fn trimSlashes(p: []const u8) []const u8 {
-    return winpath.trimKeepingRoot(p);
+/// The mode the caller wants on the final directory.
+const Asked = struct {
+    mode: u16,
+    decided: u16,
+
+    fn of(options: Options) ?Asked {
+        const mode = options.mode orelse return null;
+        return .{ .mode = mode, .decided = options.mode_decided orelse (mode | ~mode_mod.set_id_bits) };
+    }
+
+    /// Set-ID or sticky bits are involved.
+    fn special(a: Asked) bool {
+        return a.mode & 0o7000 != 0 or a.decided & mode_mod.set_id_bits != 0;
+    }
+
+    /// For mkdir(2). While special bits are still to be settled, nobody
+    /// else may write.
+    fn initial(a: Asked) u32 {
+        return if (a.special()) a.mode & 0o1755 else a.mode;
+    }
+
+    /// mkdir(2) applies the umask and may drop special bits, so set the mode.
+    fn apply(a: Asked, spot: dirat.Spot) ?sys.E {
+        var err: sys.E = .SUCCESS;
+        const st = sys.fileStatAt(spot.dir, spot.name, false, &err) orelse return err;
+        // With special bits, if what was asked of mkdir(2) (plus the special
+        // bits the directory got) agrees in every bit the mode text decided,
+        // that is the result; the other bits do not come from `mode`.
+        if (a.special()) {
+            const made: u32 = a.initial() | (st.mode & 0o7000);
+            if ((made ^ a.mode) & a.decided & 0o7777 == 0) return spot.setMode(directory_type, made);
+        }
+        return spot.setModeKeeping(directory_type, a.mode, mode_mod.set_id_bits & ~a.decided);
+    }
+};
+
+fn trimSlashes(path: []const u8) []const u8 {
+    return winpath.trimKeepingRoot(path);
 }
 
 test "trimSlashes" {

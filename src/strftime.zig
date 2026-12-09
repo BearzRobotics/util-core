@@ -1,372 +1,432 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
-//! strftime, in the C locale or with the names and formats of `Tm.locale`, with the GNU extensions of gnulib's nstrftime:
-//! the flags `_ - 0 ^ # :`, field widths, %N (nanoseconds), %s, the %:z family,
-//! and %F/%G/%V/%U/%W week arithmetic. Used by date, ls, stat, pr, who, du,
-//! touch and find.
+//! date(1) and strftime(3) conversions with the GNU flags and widths.
 //!
-//! Reference: GNU coreutils manual "date invocation" (Date conversion
-//! specifiers), POSIX.1-2024 strftime/date, and gnulib nstrftime behaviour
-//! checked against /usr/bin/date 9.7.
+//! Written from POSIX strftime, strftime(3), date(1), the "Date format
+//! specifiers" part of the coreutils manual, ISO 8601 week numbering, and from
+//! observing what date prints (the installed program and an earlier build).
 
 const std = @import("std");
 const tz = @import("tz.zig");
 const unicode = @import("unicode.zig");
 const localedata = @import("localedata.zig");
 
-const weekdays = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-const months = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
-
-/// The padding flag in force: the last of _ - 0 + counts. `plus` pads like
-/// `zero`; on a year it may also add a sign.
-const Pad = enum { default, none, space, zero, plus };
-
 /// ISO 8601 week number and year of `tm`.
 pub fn isoWeek(tm: *const tz.Tm) struct { year: i64, week: i64 } {
-    const wd: i64 = @mod(@as(i64, tm.wday) + 6, 7); // Monday = 0
-    const yday: i64 = tm.yday;
-    var week = @divFloor(yday - wd + 10, 7);
+    // A week belongs to the year that holds its Thursday.
     var year = tm.year;
-    if (week < 1) {
+    var thursday: i64 = @as(i64, tm.yday) - daysSinceMonday(tm) + 3;
+    if (thursday < 0) {
         year -= 1;
-        const ylen: i64 = if (tz.isLeap(year)) 366 else 365;
-        week = @divFloor(yday + ylen - wd + 10, 7);
-    } else if (week == 53) {
-        const ylen: i64 = if (tz.isLeap(year)) 366 else 365;
-        if (yday - wd + 3 >= ylen) {
-            week = 1;
-            year += 1;
-        }
+        thursday += yearLength(year);
+    } else if (thursday >= yearLength(year)) {
+        thursday -= yearLength(year);
+        year += 1;
     }
-    return .{ .year = year, .week = week };
+    return .{ .year = year, .week = @divFloor(thursday, 7) + 1 };
 }
 
-/// What a conversion was written with.
+fn daysSinceMonday(tm: *const tz.Tm) i64 {
+    return @mod(@as(i64, tm.wday) + 6, 7);
+}
+
+fn yearLength(year: i64) i64 {
+    const leap = @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
+    return if (leap) 366 else 365;
+}
+
+/// The last of the flags `-`, `_`, `0` and `+` given.
+const Pad = enum { default, none, space, zero, plus };
+
+/// A conversion specification, without the conversion character.
 const Spec = struct {
     pad: Pad = .default,
-    width: ?usize = null,
-    /// ^
+    /// `^`
     upper: bool = false,
-    /// #
+    /// `#`
     swap: bool = false,
+    width: ?u32 = null,
+    /// `E`, `O` or 0.
+    modifier: u8 = 0,
+    colons: usize = 0,
 };
 
-/// Text in its field: - drops the padding, 0 and + pad with zeros, anything
-/// else with blanks.
-fn writeText(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8, spec: Spec) !void {
-    const want = if (spec.pad == .none) 0 else spec.width orelse 0;
-    if (text.len < want) try out.appendNTimes(gpa, if (spec.pad == .zero or spec.pad == .plus) '0' else ' ', want - text.len);
-    try out.appendSlice(gpa, text);
-}
+/// Larger widths mean the same: none of them can be produced.
+const max_width: u32 = std.math.maxInt(i32);
 
 const Case = enum { keep, upper, lower };
 
-fn writeCased(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8, case: Case, spec: Spec) !void {
-    var cased: std.ArrayList(u8) = .empty;
-    defer cased.deinit(gpa);
-    var i: usize = 0;
-    while (case != .keep and i < text.len) {
-        const d = unicode.decode(text, i);
-        if (d.valid) {
-            var buf: [4]u8 = undefined;
-            try cased.appendSlice(gpa, unicode.encode(if (case == .upper) unicode.toUpper(d.cp) else unicode.toLower(d.cp), &buf));
-        } else try cased.append(gpa, text[i]);
-        i += d.len;
+const Number = struct {
+    magnitude: u64,
+    /// Kept apart from the magnitude: the century of year -1 is "-0".
+    negative: bool = false,
+    /// The width when none is given, sign included.
+    digits: u32 = 2,
+    fill: u8 = '0',
+    /// For years and centuries: how many digits fit before `+` shows a sign.
+    year_digits: ?u32 = null,
+
+    fn signed(value: i64, digits: u32) Number {
+        return .{ .magnitude = @abs(value), .negative = value < 0, .digits = digits };
     }
-    try writeText(out, gpa, if (case == .keep) text else cased.items, spec);
-}
+};
 
-/// A number of at least `digits` places, sign included, padded with
-/// `default_pad`. A width given replaces `digits`. `sign` is printed before
-/// the magnitude.
-fn paddedNumber(out: *std.ArrayList(u8), gpa: std.mem.Allocator, sign: []const u8, magnitude: u64, digits: usize, default_pad: Pad, spec: Spec) !void {
-    var buf: [32]u8 = undefined;
-    const s = std.fmt.bufPrint(&buf, "{d}", .{magnitude}) catch unreachable;
-    const pad = if (spec.pad == .default) default_pad else spec.pad;
-    const len = sign.len + s.len;
-    const want = if (pad == .none) len else @max(len, spec.width orelse digits);
-    if (pad == .space) try out.appendNTimes(gpa, ' ', want - len);
-    try out.appendSlice(gpa, sign);
-    if (pad != .space) try out.appendNTimes(gpa, '0', want - len);
-    try out.appendSlice(gpa, s);
-}
+const english: localedata.Time = .{
+    .abday = .{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" },
+    .day = .{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" },
+    .abmon = .{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" },
+    .mon = .{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" },
+    .am_pm = .{ "AM", "PM" },
+    // The E modifier gives the year as the C library writes it, which is what
+    // %c and %x show in the C locale.
+    .d_t_fmt = "%a %b %e %H:%M:%S %EY",
+    .d_fmt = "%m/%d/%Ey",
+    .t_fmt = "%H:%M:%S",
+    .t_fmt_ampm = "%I:%M:%S %p",
+    .date_fmt = "%a %b %e %H:%M:%S %Z %Y",
+};
 
-fn number(out: *std.ArrayList(u8), gpa: std.mem.Allocator, value: i64, digits: usize, default_pad: Pad, spec: Spec) !void {
-    try paddedNumber(out, gpa, if (value < 0) "-" else "", @abs(value), digits, default_pad, spec);
-}
+const Formatter = struct {
+    out: *std.ArrayList(u8),
+    gpa: std.mem.Allocator,
+    tm: *const tz.Tm,
+    epoch: i64,
+    nsec: u32,
 
-/// The conversions of a year or a part of one: `base` places, and with the +
-/// flag a sign when the year takes more than that, or the field is wider.
-fn yearish(out: *std.ArrayList(u8), gpa: std.mem.Allocator, negative: bool, magnitude: u64, base: usize, spec: Spec) !void {
-    var buf: [32]u8 = undefined;
-    const s = std.fmt.bufPrint(&buf, "{d}", .{magnitude}) catch unreachable;
-    var sign: []const u8 = if (negative) "-" else "";
-    if (!negative and spec.pad == .plus and ((spec.width orelse base) > base or s.len > base)) sign = "+";
-    try paddedNumber(out, gpa, sign, magnitude, base, .zero, spec);
-}
+    const Error = std.mem.Allocator.Error;
 
-/// The last two digits of a year, as gnulib counts them before year 0 too.
-fn twoDigits(year: i64) u64 {
-    return @abs(@rem(year, 100));
-}
-
-/// %N: the width is the number of digits. - drops trailing zeros and _ puts
-/// blanks in their place; one digit always stays.
-fn nanoseconds(out: *std.ArrayList(u8), gpa: std.mem.Allocator, nsec: u32, spec: Spec) !void {
-    var buf: [9]u8 = undefined;
-    _ = std.fmt.bufPrint(&buf, "{d:0>9}", .{nsec}) catch unreachable;
-    const width = spec.width orelse 9;
-    var digits: []const u8 = buf[0..@min(width, 9)];
-    if (spec.pad == .none or spec.pad == .space) {
-        while (digits.len > 1 and digits[digits.len - 1] == '0') digits = digits[0 .. digits.len - 1];
-    }
-    try out.appendSlice(gpa, digits);
-    if (spec.pad == .none or width <= digits.len) return;
-    try out.appendNTimes(gpa, if (spec.pad == .space) ' ' else '0', width - digits.len);
-}
-
-/// What the C library prints for `%conv`, put in the field `spec` asks for.
-/// Its years differ from gnulib's: a year and a century are not padded, and
-/// before year 0 the century and the year of it round down.
-fn writeSystemNumber(out: *std.ArrayList(u8), gpa: std.mem.Allocator, conv: u8, tm: *const tz.Tm, epoch: i64, nsec: u32, spec: Spec) std.mem.Allocator.Error!void {
-    var tmp: std.ArrayList(u8) = .empty;
-    defer tmp.deinit(gpa);
-    switch (conv) {
-        'C' => {
-            // (Zig would put a + on a padded signed number.)
-            const century = @divFloor(tm.year, 100);
-            try tmp.print(gpa, "{s}{d}", .{ if (century < 0) "-" else "", @abs(century) });
-        },
-        'y' => try tmp.print(gpa, "{d:0>2}", .{@as(u64, @intCast(@mod(tm.year, 100)))}),
-        'g' => try tmp.print(gpa, "{d:0>2}", .{@as(u64, @intCast(@mod(isoWeek(tm).year, 100)))}),
-        'G' => try tmp.print(gpa, "{d}", .{isoWeek(tm).year}),
-        'Y' => try tmp.print(gpa, "{d}", .{tm.year}),
-        else => try format(&tmp, gpa, &.{ '%', conv }, tm, epoch, nsec),
-    }
-    try writeCased(out, gpa, tmp.items, .keep, spec);
-}
-
-/// Whether the E or O modifier goes with `conv`; otherwise the directive is
-/// not one and is printed as it stands.
-fn modifierFits(modifier: u8, conv: u8) bool {
-    return std.mem.indexOfScalar(u8, switch (modifier) {
-        'E' => "cnpqrstuxyzCPRTXYZ%",
-        else => "bdeghjklmnprstuwyzBCGHIMNPRSTUVWZ%",
-    }, conv) != null;
-}
-
-/// %z with up to three colons. As GNU: the offset is one number (hhmm, h:mm,
-/// h:mm:ss) in a field whose width, sign included, defaults to that of the
-/// full form. - drops the
-/// padding, _ puts blanks before the sign, otherwise zeros follow it.
-fn zoneOffset(out: *std.ArrayList(u8), gpa: std.mem.Allocator, tm: *const tz.Tm, colons: usize, width: ?usize, pad: Pad) !void {
-    const off = tm.gmtoff;
-    // The zone "-00" stands for an unknown offset.
-    const negative = off < 0 or (off == 0 and std.mem.startsWith(u8, tm.zoneName(), "-"));
-    const a: u32 = @abs(off);
-    const hh = a / 3600;
-    const mm = (a % 3600) / 60;
-    const ss = a % 60;
-    // %:::z shows no more than it has to.
-    const form: usize = if (colons < 3) colons else if (ss != 0) 2 else if (mm != 0) 1 else 3;
-    var buf: [32]u8 = undefined;
-    const text = switch (form) {
-        0 => std.fmt.bufPrint(&buf, "{d}", .{hh * 100 + mm}),
-        1 => std.fmt.bufPrint(&buf, "{d}:{d:0>2}", .{ hh, mm }),
-        2 => std.fmt.bufPrint(&buf, "{d}:{d:0>2}:{d:0>2}", .{ hh, mm, ss }),
-        else => std.fmt.bufPrint(&buf, "{d}", .{hh}),
-    } catch unreachable;
-    const least: usize = switch (form) {
-        0 => 5,
-        1 => 6,
-        2 => 9,
-        else => 3,
-    };
-    const len = 1 + text.len;
-    const field = if (pad == .none) len else @max(len, width orelse least);
-    if (pad == .space) try out.appendNTimes(gpa, ' ', field - len);
-    try out.append(gpa, if (negative) '-' else '+');
-    if (pad != .space) try out.appendNTimes(gpa, '0', field - len);
-    try out.appendSlice(gpa, text);
-}
-
-fn ampm(tm: *const tz.Tm) []const u8 {
-    const half = @intFromBool(tm.hour >= 12);
-    if (tm.locale) |l| return l.am_pm[half];
-    return if (half == 1) "PM" else "AM";
-}
-
-/// Expand a format of the locale itself. %c, %x, %X and %r inside one mean
-/// the C forms, so no locale file can make this go round.
-fn expand(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, tm: *const tz.Tm, l: *const localedata.Time, epoch: i64, nsec: u32) std.mem.Allocator.Error!void {
-    var inner = l.*;
-    inner.d_t_fmt = "%a %b %e %H:%M:%S %Y";
-    inner.d_fmt = "%m/%d/%y";
-    inner.t_fmt = "%H:%M:%S";
-    inner.t_fmt_ampm = "%I:%M:%S %p";
-    var copy = tm.*;
-    copy.locale = &inner;
-    try format(out, gpa, fmt, &copy, epoch, nsec);
-}
-
-/// Append the formatted time. `epoch` and `nsec` feed %s and %N.
-pub fn format(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, tm: *const tz.Tm, epoch: i64, nsec: u32) std.mem.Allocator.Error!void {
-    var i: usize = 0;
-    while (i < fmt.len) {
-        const c = fmt[i];
-        if (c != '%') {
-            try out.append(gpa, c);
-            i += 1;
-            continue;
-        }
-        const start = i;
-        i += 1;
-        var spec: Spec = .{};
-        while (i < fmt.len) : (i += 1) {
-            switch (fmt[i]) {
-                '_' => spec.pad = .space,
+    /// `nested`: `fmt` is itself the expansion of %c, %x, %X or %r.
+    fn expand(f: *Formatter, fmt: []const u8, nested: bool) Error!void {
+        var i: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, fmt, i, '%')) |percent| {
+            try f.out.appendSlice(f.gpa, fmt[i..percent]);
+            i = percent + 1;
+            var spec: Spec = .{};
+            while (i < fmt.len) : (i += 1) switch (fmt[i]) {
                 '-' => spec.pad = .none,
+                '_' => spec.pad = .space,
                 '0' => spec.pad = .zero,
                 '+' => spec.pad = .plus,
                 '^' => spec.upper = true,
                 '#' => spec.swap = true,
                 else => break,
+            };
+            while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) {
+                spec.width = @min((spec.width orelse 0) *| 10 +| (fmt[i] - '0'), max_width);
             }
-        }
-        // As GNU, no field is wider than INT_MAX.
-        while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) spec.width = @min((spec.width orelse 0) *| 10 +| (fmt[i] - '0'), std.math.maxInt(i32));
-        var modifier: u8 = 0;
-        if (i < fmt.len and (fmt[i] == 'E' or fmt[i] == 'O')) {
-            modifier = fmt[i];
-            i += 1;
-        }
-        var colons: usize = 0;
-        while (i < fmt.len and fmt[i] == ':') : (i += 1) colons += 1;
-        if (i >= fmt.len) {
-            try writeCased(out, gpa, fmt[start..], if (spec.upper) .upper else .keep, spec);
-            break;
-        }
-        var conv = fmt[i];
-        i += 1;
-        // Colons go with z alone, three at most. When something else follows
-        // them, GNU takes the directive to end at the first.
-        if (colons > 0 and conv != 'z') {
-            i -= colons;
-            conv = 0;
-        } else if (colons > 3) conv = 0;
-        if (modifier != 0 and conv != 0 and !modifierFits(modifier, conv)) conv = 0;
-        // In the C locale E and O change nothing in what a number looks like,
-        // and GNU leaves these to the system: only the padding is its own.
-        const system = if (modifier == 'O') "deHIjklmMSuUVwWCgGyz" else if (modifier == 'E') "CyY" else "";
-        // With O a negative value stays GNU's own, written as without O.
-        const negative = modifier == 'O' and switch (conv) {
-            'z' => tm.gmtoff < 0 or (tm.gmtoff == 0 and std.mem.startsWith(u8, tm.zoneName(), "-")),
-            's' => epoch < 0,
-            'C' => tm.year < 0,
-            'G' => isoWeek(tm).year < 0,
-            else => false,
-        };
-        if (conv != 0 and colons == 0 and !negative and std.mem.indexOfScalar(u8, system, conv) != null) {
-            try writeSystemNumber(out, gpa, conv, tm, epoch, nsec, spec);
-            continue;
-        }
-        const name_case: Case = if (spec.upper or spec.swap) .upper else .keep;
-        const year = tm.year;
-        const hour12: i64 = if (tm.hour % 12 == 0) 12 else tm.hour % 12;
-        switch (conv) {
-            // % takes no flags, width or modifier. With any, the whole thing is
-            // text, which GNU pads as if the closing % were not part of it.
-            '%' => if (i - start == 2) try out.append(gpa, '%') else {
-                var short = spec;
-                if (short.width) |w| short.width = w +| 1;
-                try writeText(out, gpa, fmt[start..i], short);
-            },
-            'n' => try writeText(out, gpa, "\n", spec),
-            't' => try writeText(out, gpa, "\t", spec),
-            'a' => try writeCased(out, gpa, if (tm.locale) |l| l.abday[tm.wday] else weekdays[tm.wday][0..3], name_case, spec),
-            'A' => try writeCased(out, gpa, if (tm.locale) |l| l.day[tm.wday] else weekdays[tm.wday], name_case, spec),
-            'b', 'h' => try writeCased(out, gpa, if (tm.locale) |l| l.abmon[tm.mon - 1] else months[tm.mon - 1][0..3], name_case, spec),
-            'B' => try writeCased(out, gpa, if (tm.locale) |l| l.mon[tm.mon - 1] else months[tm.mon - 1], name_case, spec),
-            // # gives the other case of what these print by themselves.
-            'p' => try writeCased(out, gpa, ampm(tm), if (spec.swap) .lower else .keep, spec),
-            'P' => try writeCased(out, gpa, ampm(tm), .lower, spec),
-            'Z' => try writeCased(out, gpa, tm.zoneName(), if (spec.swap) .lower else if (spec.upper) .upper else .keep, spec),
-            'c', 'D', 'F', 'r', 'R', 'T', 'x', 'X' => {
-                var tmp: std.ArrayList(u8) = .empty;
-                defer tmp.deinit(gpa);
-                var outer = spec;
-                switch (conv) {
-                    'F' => {
-                        // "%+4Y-%m-%d" when nothing is asked for; else the flag
-                        // and what the width leaves go to the year.
-                        var year_spec: Spec = .{ .pad = spec.pad, .width = if (spec.width) |w| w -| 6 else 0 };
-                        if (spec.pad == .default and spec.width == null) year_spec = .{ .pad = .plus, .width = 4 };
-                        try yearish(&tmp, gpa, year < 0, @abs(year), 4, year_spec);
-                        try tmp.print(gpa, "-{d:0>2}-{d:0>2}", .{ tm.mon, tm.mday });
-                        outer.upper = false;
-                    },
-                    // In the C locale %c and %x are the system's, whose years
-                    // are a plain number and a remainder that is never negative.
-                    'c' => if (tm.locale) |l| try expand(&tmp, gpa, l.d_t_fmt, tm, l, epoch, nsec) else {
-                        try format(&tmp, gpa, "%a %b %e %H:%M:%S ", tm, epoch, nsec);
-                        try tmp.print(gpa, "{d}", .{year});
-                    },
-                    'x' => if (tm.locale) |l| try expand(&tmp, gpa, l.d_fmt, tm, l, epoch, nsec) else {
-                        try format(&tmp, gpa, "%m/%d/", tm, epoch, nsec);
-                        try tmp.print(gpa, "{d:0>2}", .{@as(u64, @intCast(@mod(year, 100)))});
-                    },
-                    // gnulib's own: a - or _ also reaches the year.
-                    'D' => {
-                        try format(&tmp, gpa, "%m/%d/", tm, epoch, nsec);
-                        try yearish(&tmp, gpa, false, twoDigits(year), 2, .{ .pad = spec.pad });
-                    },
-                    'r' => if (tm.locale) |l|
-                        try expand(&tmp, gpa, if (l.t_fmt_ampm.len > 0) l.t_fmt_ampm else "%I:%M:%S %p", tm, l, epoch, nsec)
-                    else
-                        try format(&tmp, gpa, "%I:%M:%S %p", tm, epoch, nsec),
-                    'X' => if (tm.locale) |l|
-                        try expand(&tmp, gpa, l.t_fmt, tm, l, epoch, nsec)
-                    else
-                        try format(&tmp, gpa, "%H:%M:%S", tm, epoch, nsec),
-                    else => try format(&tmp, gpa, if (conv == 'R') "%H:%M" else "%H:%M:%S", tm, epoch, nsec),
+            if (i < fmt.len and (fmt[i] == 'E' or fmt[i] == 'O')) {
+                spec.modifier = fmt[i];
+                i += 1;
+            }
+            while (i < fmt.len and fmt[i] == ':') : (i += 1) spec.colons += 1;
+
+            // What is not a conversion is copied, up to and including the
+            // character that spoils it. Where colons do not lead to z, the
+            // run stops after the first and the rest is ordinary text.
+            var end = if (spec.colons > 0 and i < fmt.len) i - spec.colons + 1 else i;
+            if (i < fmt.len and (spec.colons == 0 or fmt[i] == 'z')) {
+                end = i + 1;
+                const plain_percent = fmt[i] == '%' and i == percent + 1;
+                if (plain_percent) {
+                    try f.out.append(f.gpa, '%');
+                    i = end;
+                    continue;
                 }
-                try writeCased(out, gpa, tmp.items, if (outer.upper) .upper else .keep, outer);
+                if (spec.colons <= 3 and allows(spec.modifier, fmt[i]) and try f.convert(fmt[i], spec, nested)) {
+                    i = end;
+                    continue;
+                }
+            }
+            // A "%" that ends such a run is not counted in its width.
+            const trailing = spec.colons == 0 and end > percent + 1 and fmt[end - 1] == '%';
+            const run = fmt[percent .. end - @intFromBool(trailing)];
+            // "#" raises a month abbreviation even when it is refused.
+            const month = spec.swap and spec.colons == 0 and end > 0 and (fmt[end - 1] == 'b' or fmt[end - 1] == 'h');
+            try f.text(run, spec, if (spec.upper or month) .upper else .keep);
+            if (trailing) try f.out.append(f.gpa, '%');
+            i = end;
+        }
+        try f.out.appendSlice(f.gpa, fmt[i..]);
+    }
+
+    fn allows(modifier: u8, conversion: u8) bool {
+        const refused = switch (modifier) {
+            'E' => "aAbBdDeFgGhHIjklmMNSUVwW",
+            'O' => "aAcDFqxXY",
+            else => "",
+        };
+        return std.mem.indexOfScalar(u8, refused, conversion) == null;
+    }
+
+    /// False when `c` is no conversion.
+    fn convert(f: *Formatter, c: u8, spec: Spec, nested: bool) Error!bool {
+        const tm = f.tm;
+        const names = tm.locale orelse &english;
+        const name_case: Case = if (spec.upper or spec.swap) .upper else .keep;
+        const hour12: u8 = if (tm.hour % 12 == 0) 12 else tm.hour % 12;
+        const yday: i64 = tm.yday;
+        switch (c) {
+            'a' => try f.text(names.abday[tm.wday], spec, name_case),
+            'A' => try f.text(names.day[tm.wday], spec, name_case),
+            'b', 'h' => try f.text(names.abmon[tm.mon - 1], spec, name_case),
+            'B' => try f.text(names.mon[tm.mon - 1], spec, name_case),
+            'p' => try f.text(names.am_pm[@intFromBool(tm.hour >= 12)], spec, if (spec.swap) .lower else .keep),
+            'P' => try f.text(names.am_pm[@intFromBool(tm.hour >= 12)], spec, .lower),
+            'Z' => try f.text(tm.zoneName(), spec, if (spec.swap) .lower else if (spec.upper) .upper else .keep),
+            'n' => try f.text("\n", spec, .keep),
+            't' => try f.text("\t", spec, .keep),
+
+            // A locale's formats may name each other; the second time round
+            // the fixed forms are used, so the expansion ends.
+            'c' => try f.composite(if (nested) "%a %b %e %H:%M:%S %Y" else names.d_t_fmt, spec, true),
+            'x' => try f.composite(if (nested) "%m/%d/%y" else names.d_fmt, spec, true),
+            'X' => try f.composite(if (nested) english.t_fmt else names.t_fmt, spec, true),
+            'r' => try f.composite(if (nested or names.t_fmt_ampm.len == 0) english.t_fmt_ampm else names.t_fmt_ampm, spec, true),
+            'D' => try f.slashDate(spec, nested),
+            'R' => try f.composite("%H:%M", spec, nested),
+            'T' => try f.composite("%H:%M:%S", spec, nested),
+            'F' => try f.date(spec),
+
+            'C' => {
+                // E asks for the C library's century, rounded down.
+                if (spec.modifier == 'E') return f.libraryNumber(spec, "{d}", @divFloor(tm.year, 100));
+                const n: Number = .{ .magnitude = @abs(tm.year) / 100, .negative = tm.year < 0, .year_digits = 2 };
+                try f.numberOr(n, spec, "{d}", @divFloor(tm.year, 100));
             },
-            'C' => try yearish(out, gpa, year < 0, @abs(@divTrunc(year, 100)), 2, spec),
-            'y' => try yearish(out, gpa, false, twoDigits(year), 2, spec),
-            'Y' => try yearish(out, gpa, year < 0, @abs(year), 4, spec),
+            'y' => try f.shortYear(tm.year, spec),
+            'g' => try f.shortYear(isoWeek(tm).year, spec),
+            'Y' => {
+                if (spec.modifier == 'E') return f.libraryNumber(spec, "{d}", tm.year);
+                try f.number(year(tm.year), spec);
+            },
             'G' => {
                 const iso = isoWeek(tm).year;
-                try yearish(out, gpa, iso < 0, @abs(iso), 4, spec);
+                try f.numberOr(year(iso), spec, "{d}", iso);
             },
-            'g' => try yearish(out, gpa, false, twoDigits(isoWeek(tm).year), 2, spec),
-            'd' => try number(out, gpa, tm.mday, 2, .zero, spec),
-            'e' => try number(out, gpa, tm.mday, 2, .space, spec),
-            'H' => try number(out, gpa, tm.hour, 2, .zero, spec),
-            'k' => try number(out, gpa, tm.hour, 2, .space, spec),
-            'I' => try number(out, gpa, hour12, 2, .zero, spec),
-            'l' => try number(out, gpa, hour12, 2, .space, spec),
-            'j' => try number(out, gpa, @as(i64, tm.yday) + 1, 3, .zero, spec),
-            'm' => try number(out, gpa, tm.mon, 2, .zero, spec),
-            'M' => try number(out, gpa, tm.min, 2, .zero, spec),
-            'S' => try number(out, gpa, tm.sec, 2, .zero, spec),
-            's' => try number(out, gpa, epoch, 1, .zero, spec),
-            'u' => try number(out, gpa, if (tm.wday == 0) 7 else tm.wday, 1, .zero, spec),
-            'w' => try number(out, gpa, tm.wday, 1, .zero, spec),
-            'U' => try number(out, gpa, @divFloor(@as(i64, tm.yday) + 7 - tm.wday, 7), 2, .zero, spec),
-            'W' => try number(out, gpa, @divFloor(@as(i64, tm.yday) + 7 - @mod(@as(i64, tm.wday) + 6, 7), 7), 2, .zero, spec),
-            'V' => try number(out, gpa, isoWeek(tm).week, 2, .zero, spec),
-            'q' => try number(out, gpa, @divFloor(@as(i64, tm.mon) - 1, 3) + 1, 1, .zero, spec),
-            'N' => try nanoseconds(out, gpa, nsec, spec),
-            // Here + is no different from no flag.
-            'z' => try zoneOffset(out, gpa, tm, colons, spec.width, if (spec.pad == .plus) .default else spec.pad),
-            // Not a directive: its text, upper-cased where # would have done
-            // that to the name asked for.
-            else => {
-                const names = spec.swap and i - start > 1 and (fmt[i - 1] == 'b' or fmt[i - 1] == 'h');
-                try writeCased(out, gpa, fmt[start..i], if (spec.upper or names) .upper else .keep, spec);
+
+            'd' => try f.twoDigits(tm.mday, '0', spec),
+            'e' => try f.twoDigits(tm.mday, ' ', spec),
+            'H' => try f.twoDigits(tm.hour, '0', spec),
+            'I' => try f.twoDigits(hour12, '0', spec),
+            'k' => try f.twoDigits(tm.hour, ' ', spec),
+            'l' => try f.twoDigits(hour12, ' ', spec),
+            'm' => try f.twoDigits(tm.mon, '0', spec),
+            'M' => try f.twoDigits(tm.min, '0', spec),
+            'S' => try f.twoDigits(tm.sec, '0', spec),
+            'U' => try f.twoDigits(@divFloor(yday + 7 - tm.wday, 7), '0', spec),
+            'V' => try f.twoDigits(isoWeek(tm).week, '0', spec),
+            'W' => try f.twoDigits(@divFloor(yday + 7 - daysSinceMonday(tm), 7), '0', spec),
+            'j' => try f.numberOr(Number.signed(yday + 1, 3), spec, "{d:0>3}", @as(u64, tm.yday) + 1),
+            'u' => {
+                const day = daysSinceMonday(tm) + 1;
+                try f.numberOr(Number.signed(day, 1), spec, "{d}", day);
             },
+            'w' => try f.numberOr(Number.signed(tm.wday, 1), spec, "{d}", tm.wday),
+            'q' => try f.number(Number.signed((tm.mon - 1) / 3 + 1, 1), spec),
+            's' => try f.number(Number.signed(f.epoch, 1), spec),
+            'N' => try f.nanoseconds(spec),
+            'z' => try f.offset(spec),
+            else => return false,
+        }
+        return true;
+    }
+
+    fn year(value: i64) Number {
+        var n = Number.signed(value, 4);
+        n.year_digits = 4;
+        return n;
+    }
+
+    fn twoDigits(f: *Formatter, value: i64, fill: u8, spec: Spec) Error!void {
+        var n = Number.signed(value, 2);
+        n.fill = fill;
+        const v: u64 = @intCast(value);
+        if (fill == ' ') return f.numberOr(n, spec, "{d: >2}", v);
+        return f.numberOr(n, spec, "{d:0>2}", v);
+    }
+
+    /// %y and %g. The digits of a negative year are those of its magnitude,
+    /// except in the C library's form, which counts up from the century below.
+    fn shortYear(f: *Formatter, full: i64, spec: Spec) Error!void {
+        const library: u64 = @intCast(@mod(full, 100));
+        if (spec.modifier != 0) {
+            _ = try f.libraryNumber(spec, "{d:0>2}", library);
+            return;
+        }
+        try f.number(.{ .magnitude = @abs(full) % 100, .year_digits = 2 }, spec);
+    }
+
+    /// `n`, unless the O modifier asks the C library for `value`; a negative
+    /// number is never left to it.
+    fn numberOr(f: *Formatter, n: Number, spec: Spec, comptime library: []const u8, value: anytype) Error!void {
+        if (spec.modifier == 'O' and !n.negative) {
+            _ = try f.libraryNumber(spec, library, value);
+            return;
+        }
+        try f.number(n, spec);
+    }
+
+    /// A number as strftime(3) writes it, padded like a piece of text.
+    /// Returns true, for `convert`.
+    fn libraryNumber(f: *Formatter, spec: Spec, comptime format_string: []const u8, value: anytype) Error!bool {
+        var buf: [32]u8 = undefined;
+        const digits = std.fmt.bufPrint(&buf, format_string, .{value}) catch unreachable;
+        try f.text(digits, spec, .keep);
+        return true;
+    }
+
+    fn number(f: *Formatter, n: Number, spec: Spec) Error!void {
+        const width = spec.width orelse n.digits;
+        var sign: []const u8 = if (n.negative) "-" else "";
+        if (spec.pad == .plus and !n.negative) if (n.year_digits) |fits| {
+            const limit: u64 = if (fits == 2) 100 else 10_000;
+            if (n.magnitude >= limit or width > fits) sign = "+";
+        };
+        try f.signedDigits(sign, n.magnitude, width, n.fill, spec.pad);
+    }
+
+    /// `sign` and `magnitude`, padded to `width` bytes in all.
+    fn signedDigits(f: *Formatter, sign: []const u8, magnitude: u64, width: u32, default_fill: u8, pad: Pad) Error!void {
+        var buf: [20]u8 = undefined;
+        const digits = buf[0..std.fmt.printInt(&buf, magnitude, 10, .lower, .{})];
+        const fill: u8 = switch (pad) {
+            .default => default_fill,
+            .space => ' ',
+            .zero, .plus => '0',
+            .none => 0,
+        };
+        const count = if (fill == 0) 0 else width -| (sign.len + digits.len);
+        // Spaces go before the sign, zeros after it.
+        if (fill == ' ') try f.out.appendNTimes(f.gpa, ' ', count);
+        try f.out.appendSlice(f.gpa, sign);
+        if (fill == '0') try f.out.appendNTimes(f.gpa, '0', count);
+        try f.out.appendSlice(f.gpa, digits);
+    }
+
+    /// Append `bytes` in the case asked for, padded on the left to the width.
+    fn text(f: *Formatter, bytes: []const u8, spec: Spec, case: Case) Error!void {
+        const start = f.out.items.len;
+        try f.out.appendSlice(f.gpa, bytes);
+        try f.finishText(start, spec, case);
+    }
+
+    /// The same for what has been appended since `start`.
+    fn finishText(f: *Formatter, start: usize, spec: Spec, case: Case) Error!void {
+        if (case != .keep) try f.changeCase(start, case);
+        const width = spec.width orelse return;
+        const length = f.out.items.len - start;
+        if (spec.pad == .none or width <= length) return;
+        const added = try f.out.addManyAt(f.gpa, start, width - length);
+        @memset(added, if (spec.pad == .zero or spec.pad == .plus) '0' else ' ');
+    }
+
+    fn changeCase(f: *Formatter, start: usize, case: Case) Error!void {
+        const old = try f.gpa.dupe(u8, f.out.items[start..]);
+        defer f.gpa.free(old);
+        f.out.shrinkRetainingCapacity(start);
+        var i: usize = 0;
+        while (i < old.len) {
+            const d = unicode.decode(old, i);
+            if (d.valid) {
+                var buf: [4]u8 = undefined;
+                const mapped = if (case == .upper) unicode.toUpper(d.cp) else unicode.toLower(d.cp);
+                try f.out.appendSlice(f.gpa, unicode.encode(mapped, &buf));
+            } else {
+                try f.out.append(f.gpa, old[i]);
+            }
+            i += d.len;
         }
     }
+
+    fn composite(f: *Formatter, fmt: []const u8, spec: Spec, nested: bool) Error!void {
+        const start = f.out.items.len;
+        try f.expand(fmt, nested);
+        try f.finishText(start, spec, if (spec.upper) .upper else .keep);
+    }
+
+    /// %D. The padding flag reaches the year as well as the whole.
+    fn slashDate(f: *Formatter, spec: Spec, nested: bool) Error!void {
+        const start = f.out.items.len;
+        try f.expand("%m/%d/", nested);
+        try f.shortYear(f.tm.year, .{ .pad = spec.pad });
+        try f.finishText(start, spec, .keep);
+    }
+
+    /// %F. Flags and width apply to the year, the width less the six bytes
+    /// of "-mm-dd"; with neither, it is %+4Y.
+    fn date(f: *Formatter, spec: Spec) Error!void {
+        var of_year = spec;
+        if (spec.pad == .default and spec.width == null) {
+            of_year.pad = .plus;
+            of_year.width = 4;
+        } else {
+            of_year.width = (spec.width orelse 0) -| 6;
+        }
+        try f.number(year(f.tm.year), of_year);
+        try f.expand("-%m-%d", false);
+    }
+
+    /// %N: a fraction, so it is cut or extended on the right.
+    fn nanoseconds(f: *Formatter, spec: Spec) Error!void {
+        var buf: [9]u8 = undefined;
+        var rest = f.nsec;
+        var i: usize = buf.len;
+        while (i > 0) {
+            i -= 1;
+            buf[i] = '0' + @as(u8, @intCast(rest % 10));
+            rest /= 10;
+        }
+        const width = spec.width orelse 9;
+        var digits: []const u8 = buf[0..@min(width, buf.len)];
+        const trim = spec.pad == .none or spec.pad == .space;
+        if (trim) while (digits.len > 1 and digits[digits.len - 1] == '0') {
+            digits.len -= 1;
+        };
+        try f.out.appendSlice(f.gpa, digits);
+        if (spec.pad != .none) try f.out.appendNTimes(f.gpa, if (spec.pad == .space) ' ' else '0', width -| digits.len);
+    }
+
+    /// %z, %:z, %::z and %:::z.
+    fn offset(f: *Formatter, spec: Spec) Error!void {
+        const seconds = @abs(f.tm.gmtoff);
+        const hours = seconds / 3600;
+        const minutes = seconds / 60 % 60;
+        const rest = seconds % 60;
+        // A zone abbreviated "-..." at offset 0 means the offset is unknown.
+        const negative = f.tm.gmtoff < 0 or (f.tm.gmtoff == 0 and std.mem.startsWith(u8, f.tm.zoneName(), "-"));
+
+        var buf: [8]u8 = undefined;
+        var leading: u64 = hours;
+        const tail: []const u8 = switch (spec.colons) {
+            0 => none: {
+                leading = hours * 100 + minutes;
+                break :none "";
+            },
+            1 => std.fmt.bufPrint(&buf, ":{d:0>2}", .{minutes}) catch unreachable,
+            2 => std.fmt.bufPrint(&buf, ":{d:0>2}:{d:0>2}", .{ minutes, rest }) catch unreachable,
+            // As many parts as are needed.
+            else => if (rest != 0)
+                std.fmt.bufPrint(&buf, ":{d:0>2}:{d:0>2}", .{ minutes, rest }) catch unreachable
+            else if (minutes != 0)
+                std.fmt.bufPrint(&buf, ":{d:0>2}", .{minutes}) catch unreachable
+            else
+                "",
+        };
+        if (spec.colons == 0 and spec.modifier == 'O' and !negative) {
+            var number_buf: [24]u8 = undefined;
+            const plain = std.fmt.bufPrint(&number_buf, "+{d:0>4}", .{leading}) catch unreachable;
+            return f.text(plain, spec, .keep);
+        }
+        const natural: u32 = @intCast(if (spec.colons == 0) 5 else 3 + tail.len);
+        const width = (spec.width orelse natural) -| @as(u32, @intCast(tail.len));
+        try f.signedDigits(if (negative) "-" else "+", leading, width, '0', spec.pad);
+        try f.out.appendSlice(f.gpa, tail);
+    }
+};
+
+/// Append the formatted time. `epoch` and `nsec` feed %s and %N.
+pub fn format(out: *std.ArrayList(u8), gpa: std.mem.Allocator, fmt: []const u8, tm: *const tz.Tm, epoch: i64, nsec: u32) std.mem.Allocator.Error!void {
+    var f: Formatter = .{ .out = out, .gpa = gpa, .tm = tm, .epoch = epoch, .nsec = nsec };
+    try f.expand(fmt, false);
 }
 
 test "a width too large to read is cut, not an overflow" {
@@ -378,7 +438,7 @@ test "a width too large to read is cut, not an overflow" {
     try std.testing.expectEqualStrings("1|", out.items);
 }
 
-test "flags, widths and years as gnulib has them" {
+test "flags, widths and years as date prints them" {
     const t = std.testing;
     var tm = tz.breakdown(1709611506, 0);
     tm.zone_len = 3;

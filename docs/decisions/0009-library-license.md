@@ -121,4 +121,9 @@ diffutils sources were read for `diff`, `diff3` and `sdiff`, and that `fold`'s
 line breaking follows GNU's source. **Open:** whether the diff family is to be
 rewritten or stays under the GPL. Until then `lib/gitchanges` (used by
 `lib/cat`) imports the GPL `lib/diffcore`. `fold` is being rewritten.
+`strftime`, `replacelink` and `lib/mkdir`, whose comments named GNU source, were
+rewritten too. Their author read none of it and reports that familiarity may
+show in the `O` modifier of `strftime`, the temporary name of a replaced link
+and `mkdir`'s handling of special mode bits. Two passages of a few lines (the
+open in `lib/sync`, the no-replace rename in `sys`) were left as they are.
 

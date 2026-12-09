@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
-//! Replace an existing name with a hard or symbolic link, for `ln -f` and the
-//! forced links of cp and mv.
+//! Putting a link where a file already is, as ln -f and forced copies do.
 //!
-//! The link is first made under a temporary name in the destination's
-//! directory and then renamed over the destination. If either step fails (the
-//! source is on another file system, the target name is too long, ...) the
-//! destination is still what it was. gnulib's force-link.c does the same.
+//! Written from link(2), symlink(2) and rename(2), and from the system calls
+//! an earlier build was seen to make.
 
 const std = @import("std");
-const winpath = @import("winpath.zig");
 const Io = std.Io;
+const winpath = @import("winpath.zig");
 const sys = @import("sys.zig");
 const E = sys.E;
 
@@ -17,43 +14,51 @@ pub const Kind = union(enum) {
     /// A hard link to `source`; `follow` links to the target of a symlink.
     /// `source_dir`, when set, is the open directory `source` is a name in.
     hard: struct { follow: bool, source_dir: ?sys.Handle = null },
+
     /// A symbolic link whose text is `source`.
     symbolic,
 };
 
-const template = "CuXXXXXX";
+const prefix = "Cu";
+const random_len = 6;
+/// Names tried before giving up on finding a free one.
+const attempts = 101;
 
 /// Make `dest` a link to `source`, replacing what is there (not a directory).
 /// `dest` is resolved from the open directory `dest_dir` (`sys.cwdFd()` for a
 /// path). Null on success, else the error, with `dest` unchanged.
 pub fn replace(io: Io, source: []const u8, dest_dir: sys.Handle, dest: []const u8, kind: Kind) ?E {
-    const trimmed = std.mem.trimEnd(u8, dest, winpath.separators);
-    const dir_len = if (winpath.lastSep(trimmed)) |slash| slash + 1 else 0;
-    var buf: [4096]u8 = undefined;
-    if (dir_len + template.len > buf.len) return .NAMETOOLONG;
+    // Removing `dest` first would lose it if the link then failed. Instead
+    // the link is made next to it and renamed over it, which is atomic.
+    const dir_len = if (winpath.lastSep(dest)) |i| i + 1 else if (winpath.hasDrive(dest)) @as(usize, 2) else 0;
+    var buf: [4096 + prefix.len + random_len]u8 = undefined;
+    if (dir_len > buf.len - prefix.len - random_len) return .NAMETOOLONG;
     @memcpy(buf[0..dir_len], dest[0..dir_len]);
-    const temp = buf[0 .. dir_len + template.len];
-    @memcpy(temp[dir_len..], template);
+    @memcpy(buf[dir_len..][0..prefix.len], prefix);
+    const temp = buf[0 .. dir_len + prefix.len + random_len];
 
-    var attempts: usize = 0;
-    while (true) : (attempts += 1) {
-        fillRandom(io, temp[temp.len - 6 ..]);
-        const failure = switch (kind) {
-            .hard => |h| sys.linkAt(h.source_dir orelse sys.cwdFd(), source, dest_dir, temp, h.follow),
+    var tried: usize = 0;
+    while (true) {
+        randomName(io, temp[temp.len - random_len ..]);
+        const failed = switch (kind) {
             .symbolic => sys.symlinkAt(source, dest_dir, temp),
+            .hard => |h| sys.linkAt(h.source_dir orelse sys.cwdFd(), source, dest_dir, temp, h.follow),
         } orelse break;
-        if (failure != .EXIST or attempts == 100) return failure;
+        tried += 1;
+        if (failed != .EXIST or tried == attempts) return failed;
     }
-    const renamed = sys.renameAt(dest_dir, temp, dest_dir, dest, 0);
-    // After a failure, and also after a rename that did nothing because both
-    // names were already links to one file, the temporary name is still there.
-    if (renamed != null or kind == .hard) _ = sys.unlinkAt(dest_dir, temp, false);
-    return renamed;
+
+    const failed = sys.renameAt(dest_dir, temp, dest_dir, dest, 0);
+    // Renaming a hard link onto another name of the same file succeeds and
+    // does nothing, so the temporary name may still be there.
+    if (failed != null or kind == .hard) _ = sys.unlinkAt(dest_dir, temp, false);
+    return failed;
 }
 
-fn fillRandom(io: Io, out: []u8) void {
-    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    var random: [6]u8 = undefined;
-    io.random(&random);
-    for (out, random[0..out.len]) |*c, r| c.* = letters[r % letters.len];
+fn randomName(io: Io, name: []u8) void {
+    const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    var bytes: [random_len]u8 = undefined;
+    io.random(&bytes);
+    // A slight bias between characters does no harm: a clash is retried.
+    for (name, bytes[0..name.len]) |*c, b| c.* = alphabet[b % alphabet.len];
 }
