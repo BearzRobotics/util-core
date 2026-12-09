@@ -118,9 +118,15 @@ library's root. The user chose to keep `fmt` and `ptx` under the GPL.
 
 The compatibility documents, which the audit had not searched, say that the
 diffutils sources were read for `diff`, `diff3` and `sdiff`, and that `fold`'s
-line breaking follows GNU's source. **Open:** whether the diff family is to be
-rewritten or stays under the GPL. Until then `lib/gitchanges` (used by
-`lib/cat`) imports the GPL `lib/diffcore`. `fold` is being rewritten.
+line breaking follows GNU's source.
+
+**Decided:** the diff family stays under the GPL (it is not exported by the
+library). `lib/gitchanges`, which `lib/cat` uses, has its own line matching
+(`src/linematch.zig`), so no LGPL file imports a GPL one. Where a changed block
+could be placed in more than one way, the marks may sit differently from before
+(46 of 600 random edits). `fold` was rewritten without GNU source; its author
+notes the retry loop may echo what they know of GNU's design.
+
 `strftime`, `replacelink` and `lib/mkdir`, whose comments named GNU source, were
 rewritten too. Their author read none of it and reports that familiarity may
 show in the `O` modifier of `strftime`, the temporary name of a replaced link

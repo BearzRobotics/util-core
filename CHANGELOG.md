@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `cat`'s git change marks no longer use the `diff` engine. When a changed
+  block could be placed in more than one way, the marks may sit on other lines.
 - **License:** the programs are now GPL-3.0-or-later. The library is
   LGPL-2.1-or-later with a library usage exception.
 - **Library API:** `commands`, `fmt`, `ptx`, `diffcore`, `diff`, `diff3` and

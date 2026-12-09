@@ -8,7 +8,7 @@
 //! of them (core.fsmonitor, filter.*.clean and filter.*.process, hooks, and
 //! the transport helpers of a partial clone), so it is not used. Only the
 //! index blob is fetched, with `git cat-file blob`, which applies no filters,
-//! and it is compared with the file here (diffcore). When the two differ,
+//! and it is compared with the file here (linematch). When the two differ,
 //! `git check-attr` and `git config --get` say how git would have converted
 //! the file; neither runs anything. A file that needs a repository program to
 //! be converted (a `filter` attribute) gets no marks.
@@ -21,7 +21,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
-const diffcore = @import("diffcore.zig");
+const linematch = @import("../linematch.zig");
 
 pub const Mark = enum {
     added,
@@ -61,26 +61,48 @@ pub const Changes = struct {
     pub fn compute(gpa: std.mem.Allocator, old: []const u8, new: []const u8) !Changes {
         var c: Changes = .{};
         errdefer c.deinit(gpa);
-        const a = try diffcore.splitLines(gpa, old);
-        defer a.deinit(gpa);
-        const b = try diffcore.splitLines(gpa, new);
-        defer b.deinit(gpa);
-        const edits = try diffcore.compare(gpa, a, b, .{});
-        defer gpa.free(edits);
-        for (edits) |e| {
-            if (e.inserted == 0) {
-                // Pure removal: `line1` is the number of the line before it.
-                if (e.line1 == 0) {
+        const partner = try linematch.match(gpa, old, new);
+        defer gpa.free(partner);
+        // The first line of each side after the last one both kept.
+        var kept_old: usize = 0;
+        var kept_new: usize = 0;
+        for (0..partner.len + 1) |j| {
+            const end = j == partner.len;
+            if (!end and partner[j] == linematch.unmatched) continue;
+            const i: usize = if (end) lineCount(old) else partner[j];
+            const deleted = i - kept_old;
+            const inserted = j - kept_new;
+            if (inserted > 0) {
+                const mark: Mark = if (deleted == 0) .added else .modified;
+                for (kept_new..j) |n| try c.marks.put(gpa, n + 1, mark);
+            } else if (deleted > 0) {
+                // A removal is shown on the line before it, if there is one.
+                if (kept_new == 0) {
                     try c.marks.put(gpa, 1, .removed_above);
-                } else try c.marks.put(gpa, e.line1, .removed_below);
-            } else {
-                const mark: Mark = if (e.deleted == 0) .added else .modified;
-                for (0..e.inserted) |n| try c.marks.put(gpa, e.line1 + n + 1, mark);
+                } else try c.marks.put(gpa, kept_new, .removed_below);
             }
+            kept_old = i + 1;
+            kept_new = j + 1;
         }
         return c;
     }
 };
+
+fn lineCount(text: []const u8) usize {
+    const unended = text.len > 0 and text[text.len - 1] != '\n';
+    return std.mem.count(u8, text, "\n") + @intFromBool(unended);
+}
+
+/// Drop the carriage return of every CRLF, in place; the new length.
+fn dropCr(text: []u8) usize {
+    var n: usize = 0;
+    for (text, 0..) |byte, i| {
+        if (byte == '\r' and i + 1 < text.len and text[i + 1] == '\n') continue;
+        text[n] = byte;
+        n += 1;
+    }
+    return n;
+}
 
 /// Neither side of a comparison may be larger than this; a huge file is not
 /// worth the memory, and gets no marks.
@@ -240,7 +262,7 @@ fn compareWithIndex(env: common.Env, host_environ: *const std.process.Environ.Ma
     defer gpa.free(object);
     const old = git.run(&.{ "cat-file", "blob", object }) orelse return null;
     defer gpa.free(old);
-    var new: []u8 = try Io.Dir.cwd().readFileAlloc(env.io, path, gpa, .limited(size_limit));
+    const new: []u8 = try Io.Dir.cwd().readFileAlloc(env.io, path, gpa, .limited(size_limit));
     defer gpa.free(new);
     if (std.mem.eql(u8, old, new)) return null;
 
@@ -251,16 +273,15 @@ fn compareWithIndex(env: common.Env, host_environ: *const std.process.Environ.Ma
     const attr = Attributes.parse(listed);
     if (attr.converted or attr.ident) return null;
     if (!(attr.diff orelse !(isBinary(old) or isBinary(new)))) return null;
+    var text: []const u8 = new;
     // A CRLF checkout of a file stored with LF is not a change.
     if (std.mem.indexOfScalar(u8, old, '\r') == null and std.mem.indexOf(u8, new, "\r\n") != null and
         (attr.crlf orelse autoCrlf(git)))
     {
-        const stripped = try diffcore.stripCr(gpa, new);
-        gpa.free(new);
-        new = stripped;
+        text = new[0..dropCr(new)];
     }
 
-    var c = try Changes.compute(gpa, old, new);
+    var c = try Changes.compute(gpa, old, text);
     if (c.isEmpty()) {
         c.deinit(gpa);
         return null;

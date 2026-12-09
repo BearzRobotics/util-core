@@ -8,7 +8,7 @@ GNU coreutils 9.7 (`/usr/bin/fold --version` on the development machine, install
 
 ## Supported options
 
-- `-c, --characters` (9.12): count characters; they are bytes here, so this is the same as columns. Written from the 9.12 source; no 9.12 binary was run.
+- `-c, --characters` (9.12): count characters; they are bytes here, so this is the same as columns. No 9.12 binary was run.
 - `-b, --bytes`: Count bytes instead of columns.
 - `-s, --spaces`: Break after the last blank (space or tab) that fits, if any.
 - `-w, --width=WIDTH`: Maximum line width (default 80); `-WIDTH` is the obsolete spelling.
@@ -17,7 +17,7 @@ GNU coreutils 9.7 (`/usr/bin/fold --version` on the development machine, install
 ## Supported behaviour
 
 - Column rules from POSIX: tab advances to the next multiple of 8, backspace decrements, carriage return resets to 0. A line is broken before the character that would exceed the width.
-- The break algorithm follows GNU's fold.c; results were compared over many widths, tabs, backspaces, CRs and -s cases.
+- The library was rewritten on 2026-12-09 from POSIX, the manual and observed behaviour; results were compared over many widths, tabs, backspaces, CRs and -s cases.
 
 ## Library
 

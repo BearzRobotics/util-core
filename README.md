@@ -120,8 +120,7 @@ Copyright (c) 2026 Dakota Keeler and the util-core contributors.
   `LGPL-2.1-or-later WITH Simple-Library-Usage-exception` (`LICENSE.LGPL`), so
   a program built with it need not be under the GPL.
   Not part of it: the commands, `fmt`, `ptx` and the diff family, which are
-  GPL-3.0-or-later. `cat`'s change marks still use the diff engine, so a program
-  that uses `util_core.cat` is under the GPL for now.
+  GPL-3.0-or-later.
 - Tables derived from Unicode data carry the notice in `LICENSE.Unicode`.
 
 Each source file says which license it is under in its first line. It is
