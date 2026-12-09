@@ -116,7 +116,7 @@ docs/compatibility/cat.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.4.1.
+This manual describes util-core 0.5.0.
 
 # FILES
 

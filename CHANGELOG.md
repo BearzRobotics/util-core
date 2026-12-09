@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **Data loss fixed:** `cp -a`, `cp --preserve=xattr` and `mv` between file
   systems dropped extended attributes without a word, and `mv` then removed the
@@ -47,7 +47,7 @@
   LGPL-2.1-or-later with a library usage exception).
 - `--version` of `find`, `grep`, `sed`, `xargs`, `locate`, `updatedb` and
   `tree` printed the other project's name, authors and license. Each now names
-  util-core and GPL-2.0-or-later, with a "Compatible with ..." line for scripts
+  util-core and GPL-3.0-or-later, with a "Compatible with ..." line for scripts
   that look for the program followed. Their `--help` no longer sends bug reports
   to GNU. `util-core --version` works.
 - Description files in `share/structured/` say how to get JSON from a command
