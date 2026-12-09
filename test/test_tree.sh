@@ -115,7 +115,7 @@ CMP_LOCALE=C td 'no TERM, -C' -C "$W/ext"
 export TERM=xterm
 help_cmp_tree() {
     exp=$(LC_ALL=C /usr/bin/tree --help 2>&1)
-    act=$(ours --help 2>&1)
+    act=$(ours --help 2>&1 | grep -v '(not in GNU)$')
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi
 }

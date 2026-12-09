@@ -740,7 +740,7 @@ sd '--debug missing file' nums --debug p nosuch
 
 help_text_cmp() {
     exp=$(PATH="/usr/bin" LC_ALL=C sed --help | sed 's#/usr/bin/sed#sed#' | without_gnu_footer)
-    act=$(ours --help | sed 's#^Usage: [^ ]*#Usage: sed#')
+    act=$(ours --help | sed 's#^Usage: [^ ]*#Usage: sed#' | grep -v '(not in GNU)$')
     if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS --help text\n"
     else FAIL=$((FAIL + 1)); printf "FAIL --help text\n"; fi
 }

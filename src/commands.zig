@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const cli = @import("cli.zig");
+const jsonin = @import("jsonin.zig");
 
 /// Every command this source tree knows about.
 pub const all = [_][]const u8{ "true", "false", "yes", "echo", "basename", "dirname", "cat", "wc", "dircolors", "pwd", "printenv", "sleep", "tee", "head", "tac", "tail", "seq", "mkdir", "rmdir", "cut", "paste", "uniq", "fold", "nl", "tr", "expand", "unexpand", "comm", "tsort", "sort", "cksum", "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "sum", "base64", "base32", "basenc", "factor", "join", "arch", "nproc", "whoami", "logname", "hostid", "users", "unlink", "link", "readlink", "realpath", "truncate", "ln", "rm", "test", "[", "printf", "expr", "env", "nice", "nohup", "timeout", "time", "less", "sync", "chroot", "stdbuf", "pathchk", "mkfifo", "mknod", "mktemp", "split", "od", "fmt", "shuf", "numfmt", "pr", "ptx", "csplit", "date", "touch", "stat", "ls", "dir", "vdir", "du", "df", "cp", "mv", "install", "dd", "shred", "xargs", "sed", "grep", "find", "tree", "locate", "updatedb", "cmp", "diff", "diff3", "sdiff" };
@@ -125,7 +126,14 @@ pub const modules = .{
 
 /// Frontend for a command known at comptime.
 pub fn get(comptime name: []const u8) cli.CommandFn {
-    return @field(modules, name).main;
+    const inner = @field(modules, name).main;
+    // `--json-in` for the commands that take file names and have no code of their own for it
+    if (comptime jsonin.specFor(name)) |spec| return struct {
+        fn run(ctx: cli.Context) u8 {
+            return jsonin.wrap(ctx, spec, inner);
+        }
+    }.run;
+    return inner;
 }
 
 /// Runtime lookup restricted to the `enabled` command names.
