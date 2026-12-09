@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! expr: thin wrapper over `util_core.expr` (decision 0004). Handles --help,
 //! --version and `--`, words the diagnostics and maps results to GNU's exit
 //! status (0 result is neither null nor 0, 1 null or 0, 2 syntax error,

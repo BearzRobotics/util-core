@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Multi-literal search: an Aho-Corasick automaton compiled to a dense DFA
 //! over byte classes. Bytes that occur in no literal share one class, so the
 //! table has (states x classes) entries rather than (states x 256); entries

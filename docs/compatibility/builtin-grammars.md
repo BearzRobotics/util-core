@@ -4,7 +4,7 @@ Status: 73 grammars, original work; unverified against any reference highlighter
 
 ## Provenance
 
-Every file in `src/syntax/builtin/` was written for util-core from knowledge of each language's syntax. No text was copied or adapted from bat, Sublime Text packages, TextMate bundles, syntect, GitHub linguist or any other grammar, so no license audit is needed (decision 0001). Each file carries the header `# Original grammar written for util-core (GPL-2.0-or-later).` The files use the Sublime syntax format only; they run on our own engine (`src/syntax/`, sublime-syntax.md), so features the engine lacks (embedding, backreferences into pushed contexts, `extends`) are not used. The grammars are embedded at build time (`src/syntax/builtin.zig`) and loaded after the user's grammars.
+Every file in `src/syntax/builtin/` was written for util-core from knowledge of each language's syntax. No text was copied or adapted from bat, Sublime Text packages, TextMate bundles, syntect, GitHub linguist or any other grammar, so no license audit is needed (decision 0001). Each file carries the header `# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).` The files use the Sublime syntax format only; they run on our own engine (`src/syntax/`, sublime-syntax.md), so features the engine lacks (embedding, backreferences into pushed contexts, `extends`) are not used. The grammars are embedded at build time (`src/syntax/builtin.zig`) and loaded after the user's grammars.
 
 ## Languages and detection
 

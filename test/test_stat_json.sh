@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # stat --json: GNU stat has no --json, so every field is compared with the
 # value GNU stat itself prints for the same file (GNU coreutils 9.7), and the
 # output must parse as JSON. Needs python3 and GNU stat.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! sum: thin wrapper over `util_core.sum` (decision 0004); the checksums are
 //! in src/lib/sum.zig. Checksum and block count (BSD or System V algorithm).
 //! Reference: GNU coreutils manual "sum invocation" (9.7).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Sublime-syntax highlighting: grammar loader and the line-oriented
 //! engine (grammars are read with the yaml-zig package). See docs/decisions/0001-cat-syntax-highlighting.md.
 

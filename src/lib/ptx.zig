@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! ptx library — produce a permuted index of file contents (decision 0004).
 //! Argument parsing (including the backslash-escape handling of -F/-S/-W
 //! arguments and the operand conventions) and the GNU diagnostics are in

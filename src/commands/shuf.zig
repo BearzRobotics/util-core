@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! shuf: thin wrapper over `util_core.shuf` (decision 0004). Parses arguments
 //! the way GNU shuf does and words the diagnostics; the permutation logic and
 //! the gnulib-compatible random draws are in src/lib/shuf.zig.

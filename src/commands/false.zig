@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! false: thin wrapper over `util_core.false` (decision 0004). Ignores all
 //! arguments except a sole --help or --version, and exits 1 even for those.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! shred: thin wrapper over `util_core.shred` (decision 0004). Parses
 //! arguments the way GNU shred does, opens the --random-source file and
 //! routes the library's diagnostics; the passes and the file-name wiping are

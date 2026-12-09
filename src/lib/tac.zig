@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! tac library (decision 0004): concatenate inputs in reverse record order.
 //! Reference: GNU coreutils manual "tac invocation" (9.7). A regular-
 //! expression separator (-r) is compiled with `Separator.compile` and used

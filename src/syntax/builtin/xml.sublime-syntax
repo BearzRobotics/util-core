@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Original grammar written for util-core (GPL-2.0-or-later).
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
 name: XML
 scope: text.xml
 file_extensions: [xml, svg, xsd, xsl, xslt, xaml, axaml, csproj, vbproj, fsproj, vcxproj, props, targets, plist, rss, atom, wsdl, resx, nuspec, kml, gpx, xliff, glade, ui, config, manifest, appxmanifest, sln.DotSettings, mobileconfig, storyboard, xib]

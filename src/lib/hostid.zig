@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! hostid: print the numeric identifier of the current host (library form,
 //! decision 0004). glibc gethostid(): /etc/hostid if present, otherwise
 //! derived from the IPv4 address of the host name in /etc/hosts.

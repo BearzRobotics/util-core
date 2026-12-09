@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Wrapper-side routing of the copy engine's events for cp, mv and install:
 //! buffered standard output, diagnostics on standard error and the prompts.
 

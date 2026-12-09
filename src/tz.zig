@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Time zones: TZif files and POSIX TZ strings, plus the civil-calendar
 //! arithmetic that date, touch, ls, stat, pr and who share.
 //!

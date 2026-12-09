@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Fuzz tests: file-name quoting. Template for the other files in this directory.
 //!
 //! Pattern (drive it with `engine.fuzz`, not `std.testing.fuzz`: see engine.zig): a

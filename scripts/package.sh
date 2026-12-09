@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build one release archive.
 #
 #   scripts/package.sh TARGET LABEL [OUTDIR]
@@ -14,7 +14,7 @@
 # directory, NAME-VERSION-LABEL/, with
 #   bin/              every standalone command plus the NAME multicall binary
 #   share/man/man1/   the manual pages (Markdown, dkman layout; -Dman)
-#   LICENSE README.md CHANGELOG.md
+#   LICENSE* README.md CHANGELOG.md
 #   init.ps1 init.cmd  Windows targets only: use the programs from where they are
 #
 # Environment: OPTIMIZE (default ReleaseSafe), ZIG (default zig), SMOKE=0 to skip the
@@ -48,7 +48,7 @@ echo "building $base ($target, $optimize)"
 # Developer tools are not part of the release.
 rm -f "$stage/bin/syntax-probe" "$stage/bin/syntax-probe.exe"
 find "$stage" -name '*.pdb' -delete
-for f in LICENSE README.md CHANGELOG.md; do [ -f "$f" ] && cp "$f" "$stage/$f"; done
+for f in LICENSE LICENSE.LGPL LICENSE.Unicode README.md CHANGELOG.md; do [ -f "$f" ] && cp "$f" "$stage/$f"; done
 # The portable Windows archive: unpack anywhere and run one of these.
 case $target in *windows*) cp windows/init.ps1 windows/init.cmd "$stage/" ;; esac
 

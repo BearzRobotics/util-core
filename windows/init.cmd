@@ -1,5 +1,5 @@
 @echo off
-rem SPDX-License-Identifier: GPL-2.0-or-later
+rem SPDX-License-Identifier: GPL-3.0-or-later
 rem util-core in this cmd.exe window. Run it from anywhere:
 rem
 rem     E:\util-core\init.cmd

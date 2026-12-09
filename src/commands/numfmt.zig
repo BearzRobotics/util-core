@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! numfmt: thin wrapper over `util_core.numfmt` (decision 0004). Parses the
 //! options the way GNU numfmt does and words the diagnostics; the number
 //! parsing, scaling and formatting are in src/lib/numfmt.zig.

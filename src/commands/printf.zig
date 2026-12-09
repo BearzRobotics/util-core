@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! printf: thin wrapper over `util_core.printf` (decision 0004). Handles the
 //! --help/--version/-- convention and words the diagnostics; formatting,
 //! escapes and argument conversion are in src/lib/printf.zig.

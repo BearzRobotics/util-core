@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The controlling terminal for interactive input: raw mode, one byte at a
 //! time, and its size. `std.Io` has none of this (decision 0002). POSIX
 //! systems open /dev/tty and use termios; Windows opens CONIN$ and switches

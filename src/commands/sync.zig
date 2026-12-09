@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! sync: thin wrapper over `util_core.sync` (decision 0004). Parses options,
 //! applies GNU's option-combination rules and words the diagnostics.
 

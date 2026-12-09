@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the Windows (x86_64-windows) builds on a real Windows machine over SSH and
 # compare standard output and exit status with the Linux build of the same
 # command. Wine (test_windows_wine.sh) does not show everything real Windows

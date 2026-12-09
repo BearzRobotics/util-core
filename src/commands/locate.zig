@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! locate: thin wrapper over `util_core.locate` (decision 0004). Parses the
 //! options as GNU locate does and words the database diagnostics; the
 //! database decoding, matching and reports are in src/lib/locate.zig.

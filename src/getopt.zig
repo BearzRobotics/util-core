@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! getopt_long-compatible option parsing with glibc's diagnostics.
 //!
 //! Behaviour follows glibc getopt_long as the GNU tools use it: option

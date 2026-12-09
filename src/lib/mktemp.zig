@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! mktemp library: create a temporary file or directory, safely.
 //! Reference: GNU coreutils manual "mktemp invocation" (9.7). POSIX does not
 //! specify mktemp.

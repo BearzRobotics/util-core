@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Side-by-side (-y) and if-then-else (--line-format, -D) output for diff.
 //! The column layout was settled against GNU diff 3.12 output for many
 //! widths and tab sizes; the group formats follow the manual's description.

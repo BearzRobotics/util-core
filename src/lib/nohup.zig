@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! nohup library: what to do about the standard streams of a command that
 //! must survive a hangup.
 //! Reference: GNU coreutils manual "nohup invocation" (9.7); POSIX.1-2024 nohup.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! xargs library: build and execute command lines from a stream of items.
 //! Reference: POSIX.1-2024 xargs and the GNU findutils 4.10 manual (xargs
 //! invocation), checked against `xargs (GNU findutils) 4.10.0`. In parallel

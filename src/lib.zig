@@ -1,15 +1,18 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Public library surface of util-core (the `util_core` module).
 //!
-//! Everything else under src/ is internal. Consumers add the dependency in
+//! Everything else under src/ is internal. The library is offered under
+//! LGPL-2.1-or-later with a library usage exception (LICENSE.LGPL); the
+//! programs, and the modules left out of this file (`commands`, `fmt`, `ptx`
+//! and the diff family), are GPL-3.0-or-later (decision 0009).
+//!
+//! Consumers add the dependency in
 //! build.zig.zon and `exe.root_module.addImport("util_core",
 //! dep.module("util_core"))`.
 
 /// Command context and output helpers (`cli.Context` is what every command's
 /// `main` takes).
 pub const cli = @import("cli.zig");
-/// Registry of commands: `commands.all`, `commands.get("ls")`, `commands.find`.
-pub const commands = @import("commands.zig");
 /// getopt_long-compatible option parser with glibc diagnostics.
 pub const getopt = @import("getopt.zig");
 /// TZif / POSIX TZ time zones and civil-date arithmetic.
@@ -61,10 +64,6 @@ pub const gitchanges = @import("lib/gitchanges.zig");
 pub const chroot = @import("lib/chroot.zig");
 pub const cksum = @import("lib/cksum.zig");
 pub const cmp = @import("lib/cmp.zig");
-pub const diffcore = @import("lib/diffcore.zig");
-pub const diff = @import("lib/diff.zig");
-pub const diff3 = @import("lib/diff3.zig");
-pub const sdiff = @import("lib/sdiff.zig");
 pub const comm = @import("lib/comm.zig");
 pub const common = @import("lib/common.zig");
 pub const cp = @import("lib/cp.zig");
@@ -84,7 +83,6 @@ pub const expr = @import("lib/expr.zig");
 pub const factor = @import("lib/factor.zig");
 pub const false_cmd = @import("lib/false.zig");
 pub const find = @import("lib/find.zig");
-pub const fmt = @import("lib/fmt.zig");
 pub const fold = @import("lib/fold.zig");
 pub const fu_common = @import("lib/fu_common.zig");
 pub const grep = @import("lib/grep.zig");
@@ -115,7 +113,6 @@ pub const pathchk = @import("lib/pathchk.zig");
 pub const pr = @import("lib/pr.zig");
 pub const printenv = @import("lib/printenv.zig");
 pub const printf = @import("lib/printf.zig");
-pub const ptx = @import("lib/ptx.zig");
 pub const pwd = @import("lib/pwd.zig");
 pub const readlink = @import("lib/readlink.zig");
 pub const realpath = @import("lib/realpath.zig");

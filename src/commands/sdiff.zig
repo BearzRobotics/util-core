@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! sdiff: thin wrapper over `util_core.sdiff` (decision 0004).
 //! References: GNU diffutils manual "Interactive Merging with sdiff" (3.12).
 

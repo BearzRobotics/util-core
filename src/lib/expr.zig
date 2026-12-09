@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! expr library: evaluate a GNU expr expression given as separate tokens.
 //! Reference: GNU coreutils manual "expr invocation" (9.7); POSIX.1-2024 expr.
 //!

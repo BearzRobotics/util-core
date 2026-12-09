@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Grammars shipped inside the binary: our own `.sublime-syntax` files in
 //! `src/syntax/builtin/`, written for this project (no third-party grammar
 //! text, so no license audit is needed; decision 0001). `Session.loadBuiltin`

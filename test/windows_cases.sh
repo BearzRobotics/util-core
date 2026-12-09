@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Fixture and cases shared by test_windows_wine.sh and test_windows_vm.sh.
 # The caller sets TMP; `t NAME LINE` adds a case. Lines run unchanged by sh on
 # Linux and by cmd.exe on Windows, so they use only double quotes, && chaining,

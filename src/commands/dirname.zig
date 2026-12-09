@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! dirname: thin wrapper over `util_core.dirname` (decision 0004).
 
 const std = @import("std");

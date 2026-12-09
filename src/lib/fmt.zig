@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! fmt library — simple optimal text formatter (decision 0004). Argument
 //! parsing, width validation and the GNU diagnostics are in
 //! src/commands/fmt.zig.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Wildcards in the arguments of a program started by cmd.exe.
 //!
 //! A Unix shell turns `*.txt` into the matching names before the program runs.

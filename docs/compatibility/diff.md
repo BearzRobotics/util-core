@@ -4,7 +4,7 @@ Status: complete for the GNU options except `--diff-program` (which diff does no
 
 ## Reference
 
-GNU diffutils 3.12 (`/usr/bin/diff --version` on the development machine). Consulted: the GNU manual chapters "Comparing and Merging Files" (normal, context, unified, ed, RCS, side by side, if-then-else formats, directories, options) and POSIX.1-2024 diff. The installed binary was probed for stdout, stderr and exit status; the FreeBSD diff (`tools/bsdrun.sh diff`) was looked at for ideas only. Behaviour was verified against the GNU binary (and, for algorithms, by reading the 3.12 sources for understanding only); no GNU code or text is copied: this project is GPL-2.0-or-later and independent.
+GNU diffutils 3.12 (`/usr/bin/diff --version` on the development machine). Consulted: the GNU manual chapters "Comparing and Merging Files" (normal, context, unified, ed, RCS, side by side, if-then-else formats, directories, options) and POSIX.1-2024 diff. The installed binary was probed for stdout, stderr and exit status; the FreeBSD diff (`tools/bsdrun.sh diff`) was looked at for ideas only. Behaviour was verified against the GNU binary (and, for algorithms, by reading the 3.12 sources for understanding only); no GNU code or text is copied: these files are GPL-3.0-or-later (decision 0009).
 
 ## Supported options
 

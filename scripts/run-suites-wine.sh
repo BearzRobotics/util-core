@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the Linux differential suites against the Windows (x86_64-windows) builds
 # under wine. The suites are used as they are: each command in their bin folder
 # is a script that starts NAME.exe.

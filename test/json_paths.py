@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Every record on standard input (an array, or one object per line) must name an
 # existing file by its path, taken from path_bytes when the name is not UTF-8,
 # and at least one record must be such a name.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Sticky-failure output sink for command libraries (decision 0004). Same
 //! call surface as the old `cli.Out` (write, writeByte, print, flush, `failed`)
 //! but it writes to a caller-supplied `*Io.Writer` or an open `Io.File`

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! truncate library: shrink or extend the size of files.
 //! Reference: GNU coreutils manual "truncate invocation" (9.7).
 //!

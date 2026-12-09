@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! less — page a file or a stream on the terminal. Reference: less(1) (GNU
 //! less 668 on the development machine) for options and keys.
 //!

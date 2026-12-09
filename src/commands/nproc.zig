@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! nproc: thin wrapper over `util_core.nproc` (decision 0004).
 
 const std = @import("std");

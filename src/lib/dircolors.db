@@ -16,7 +16,10 @@
 # an unlisted terminal gets an empty LS_COLORS.
 #
 # The data follows the default database of GNU coreutils (master, checked
-# 2026-11-04); the comments are our own.
+# 2026-11-04), which carries this notice; the comments are our own.
+#   Copyright (C) 1996-2025 Free Software Foundation, Inc.
+#   Copying and distribution of this file, with or without modification,
+#   are permitted provided the copyright notice and this notice are preserved.
 
 # ---- terminals that get colors ----
 COLORTERM ?*

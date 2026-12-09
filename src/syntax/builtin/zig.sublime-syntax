@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Original grammar written for util-core (GPL-2.0-or-later).
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
 name: Zig
 scope: source.zig
 file_extensions:

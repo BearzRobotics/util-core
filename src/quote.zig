@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! GNU-style quoting of file names for diagnostics (quotef, quoteaf, quote).
 //! Pure formatting, shared by `cli.zig` and the command libraries.
 

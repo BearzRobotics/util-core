@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! A write adapter over a caller-supplied `*Io.Writer` whose failures are
 //! sticky: after the first failed write `failed` is set and further writes are
 //! dropped, so a command library checks once at the end (decision 0004). It

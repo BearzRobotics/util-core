@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! printf library: format and print data the way GNU printf does.
 //! References: GNU coreutils manual "printf invocation" (9.7); POSIX.1-2024
 //! printf (format, escapes, argument reuse).

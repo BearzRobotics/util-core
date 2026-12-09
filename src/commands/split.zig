@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! split: thin wrapper over `util_core.split` (decision 0004). Parses
 //! arguments the way GNU split does and words the diagnostics; the splitting,
 //! suffix sequence and --filter handling are in src/lib/split.zig.

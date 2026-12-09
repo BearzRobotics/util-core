@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! unlink library: remove one file name by calling unlink(2).
 //! Reference: GNU coreutils manual "unlink invocation" (9.7).
 

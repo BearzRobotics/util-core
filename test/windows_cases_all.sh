@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # More cases for test_windows_vm.sh: every command that has something to do on
 # Windows, above all those that make or change files. Same rules as
 # windows_cases.sh. A line says what it did with a second command where the

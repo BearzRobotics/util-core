@@ -113,17 +113,24 @@ Cutting a release: `docs/release.md`. Changes: `CHANGELOG.md`.
 
 Copyright (c) 2026 Dakota Keeler and the util-core contributors.
 
-util-core is free software: you can redistribute it and/or modify it under the
-terms of the GNU General Public License as published by the Free Software
-Foundation, either version 2 of the License, or (at your option) any later
-version (SPDX: `GPL-2.0-or-later`). It is distributed in the hope that it will
-be useful, but WITHOUT ANY WARRANTY. The full text is in `LICENSE`.
+- **The programs** are free software under the GNU General Public License,
+  version 3 or (at your option) any later version (`GPL-3.0-or-later`, text in
+  `LICENSE`).
+- **The library** (the `util_core` module, everything `src/lib.zig` imports) is under
+  `LGPL-2.1-or-later WITH Simple-Library-Usage-exception` (`LICENSE.LGPL`), so
+  a program built with it need not be under the GPL.
+  Not part of it: the commands, `fmt`, `ptx` and the diff family, which are
+  GPL-3.0-or-later. `cat`'s change marks still use the diff engine, so a program
+  that uses `util_core.cat` is under the GPL for now.
+- Tables derived from Unicode data carry the notice in `LICENSE.Unicode`.
 
-Compatibility is checked against the GNU programs. **Not all of util-core was
-written independently of their source code:** parts were written with reference
-to it, some files describe themselves as ports of it (their header comments say
-which), and many help texts reproduce GNU's. GNU's sources are under
-GPL-3.0-or-later, and the licensing of those parts is being reviewed.
+Each source file says which license it is under in its first line. It is
+distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY.
+
+Compatibility is checked against the GNU programs. Parts of util-core were written with
+reference to their source code, and many help texts reproduce GNU's. Library
+code of that origin was rewritten without it; how far that can be relied on is
+set out in `docs/decisions/0009-library-license.md`.
 
 **util-core uses [regex-zig](https://github.com/BearzRobotics/regex-zig)**,
 under `LGPL-2.1-or-later WITH Simple-Library-Usage-exception`.

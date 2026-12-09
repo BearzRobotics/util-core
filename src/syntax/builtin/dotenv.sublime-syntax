@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Original grammar written for util-core (GPL-2.0-or-later).
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
 name: Dotenv
 scope: source.dotenv
 file_extensions: [env, .env, envrc, .envrc, env.example, env.local, env.development, env.production, env.test, env.sample]

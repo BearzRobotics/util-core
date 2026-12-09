@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! time — run a command and report the resources it used.
 //! Reference: GNU time 1.9 (`/usr/bin/time`). Extension (decision 0005):
 //! `--bench` repeats commands and prints a crap-style comparison, with

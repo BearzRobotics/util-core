@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! File system usage as data, and its `--json` form (decision 0003).
 //!
 //! `df` prints text from the same numbers: see `getFieldValues` in

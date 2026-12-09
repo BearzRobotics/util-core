@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! seq: thin wrapper over `util_core.seq` (decision 0004). Parses arguments
 //! the way GNU seq does and words the diagnostics; the sequence generation is
 //! in src/lib/seq.zig (see there for the two evaluation paths).

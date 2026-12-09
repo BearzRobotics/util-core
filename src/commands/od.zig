@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! od: thin wrapper over `util_core.od` (decision 0004). Parses arguments
 //! (including the traditional OFFSET operands and -t type strings) the way GNU
 //! od does and words the diagnostics; the formatting is in src/lib/od.zig.

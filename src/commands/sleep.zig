@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! sleep: thin wrapper over `util_core.sleep` (decision 0004). Sums the
 //! operands (GNU extension: NUMBER[smhd]) and waits through the library.
 

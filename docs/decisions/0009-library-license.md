@@ -1,4 +1,4 @@
-# Library license (2026-12-07; chosen, not yet applied)
+# Library license (2026-12-07; applied 2026-12-09)
 
 ## Decision
 
@@ -8,7 +8,9 @@ other libraries have it); the programs stay under the GPL. Third parties can the
 becoming GPL. (Zig compiles a library into the program, so the LGPL without an
 exception would ask them to make their program relinkable.)
 
-No header has been changed yet: what follows has to be settled first.
+The programs are GPL-3.0-or-later (decided 2026-12-08): some command files
+were written from GNU source, which is GPL-3.0-or-later. The audit and the
+rewrites below are the record of how the library got there.
 
 ## Audit
 
@@ -108,3 +110,15 @@ Other points:
 The audit missed the coreutils 9.12 additions, written from its source. Two were
 in library files, `cut`'s whitespace splitting and base58 in `baseenc`; both
 were rewritten the same day. The rest of them is in command files.
+
+## Applied (2026-12-09)
+
+`commands`, `fmt`, `ptx`, `diffcore`, `diff`, `diff3` and `sdiff` left the
+library's root. The user chose to keep `fmt` and `ptx` under the GPL.
+
+The compatibility documents, which the audit had not searched, say that the
+diffutils sources were read for `diff`, `diff3` and `sdiff`, and that `fold`'s
+line breaking follows GNU's source. **Open:** whether the diff family is to be
+rewritten or stays under the GPL. Until then `lib/gitchanges` (used by
+`lib/cat`) imports the GPL `lib/diffcore`. `fold` is being rewritten.
+

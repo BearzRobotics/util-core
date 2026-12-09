@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! updatedb: thin wrapper over `util_core.updatedb` (decision 0004). Reads the
 //! script's environment variables and `--option=value` flags exactly as the
 //! GNU updatedb script does and words the diagnostics; the walk, pruning,

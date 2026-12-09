@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! false: do nothing, unsuccessfully (library form, decision 0004).
 
 pub const Options = struct {};

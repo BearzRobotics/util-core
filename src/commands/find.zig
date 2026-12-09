@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! find: thin wrapper over `util_core.find` (decision 0004). Handles the
 //! leading options (-H -L -P -D -O), --help/--version, the split between
 //! start points and the expression, answers the -ok questions on the

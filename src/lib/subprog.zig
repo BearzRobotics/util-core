@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Running a subsidiary program (`--diff-program` of diff3 and sdiff) and
 //! describing how it ended the way GNU diffutils words it; `spawn` is also how
 //! find and xargs start commands.

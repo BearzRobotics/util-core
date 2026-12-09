@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! yes: thin wrapper over `util_core.yes` (decision 0004). Parses arguments
 //! the way GNU yes does; the line building and the output loop are in
 //! src/lib/yes.zig.

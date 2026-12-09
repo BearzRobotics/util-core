@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! users: print the login names of the users currently logged in (library
 //! form, decision 0004). Reads Linux utmp records (384 bytes; type 7 is a
 //! user process).

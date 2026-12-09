@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Original grammar written for util-core (GPL-2.0-or-later).
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
 name: Git Ignore
 scope: source.gitignore
 file_extensions: [gitignore, .gitignore, gitattributes, .gitattributes, gitmodules, .gitmodules, dockerignore, .dockerignore, npmignore, .npmignore, ignore, git-blame-ignore-revs, mailmap, .mailmap]

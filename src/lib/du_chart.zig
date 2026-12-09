@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The picture `du --chart` draws of what was measured, after dust: the
 //! biggest files and directories as a tree growing upwards from its start,
 //! each with a bar for its share of the whole. Scanning is not done here: the

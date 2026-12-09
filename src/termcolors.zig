@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What the terminal can show: its color depth (from the environment) and
 //! whether its background is dark or light (asked of the terminal with the
 //! OSC 11 query, falling back to $COLORFGBG). Used by `cat` to pick a theme.

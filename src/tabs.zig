@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Tab stop lists for expand and unexpand.
 //! References: GNU coreutils manual "expand invocation" / "unexpand
 //! invocation" (9.7); POSIX.1-2024 expand and unexpand (-t tablist).

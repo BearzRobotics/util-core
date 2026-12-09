@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Interactive paging on the terminal, shared by `less` and `cat`: the
 //! terminal in raw mode on the alternate screen, a thread that reads keys, and
 //! a growing `Pager` that the producer (the thread that reads the input)

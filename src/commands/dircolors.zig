@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! dircolors: thin wrapper over `util_core.dircolors` (decision 0004). Parses
 //! arguments the way GNU dircolors does and words the diagnostics; the
 //! database parser and the LS_COLORS writer are in src/lib/dircolors.zig.

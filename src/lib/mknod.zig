@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! mknod library: make block or character special files, or named pipes.
 //! Reference: GNU coreutils manual "mknod invocation" (9.7).
 //!

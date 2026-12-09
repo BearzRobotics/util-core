@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! diff library (decision 0004): compare files and directories and write the
 //! result in GNU diff's formats or as `--json` (decision 0003).
 //! References: GNU diffutils manual "Comparing and Merging Files" (3.12);

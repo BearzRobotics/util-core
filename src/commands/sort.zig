@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! sort: thin wrapper over `util_core.sort` (decision 0004). Parses arguments
 //! the way GNU sort does (key specifications, obsolete +POS keys,
 //! --files0-from, option validation) and words the diagnostics; the ordering

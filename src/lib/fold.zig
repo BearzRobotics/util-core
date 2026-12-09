@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! fold library (decision 0004): wrap input lines to fit a given width.
 //! References: GNU coreutils manual "fold invocation" (9.7); POSIX.1-2024.
 //!

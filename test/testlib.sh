@@ -311,7 +311,7 @@ version_ours() {
     _v=$(ours "$@" 2>&1)
     _rc=$?
     if [ $_rc = 0 ] && printf '%s\n' "$_v" | head -n 1 | grep -q ' (util-core) [0-9]' &&
-        printf '%s\n' "$_v" | grep -q '^License GPL-2\.0-or-later ' &&
+        printf '%s\n' "$_v" | grep -q '^License GPL-3\.0-or-later ' &&
         ! printf '%s\n' "$_v" | grep -q 'Free Software Foundation\|GPLv3\|Written by'; then
         PASS=$((PASS + 1)); printf "PASS %s\n" "$_d"
     else FAIL=$((FAIL + 1)); printf "FAIL %s\n" "$_d"; fi

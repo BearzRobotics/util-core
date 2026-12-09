@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Original grammar written for util-core (GPL-2.0-or-later).
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
 # Columns cycle through five scopes so neighbouring fields differ in colour;
 # the first line (header) is scoped as a section name. The delimiter (comma or
 # tab) is chosen from the first line. Quoted fields may span lines.

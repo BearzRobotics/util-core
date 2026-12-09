@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! csplit: thin wrapper over `util_core.csplit` (decision 0004). Parses
 //! arguments and the pattern operands the way GNU csplit does and words the
 //! diagnostics; the splitting is in src/lib/csplit.zig.

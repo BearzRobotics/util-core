@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! env library: build the modified environment of a command, split -S
 //! strings, and print an environment.
 //! Reference: GNU coreutils manual "env invocation" (9.7); POSIX.1-2024 env.

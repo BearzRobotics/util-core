@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `[` library: the bracketed form of test. The arguments must end in "]"; the
 //! expression before it is evaluated by `test.zig` (the evaluation is shared,
 //! with GNU's one `[`-specific diagnostic selected by `Options.bracket`).

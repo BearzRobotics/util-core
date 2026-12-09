@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! arch: thin wrapper over `util_core.arch` (decision 0004).
 
 const std = @import("std");

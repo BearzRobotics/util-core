@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The integrity checks of compressed data that Zig's decoders read past: the
 //! trailer of a gzip member or zlib stream, the block checks of an xz stream
 //! and the content checksum of a zstd frame.

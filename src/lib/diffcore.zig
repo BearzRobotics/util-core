@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Comparison engine shared by diff, diff3 and sdiff (decision 0004): two
 //! sequences of lines in, an edit script out.
 //! References: Eugene W. Myers, "An O(ND) Difference Algorithm and Its

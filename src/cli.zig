@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Shared command-line facilities: the per-invocation context handed to every
 //! command frontend, and small helpers for the --help/--version convention.
 //!
@@ -242,7 +242,7 @@ fn versionBlock(ctx: Context, compatible: []const u8) bool {
     const text = std.fmt.bufPrint(&buf,
         \\{s} (util-core) {s}
         \\Copyright (c) 2026 Dakota Keeler and the util-core contributors.
-        \\License GPL-2.0-or-later <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>.
+        \\License GPL-3.0-or-later <https://www.gnu.org/licenses/gpl-3.0.html>.
         \\This is free software: you are free to change and redistribute it.
         \\There is NO WARRANTY, to the extent permitted by law.
         \\

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! diff3: thin wrapper over `util_core.diff3` (decision 0004).
 //! References: GNU diffutils manual "Comparing Three Files" (3.12).
 

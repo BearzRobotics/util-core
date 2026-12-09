@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared argument parsing and diagnostics of cksum, md5sum, sha1sum, sha224sum, sha256sum,
 //! sha384sum, sha512sum and b2sum.
 //! Thin wrapper over `util_core.hashsum` (decision 0004); the checksums, the

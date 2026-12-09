@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! printenv: print environment variables (library form, decision 0004).
 //!
 //! No names: every NAME=value. With names: the value of each variable that is

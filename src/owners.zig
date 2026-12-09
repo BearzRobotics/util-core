@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The names of a file's owner and group on Windows, for the places that print
 //! them (ls -l, stat %U and %G, find -ls and -printf %u and %g).
 //!

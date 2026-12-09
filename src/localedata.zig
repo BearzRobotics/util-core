@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The date and number conventions of the locale the environment names, read
 //! from the compiled locales of the GNU C library: `$LOCPATH`, the
 //! `locale-archive`, or one directory per locale. Only the file formats are

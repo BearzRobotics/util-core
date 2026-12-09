@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! xargs: thin wrapper over `util_core.xargs` (decision 0004). Parses the
 //! arguments as GNU xargs does, words the diagnostics and the -t trace, asks
 //! the -p question on /dev/tty, and exits with the library's status. The item

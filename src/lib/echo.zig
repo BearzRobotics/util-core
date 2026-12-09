@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! echo: write strings separated by spaces (library form, decision 0004).
 //!
 //! Backslash escapes are interpreted only with `escapes`. POSIXLY_CORRECT/XSI

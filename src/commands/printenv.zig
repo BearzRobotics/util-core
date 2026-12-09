@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! printenv: thin wrapper over `util_core.printenv` (decision 0004).
 //! Exit status: 0 all found, 1 some not found, 2 usage or write error (as the
 //! GNU manual).

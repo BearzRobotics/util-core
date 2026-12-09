@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! chroot library: the decision logic of running a command with a different
 //! root directory.
 //! Reference: GNU coreutils manual "chroot invocation" (9.7).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `wc` results as data, and their `--json` form (decision 0003).
 //!
 //! Only the counts the command was asked for are present: an unselected count

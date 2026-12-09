@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! test library: evaluate a conditional expression (also used for `[`).
 //! References: GNU coreutils manual "test invocation" (9.7); POSIX.1-2024
 //! test (the 0 to 4 argument rules). Expressions longer than four arguments

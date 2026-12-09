@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! basenc library: the shared encoder in `baseenc.zig` with any `Kind`.
 //! Use `run(env, .{ .kind = .base64url, ... }, input, writer)`.
 pub const baseenc = @import("baseenc.zig");

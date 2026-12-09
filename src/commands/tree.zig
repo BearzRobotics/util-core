@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! tree: thin wrapper over `util_core.tree` (decision 0004). Parses the
 //! options as tree 2.3.1 does and words its option diagnostics; the listing,
 //! sorting, filtering and the XML/JSON forms are in src/lib/tree.zig.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # test_structured.sh - the description files in data/structured say what the
 # programs really do.
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

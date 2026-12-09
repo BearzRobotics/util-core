@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! mkdir: thin wrapper over `util_core.mkdir` (decision 0004). Parses
 //! arguments the way GNU mkdir does and words the diagnostics; -Z/--context
 //! are accepted and ignored.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! strftime, in the C locale or with the names and formats of `Tm.locale`, with the GNU extensions of gnulib's nstrftime:
 //! the flags `_ - 0 ^ # :`, field widths, %N (nanoseconds), %s, the %:z family,
 //! and %F/%G/%V/%U/%W week arithmetic. Used by date, ls, stat, pr, who, du,

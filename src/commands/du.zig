@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! du — estimate file space usage.
 //! Thin wrapper over `util_core.du` (decision 0004): GNU's option parsing and
 //! validation, the --files0-from / --exclude-from readers and the wording of

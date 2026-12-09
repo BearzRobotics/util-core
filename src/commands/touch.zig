@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! touch: thin wrapper over `util_core.touch` (decision 0004). Parses the
 //! arguments, resolves -d/-t/-r into concrete times (GNU date parser,
 //! src/datetime.zig) and words the diagnostics; the library applies the times.

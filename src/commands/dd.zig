@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! dd: thin wrapper over `util_core.dd` (decision 0004). Parses the operands
 //! the way GNU dd does (including the diagnostics for bad operands) and
 //! routes the library's diagnostics and statistics to standard error; the

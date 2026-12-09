@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! od library — dump files in octal and other formats (decision 0004).
 //! Argument parsing (including the traditional OFFSET operands and the -t type
 //! strings) and the GNU diagnostics are in src/commands/od.zig.

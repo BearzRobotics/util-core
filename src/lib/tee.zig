@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! tee library (decision 0004): copy an input to several destinations.
 //! References: GNU coreutils manual "tee invocation" (9.7); POSIX.1-2024 tee.
 //!

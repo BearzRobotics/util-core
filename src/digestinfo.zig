@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! A computed checksum as data, and its `--json` form (decision 0003).
 //!
 //! Message digests (md5, sha*, blake2b, sm3) are byte strings, written as

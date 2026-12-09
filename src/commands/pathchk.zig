@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! pathchk: thin wrapper over `util_core.pathchk` (decision 0004). Parses
 //! options and words the diagnostics; the checks are in src/lib/pathchk.zig.
 

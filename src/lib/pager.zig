@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The model of a `less`-style pager: a text that can still grow, the
 //! scroll position, line wrapping, search, and drawing a frame. It serves the
 //! `less` command and the paging of `cat`, so a long file scrolls on every

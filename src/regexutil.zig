@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Thin adapter over the regex package so callers see one small error set.
 //!
 //! regex-zig 0.3.0 made `searcher` return an inferred error set that includes

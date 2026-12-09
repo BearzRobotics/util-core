@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! date library: parse date strings (GNU parse_datetime and the POSIX
 //! MMDDhhmm[[CC]YY] form), format them with strftime, and write the result or
 //! the `--json` object. Reference: GNU coreutils manual "date invocation"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! timeout library: run a command with a time limit.
 //! Reference: GNU coreutils manual "timeout invocation" (9.7).
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Fuzz-test root (decision 0007). `zig build test` runs every test here as a short
 //! regression test: each corpus entry, then a few mutations. A longer campaign is
 //! `sh tools/fuzz.sh`, which runs `zig build fuzz` under a memory cap and a time

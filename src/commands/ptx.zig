@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! ptx: thin wrapper over `util_core.ptx` (decision 0004). Parses arguments
 //! and operands the way GNU ptx does and words the diagnostics; the index
 //! generation is in src/lib/ptx.zig.

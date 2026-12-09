@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! grep: thin wrapper over `util_core.grep` (decision 0004). Parses arguments
 //! the way GNU grep does and words the diagnostics; matching, scanning and
 //! output are in src/lib/grep.zig. Reference: GNU grep 3.12.

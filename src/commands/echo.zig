@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! echo: thin wrapper over `util_core.echo` (decision 0004).
 //!
 //! Options -n, -e, -E are recognised only as leading arguments made solely of

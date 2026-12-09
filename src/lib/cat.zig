@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! cat library (decision 0004): concatenate inputs to a writer. References:
 //! GNU coreutils cat(1), POSIX cat, and bat(1) for the terminal view.
 //!

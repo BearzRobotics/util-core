@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Drives `less` and `cat` on a pseudo-terminal: checks scrolling, search,
 # paging of a stream that is still being written, quit-if-one-screen and that
 # the terminal is left tidy. Usage: pty_less.py BIN_DIR

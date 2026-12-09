@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! nproc: print the number of processing units available (library form,
 //! decision 0004). The default honours OMP_NUM_THREADS and OMP_THREAD_LIMIT
 //! (read from `Env.environ`) as GNU does.

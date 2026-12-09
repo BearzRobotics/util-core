@@ -4,7 +4,7 @@ Status: complete for the GNU options; verified against GNU diffutils 3.12. Date:
 
 ## Reference
 
-GNU diffutils 3.12 (`/usr/bin/diff3 --version` on the development machine). Consulted: the GNU manual nodes "Comparing Three Files", "Merging with diff3" and "Merging Incomplete Sets of Changes" (https://www.gnu.org/software/diffutils/manual/). The behaviour was settled by probing the installed binary (stdout, stderr, exit status); the 3.12 sources were read for understanding of the algorithm only (no code or text copied; this project is GPL-2.0-or-later and independent).
+GNU diffutils 3.12 (`/usr/bin/diff3 --version` on the development machine). Consulted: the GNU manual nodes "Comparing Three Files", "Merging with diff3" and "Merging Incomplete Sets of Changes" (https://www.gnu.org/software/diffutils/manual/). The behaviour was settled by probing the installed binary (stdout, stderr, exit status); the 3.12 sources were read for understanding of the algorithm only (no code or text copied; these files are GPL-3.0-or-later (decision 0009)).
 
 ## Supported options
 

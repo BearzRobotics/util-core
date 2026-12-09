@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # windows/init.ps1, run on Windows in either PowerShell:
 #
 #     pwsh -File windows_init_test.ps1 -Portable DIR

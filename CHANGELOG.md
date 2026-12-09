@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **License:** the programs are now GPL-3.0-or-later. The library is
+  LGPL-2.1-or-later with a library usage exception.
+- **Library API:** `commands`, `fmt`, `ptx`, `diffcore`, `diff`, `diff3` and
+  `sdiff` are no longer exported; they stay under the GPL.
 - `grep`: `--max-columns-preview` no longer crashes on some lines; `--json`
   keeps the terminator of before-context lines; `-P` rejects unbalanced
   parentheses, as GNU does; `-w` with a large word list and `-o`, colour or

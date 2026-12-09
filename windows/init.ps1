@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # util-core in this PowerShell session. Load it with a dot, from anywhere:
 #
 #     . E:\util-core\init.ps1

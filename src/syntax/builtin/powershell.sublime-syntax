@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Original grammar written for util-core (GPL-2.0-or-later).
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
 name: PowerShell
 scope: source.powershell
 file_extensions: [ps1, psm1, psd1, ps1xml, pssc, psrc, cdxml]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! sum library: checksum and block count (BSD or System V algorithm).
 //! Reference: GNU coreutils manual "sum invocation" (9.7).
 //!

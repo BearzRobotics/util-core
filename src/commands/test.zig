@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! test (and `[`): thin wrapper over `util_core.test_cmd` / `util_core.bracket`
 //! (decision 0004). Handles `[`'s closing bracket and --help/--version and
 //! words the diagnostics; the evaluation is in src/lib/test.zig.

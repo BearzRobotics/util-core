@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! sort library — sort, merge, or check lines of text (decision 0004). The
 //! option grammar (key specifications, obsolete +POS keys, --files0-from, the
 //! validation of -S/--parallel/...) and the GNU diagnostics are in

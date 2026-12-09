@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # test_json_in.sh - --json-in (not in GNU): files taken from JSON records.
 # rm, mv and shred run here, so everything happens in a fresh directory and the
 # names given to them come from listings of that directory.

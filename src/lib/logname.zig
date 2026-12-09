@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! logname: print the user's login name (library form, decision 0004).
 //!
 //! glibc's getlogin() first consults /proc/self/loginuid; the utmp fallback is

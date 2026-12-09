@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! truncate: thin wrapper over `util_core.truncate` (decision 0004). Parses
 //! the arguments and the SIZE operand and words the diagnostics.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! md5sum library: the shared checksum module (`hashsum.zig`) preset for this
 //! command. `defaults()` gives the command's options; `generate` prints
 //! checksums and `check` verifies a list.

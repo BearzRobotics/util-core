@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared argument parsing and diagnostics for base64, base32 and basenc: thin
 //! wrapper over `util_core.baseenc` (decision 0004). The encodings and the
 //! streaming encoder/decoder are in src/lib/baseenc.zig.

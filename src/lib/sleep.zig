@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! sleep: delay for a specified time (library form, decision 0004).
 //!
 //! GNU extension followed here: operands NUMBER[smhd], summed; NUMBER may be

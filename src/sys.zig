@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Operating-system facilities that std.Io (Zig 0.17.1) does not provide.
 //!
 //! The project does all file, stream, clock and process I/O through `std.Io`

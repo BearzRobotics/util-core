@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! fmt: thin wrapper over `util_core.fmt` (decision 0004). Parses arguments
 //! the way GNU fmt does and words the diagnostics; the paragraph-filling
 //! algorithm is in src/lib/fmt.zig.
