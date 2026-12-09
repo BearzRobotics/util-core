@@ -11,6 +11,7 @@ const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
 const hash = @import("../hash.zig");
+const json = @import("../json.zig");
 
 pub const Input = common.Input;
 pub const Env = common.Env;
@@ -18,6 +19,8 @@ pub const Env = common.Env;
 pub const Options = struct {
     /// System V algorithm (-s) instead of BSD (-r, the default).
     sysv: bool = false,
+    /// Extension (decision 0003): one JSON object per input.
+    json: bool = false,
 };
 
 /// One input could not be opened or read; the run continues with the next.
@@ -50,6 +53,13 @@ pub fn writeLine(out: *Io.Writer, options: Options, s: Sum, name: ?[]const u8) I
         try out.writeAll(n);
     }
     try out.writeByte('\n');
+}
+
+/// Write one JSON object for `s`; `name` is the operand (null or "-": standard input).
+pub fn writeJson(out: *Io.Writer, options: Options, s: Sum, name: ?[]const u8) Io.Writer.Error!void {
+    try out.writeByte('{');
+    try json.writePath(out, name);
+    try out.print(",\"algorithm\":\"{s}\",\"checksum\":{d},\"blocks\":{d}}}\n", .{ if (options.sysv) "sysv" else "bsd", s.checksum, s.blocks });
 }
 
 /// Checksum every input, writing one line each to `out` (the caller flushes
@@ -86,7 +96,7 @@ pub fn run(env: Env, options: Options, inputs: []const Input, out: *Io.Writer, o
             .{ .checksum = sys5.final(), .blocks = (sys5.len + 511) / 512 }
         else
             .{ .checksum = bsd.sum, .blocks = (bsd.len + 1023) / 1024 };
-        try writeLine(out, options, s, in.name);
+        if (options.json) try writeJson(out, options, s, in.name) else try writeLine(out, options, s, in.name);
     }
     return result;
 }
@@ -97,4 +107,13 @@ test "BSD and System V lines" {
     try writeLine(&w, .{}, .{ .checksum = 12, .blocks = 3 }, "f");
     try writeLine(&w, .{ .sysv = true }, .{ .checksum = 12, .blocks = 3 }, null);
     try std.testing.expectEqualStrings("00012     3 f\n12 3\n", w.buffered());
+}
+
+test "sum json" {
+    var storage: [128]u8 = undefined;
+    var w: Io.Writer = .fixed(&storage);
+    try writeJson(&w, .{ .sysv = true }, .{ .checksum = 12, .blocks = 3 }, "f");
+    try writeJson(&w, .{}, .{ .checksum = 1, .blocks = 2 }, null);
+    try std.testing.expectEqualStrings("{\"path\":\"f\",\"algorithm\":\"sysv\",\"checksum\":12,\"blocks\":3}\n" ++
+        "{\"path\":null,\"algorithm\":\"bsd\",\"checksum\":1,\"blocks\":2}\n", w.buffered());
 }

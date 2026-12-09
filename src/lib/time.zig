@@ -227,6 +227,36 @@ pub fn writeFormat(w: *Io.Writer, fmt: []const u8, info: Info) Io.Writer.Error!b
     return true;
 }
 
+/// The report as one JSON object and a newline (decision 0003): the figures
+/// of `-v`, in numbers, with the times in seconds. `exit_status` is null when
+/// a signal ended the command, `signal` null when it exited.
+pub fn writeReportJson(w: *Io.Writer, info: Info) Io.Writer.Error!void {
+    const m = info.m;
+    const u = m.usage;
+    try w.writeAll("{\"command\":[");
+    for (info.argv, 0..) |a, k| {
+        if (k > 0) try w.writeByte(',');
+        try json.writeString(w, a);
+    }
+    try w.writeAll("],\"exit_status\":");
+    switch (m.result) {
+        .exited => |c| try w.print("{d}", .{c}),
+        else => try w.writeAll("null"),
+    }
+    try w.writeAll(",\"signal\":");
+    switch (m.result) {
+        .signaled => |s| try w.print("{d}", .{s}),
+        else => try w.writeAll("null"),
+    }
+    try w.print(",\"real\":{d},\"user\":{d},\"sys\":{d}", .{ seconds(m.wall_ns), seconds(u.user_ns), seconds(u.sys_ns) });
+    try w.writeAll(",\"cpu_percent\":");
+    if (m.wall_ns == 0) try w.writeAll("null") else try w.print("{d}", .{(@as(u128, u.user_ns) + u.sys_ns) * 100 / m.wall_ns});
+    try w.print(",\"max_rss_kb\":{d},\"major_faults\":{d},\"minor_faults\":{d}", .{ u.max_rss_kb, u.major_faults, u.minor_faults });
+    try w.print(",\"voluntary_switches\":{d},\"involuntary_switches\":{d},\"swaps\":{d}", .{ u.vol_switches, u.invol_switches, u.swaps });
+    try w.print(",\"fs_inputs\":{d},\"fs_outputs\":{d},\"msgs_sent\":{d},\"msgs_received\":{d}", .{ u.in_blocks, u.out_blocks, u.msgs_sent, u.msgs_received });
+    try w.print(",\"signals_delivered\":{d},\"page_size\":{d}}}\n", .{ u.signals, info.page_size });
+}
+
 /// `[h:]mm:ss.cc`, GNU's %E.
 fn writeElapsed(w: *Io.Writer, ns: u64) Io.Writer.Error!void {
     const total = seconds(ns);
@@ -354,11 +384,11 @@ pub fn parseMetrics(list: []const u8) ?Shown {
     var it = std.mem.splitScalar(u8, list, ',');
     outer: while (it.next()) |name| {
         for (aliases) |al| if (std.mem.eql(u8, name, al[0])) {
-            out[@intFromEnum(al[1])] = true;
+            out[@backingInt(al[1])] = true;
             continue :outer;
         };
         inline for (0..Metric.count) |k| {
-            const m: Metric = @enumFromInt(k);
+            const m: Metric = @fromBackingInt(@intCast(k));
             if (std.mem.eql(u8, name, @tagName(m))) {
                 out[k] = true;
                 continue :outer;
@@ -495,11 +525,11 @@ pub fn bench(env: Env, alloc: std.mem.Allocator, argv: []const []const u8, opts:
         }
         try codes.append(env.gpa, m.exitStatus());
         const u = m.usage;
-        try samples[@intFromEnum(Metric.wall_time)].append(env.gpa, @floatFromInt(m.wall_ns));
-        try samples[@intFromEnum(Metric.cpu_time)].append(env.gpa, @floatFromInt(u.user_ns + u.sys_ns));
-        try samples[@intFromEnum(Metric.user_time)].append(env.gpa, @floatFromInt(u.user_ns));
-        try samples[@intFromEnum(Metric.system_time)].append(env.gpa, @floatFromInt(u.sys_ns));
-        try samples[@intFromEnum(Metric.peak_rss)].append(env.gpa, @floatFromInt(u.max_rss_kb * 1024));
+        try samples[@backingInt(Metric.wall_time)].append(env.gpa, @floatFromInt(m.wall_ns));
+        try samples[@backingInt(Metric.cpu_time)].append(env.gpa, @floatFromInt(u.user_ns + u.sys_ns));
+        try samples[@backingInt(Metric.user_time)].append(env.gpa, @floatFromInt(u.user_ns));
+        try samples[@backingInt(Metric.system_time)].append(env.gpa, @floatFromInt(u.sys_ns));
+        try samples[@backingInt(Metric.peak_rss)].append(env.gpa, @floatFromInt(u.max_rss_kb * 1024));
         for (m.perf, 0..) |maybe, k| {
             try samples[Metric.first_counter + k].append(env.gpa, @floatFromInt(maybe orelse 0));
         }
@@ -508,7 +538,7 @@ pub fn bench(env: Env, alloc: std.mem.Allocator, argv: []const []const u8, opts:
     var res: BenchResult = .{ .runs = n };
     res.exit_codes = try alloc.dupe(u8, codes.items);
     inline for (0..Metric.count) |k| {
-        const metric: Metric = @enumFromInt(k);
+        const metric: Metric = @fromBackingInt(@intCast(k));
         res.samples[k] = try alloc.dupe(f64, samples[k].items);
         res.metrics[k] = summarize(samples[k].items, metric.unit()); // sorts the scratch copy
         if (k == 0 and samples[k].items.len > 0) {
@@ -763,7 +793,7 @@ pub fn writeBenchmark(
     try w.writeAll("\n");
 
     inline for (0..Metric.count) |k| {
-        const metric: Metric = @enumFromInt(k);
+        const metric: Metric = @fromBackingInt(@intCast(k));
         if (shown[k]) try writeMeasurement(w, ansi, result.metrics[k], @tagName(metric), if (first) |f| f.metrics[k] else null, command_count);
     }
 }
@@ -892,16 +922,16 @@ pub fn writeJson(w: *Io.Writer, entries: []const ExportEntry) Io.Writer.Error!vo
     try w.writeAll("{\n  \"results\": [\n");
     for (entries, 0..) |e, i| {
         const r = e.result;
-        const wall = r.metrics[@intFromEnum(Metric.wall_time)];
+        const wall = r.metrics[@backingInt(Metric.wall_time)];
         try w.writeAll("    {\n      \"command\": ");
         try json.writeString(w, e.command);
         try w.print(",\n      \"mean\": {d},\n      \"stddev\": {d},\n      \"median\": {d},\n", .{ toSecs(wall.mean), toSecs(wall.stddev), toSecs(r.median_wall) });
-        try w.print("      \"user\": {d},\n      \"system\": {d},\n", .{ toSecs(r.metrics[@intFromEnum(Metric.user_time)].mean), toSecs(r.metrics[@intFromEnum(Metric.system_time)].mean) });
+        try w.print("      \"user\": {d},\n      \"system\": {d},\n", .{ toSecs(r.metrics[@backingInt(Metric.user_time)].mean), toSecs(r.metrics[@backingInt(Metric.system_time)].mean) });
         try w.print("      \"min\": {d},\n      \"max\": {d},\n", .{ toSecs(wall.min), toSecs(wall.max) });
         try w.writeAll("      \"times\": ");
-        try writeJsonArray(w, r.samples[@intFromEnum(Metric.wall_time)], 1e9);
+        try writeJsonArray(w, r.samples[@backingInt(Metric.wall_time)], 1e9);
         try w.writeAll(",\n      \"memory_usage_byte\": ");
-        try writeJsonArray(w, r.samples[@intFromEnum(Metric.peak_rss)], 1);
+        try writeJsonArray(w, r.samples[@backingInt(Metric.peak_rss)], 1);
         try w.writeAll(",\n      \"exit_codes\": [");
         for (r.exit_codes, 0..) |c, k| {
             if (k > 0) try w.writeAll(", ");
@@ -945,12 +975,12 @@ pub fn writeCsv(w: *Io.Writer, entries: []const ExportEntry) Io.Writer.Error!voi
     try w.writeByte('\n');
     for (entries) |e| {
         const r = e.result;
-        const wall = r.metrics[@intFromEnum(Metric.wall_time)];
+        const wall = r.metrics[@backingInt(Metric.wall_time)];
         try writeCsvField(w, e.command);
         try w.print(",{d},{d},{d},{d},{d},{d},{d}", .{
             toSecs(wall.mean),                                       toSecs(wall.stddev),
-            toSecs(r.median_wall),                                   toSecs(r.metrics[@intFromEnum(Metric.user_time)].mean),
-            toSecs(r.metrics[@intFromEnum(Metric.system_time)].mean), toSecs(wall.min),
+            toSecs(r.median_wall),                                   toSecs(r.metrics[@backingInt(Metric.user_time)].mean),
+            toSecs(r.metrics[@backingInt(Metric.system_time)].mean), toSecs(wall.min),
             toSecs(wall.max),
         });
         for (e.pairs) |p| {
@@ -1015,11 +1045,14 @@ fn fmtToString(fmt: []const u8, info: Info) ![]u8 {
 
 test "writeFormat: conversions, escapes and GNU's ? for unknown" {
     const argv = [_][]const u8{ "ls", "-l" };
-    const info: Info = .{ .argv = &argv, .m = .{
-        .wall_ns = 3_723_450_000_000, // 3723.45 s
-        .usage = .{ .user_ns = 1_500_000_000, .sys_ns = 500_000_000, .max_rss_kb = 2048, .minor_faults = 7 },
-        .result = .{ .exited = 3 },
-    } };
+    const info: Info = .{
+        .argv = &argv,
+        .m = .{
+            .wall_ns = 3_723_450_000_000, // 3723.45 s
+            .usage = .{ .user_ns = 1_500_000_000, .sys_ns = 500_000_000, .max_rss_kb = 2048, .minor_faults = 7 },
+            .result = .{ .exited = 3 },
+        },
+    };
     const s = try fmtToString("%C|%U|%S|%e|%E|%P|%M|%R|%x|%%|\\t|\\\\|%q|%", info);
     defer std.testing.allocator.free(s);
     try std.testing.expectEqualStrings("ls -l|1.50|0.50|3723.45|1:02:03.45|0%|2048|7|3|%|\t|\\|?q|?", s);
@@ -1099,10 +1132,10 @@ test "writeBenchmark: a time of 0 is shown, an unavailable counter is not" {
     var aw: Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
     var r: BenchResult = .{ .runs = 2 };
-    r.metrics[@intFromEnum(Metric.user_time)] = .{ .n = 2, .unit = .nanoseconds };
-    r.metrics[@intFromEnum(Metric.system_time)] = .{ .n = 2, .unit = .nanoseconds };
-    r.metrics[@intFromEnum(Metric.peak_rss)] = .{ .n = 2, .unit = .bytes };
-    r.metrics[@intFromEnum(Metric.instructions)] = .{ .n = 2, .unit = .count };
+    r.metrics[@backingInt(Metric.user_time)] = .{ .n = 2, .unit = .nanoseconds };
+    r.metrics[@backingInt(Metric.system_time)] = .{ .n = 2, .unit = .nanoseconds };
+    r.metrics[@backingInt(Metric.peak_rss)] = .{ .n = 2, .unit = .bytes };
+    r.metrics[@backingInt(Metric.instructions)] = .{ .n = 2, .unit = .count };
     const all: Shown = @splat(true);
     try writeBenchmark(&aw.writer, false, 1, &.{"x"}, r, null, 1, all);
     const out = aw.written();
@@ -1153,11 +1186,11 @@ test "parameters: lists, scans and expansion" {
 }
 
 test "parseMetrics: presets, crap names and hyperfine names" {
-    try std.testing.expect(parseMetrics("default").?[@intFromEnum(Metric.peak_rss)]);
-    try std.testing.expect(parseMetrics("time").?[@intFromEnum(Metric.user_time)]);
+    try std.testing.expect(parseMetrics("default").?[@backingInt(Metric.peak_rss)]);
+    try std.testing.expect(parseMetrics("time").?[@backingInt(Metric.user_time)]);
     const m = parseMetrics("time_cpu,memory_peak_resident,instructions").?;
-    try std.testing.expect(m[@intFromEnum(Metric.cpu_time)] and m[@intFromEnum(Metric.peak_rss)] and m[@intFromEnum(Metric.instructions)]);
-    try std.testing.expect(!m[@intFromEnum(Metric.wall_time)]);
+    try std.testing.expect(m[@backingInt(Metric.cpu_time)] and m[@backingInt(Metric.peak_rss)] and m[@backingInt(Metric.instructions)]);
+    try std.testing.expect(!m[@backingInt(Metric.wall_time)]);
     try std.testing.expect(parseMetrics("bogus") == null);
 }
 

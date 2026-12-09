@@ -13,10 +13,11 @@ const cli = @import("../cli.zig");
 const Io = std.Io;
 const lib = @import("../lib/sum.zig");
 
-const long_names = [_][]const u8{ "sysv", "help", "version" };
+const long_names = [_][]const u8{ "sysv", "help", "version", "json" };
 
 pub fn main(ctx: cli.Context) u8 {
     var sysv = false;
+    var as_json = false;
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(ctx.gpa);
     var only_operands = false;
@@ -38,6 +39,7 @@ pub fn main(ctx: cli.Context) u8 {
                     switch (k) {
                         0 => sysv = true,
                         1 => return help(ctx),
+                        3 => as_json = true,
                         else => return if (cli.printVersion(ctx)) 0 else 1,
                     }
                 },
@@ -73,7 +75,7 @@ pub fn main(ctx: cli.Context) u8 {
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     var sink: Sink = .{ .ctx = &ctx, .fw = &stdout };
     const env: lib.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const result = lib.run(env, .{ .sysv = sysv }, inputs.items, &stdout.interface, .{ .context = &sink, .func = report }) catch {
+    const result = lib.run(env, .{ .sysv = sysv, .json = as_json }, inputs.items, &stdout.interface, .{ .context = &sink, .func = report }) catch {
         cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
         cli.writeErrorWarn(ctx);
         return 1;
@@ -104,6 +106,7 @@ fn help(ctx: cli.Context) u8 {
         "With no FILE, or when FILE is -, read standard input.\n\n" ++
         "  -r              use BSD sum algorithm (the default), use 1K blocks\n" ++
         "  -s, --sysv      use System V sum algorithm, use 512 bytes blocks\n" ++
+        "      --json          print one JSON object per file (not in GNU)\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n")) 0 else 1;
 }

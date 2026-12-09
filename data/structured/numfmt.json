@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "command": "numfmt",
+  "identify": [
+    "--json"
+  ],
+  "json_args": [
+    "--json"
+  ],
+  "columns": [
+    "input",
+    "output",
+    "value"
+  ]
+}

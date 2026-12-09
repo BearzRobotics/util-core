@@ -14,6 +14,7 @@ const getopt = @import("../getopt.zig");
 const exec = @import("../exec.zig");
 const sys = @import("../sys.zig");
 const envlib = @import("../lib/env.zig");
+const printenv = @import("../lib/printenv.zig");
 const Io = std.Io;
 const Map = std.process.Environ.Map;
 
@@ -22,6 +23,7 @@ const opt_default: u32 = 2001;
 const opt_ignore: u32 = 2002;
 const opt_list: u32 = 2003;
 const opt_env0: u32 = 2004;
+const opt_json: u32 = 2005;
 
 const longs = [_]getopt.Long{
     .{ .name = "ignore-environment", .id = 'i' },
@@ -36,6 +38,7 @@ const longs = [_]getopt.Long{
     .{ .name = "ignore-signal", .arg = .optional, .id = opt_ignore },
     .{ .name = "list-signal-handling", .id = opt_list },
     .{ .name = "env0-from", .arg = .required, .id = opt_env0 },
+    .{ .name = "json", .id = opt_json },
 };
 
 const bad_status: u8 = 125;
@@ -76,6 +79,7 @@ pub fn main(ctx: cli.Context) u8 {
 
     var debug = false;
     var nul = false;
+    var as_json = false;
     var list_signals = false;
     var argv0: ?[]const u8 = null;
     var chdir: ?[]const u8 = null;
@@ -105,6 +109,7 @@ pub fn main(ctx: cli.Context) u8 {
                 unsets.append(a, name) catch return bad_status;
             },
             opt_env0 => env0_from = o.arg.?,
+            opt_json => as_json = true,
             'C' => {
                 chdir = o.arg.?; // only the last -C counts, applied after the loop
             },
@@ -173,6 +178,16 @@ pub fn main(ctx: cli.Context) u8 {
         }
         return bad_status;
     }
+    if (as_json) {
+        if (command.len > 0) {
+            cli.warn(ctx, "cannot specify --json with command\nTry '{s} --help' for more information.", .{ctx.name});
+            return bad_status;
+        }
+        if (nul) {
+            cli.warn(ctx, "--json cannot be combined with --null (-0)\nTry '{s} --help' for more information.", .{ctx.name});
+            return bad_status;
+        }
+    }
     if (chdir) |dir| {
         if (debug) say(ctx, "chdir:    {f}", .{cli.quoteC(dir)});
         std.process.setCurrentPath(ctx.io, dir) catch |e| {
@@ -185,7 +200,12 @@ pub fn main(ctx: cli.Context) u8 {
     if (command.len == 0) {
         var buf: [8192]u8 = undefined;
         var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
-        envlib.print(&env, nul, &stdout.interface) catch {
+        const printed: Io.Writer.Error!void = if (as_json) blk: {
+            const penv: printenv.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = &env };
+            _ = printenv.run(penv, .{ .json = true }, &.{}, &stdout.interface) catch |e| break :blk e;
+            break :blk {};
+        } else envlib.print(&env, nul, &stdout.interface);
+        printed catch {
             cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
             return bad_status;
         };
@@ -297,6 +317,7 @@ const help_text =
     "      --ignore-signal[=SIG]   set handling of SIG signal(s) to do nothing\n" ++
     "      --list-signal-handling  list non default signal handling to stderr\n" ++
     "  -v, --debug          print verbose information for each processing step\n" ++
+    "      --json           with no COMMAND, print the environment as one JSON object (not in GNU)\n" ++
     "      --help        display this help and exit\n" ++
     "      --version     output version information and exit\n\n" ++
     "A mere - implies -i.  If no COMMAND, print the resulting environment.\n\n" ++

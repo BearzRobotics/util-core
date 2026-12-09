@@ -43,6 +43,9 @@ Run a program in a modified environment, or print the environment.
 --list-signal-handling
 : Print non-default signal dispositions to standard error.
 
+--json
+: With no COMMAND, print the resulting environment as one JSON object from name to value (as `printenv --json`), after `-i`, `-u`, `--env0-from` and the assignments have been applied. It is a usage error (status 125) with a COMMAND to run, and with `-0`. Not in GNU env.
+
 --help, --version
 : Print help or version and exit.
 

@@ -13,7 +13,7 @@ const cli = @import("../cli.zig");
 const uniq = @import("../lib/uniq.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "count", "repeated", "all-repeated", "group", "unique", "ignore-case", "skip-fields", "skip-chars", "check-chars", "zero-terminated", "help", "version" };
+const long_names = [_][]const u8{ "count", "repeated", "all-repeated", "group", "unique", "ignore-case", "skip-fields", "skip-chars", "check-chars", "zero-terminated", "help", "version", "json" };
 
 pub fn main(ctx: cli.Context) u8 {
     var cfg: uniq.Options = .{};
@@ -78,6 +78,13 @@ pub fn main(ctx: cli.Context) u8 {
                 },
                 9 => cfg.term = 0,
                 10 => return help(ctx),
+                12 => {
+                    if (eq != null) {
+                        cli.warn(ctx, "option '--json' doesn't allow an argument\nTry '{s} --help' for more information.", .{ctx.name});
+                        return 1;
+                    }
+                    cfg.json = true;
+                },
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -130,6 +137,10 @@ pub fn main(ctx: cli.Context) u8 {
             return 1;
         }
         cfg.method = group_method.?;
+    }
+    if (cfg.json and cfg.group) {
+        cli.warn(ctx, "--json cannot be combined with --group", .{});
+        return 1;
     }
     if (cfg.count and cfg.all_repeated) {
         cli.warn(ctx, "printing all duplicated lines and repeat counts is meaningless\nTry '{s} --help' for more information.", .{ctx.name});
@@ -258,6 +269,7 @@ fn help(ctx: cli.Context) u8 {
         "  -u, --unique          only print unique lines\n" ++
         "  -z, --zero-terminated     line delimiter is NUL, not newline\n" ++
         "  -w, --check-chars=N   compare no more than N characters in lines\n" ++
+        "      --json            print one JSON object per group (not in GNU)\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n")) 0 else 1;
 }

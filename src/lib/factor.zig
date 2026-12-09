@@ -24,6 +24,9 @@ pub const Env = common.Env;
 pub const Options = struct {
     /// Print repeated factors as p^e (-h / --exponents).
     exponents: bool = false,
+    /// Extension (decision 0003): one JSON object per number, the factors as
+    /// decimal strings (they can exceed 2^53, even 2^128). Not with `exponents`.
+    json: bool = false,
 };
 
 /// Something wrong with one number; the run continues with the next.
@@ -51,7 +54,7 @@ pub const step_limit = rho_step_limit;
 pub fn run(env: Env, options: Options, numbers: []const []const u8, w: *Io.Writer, observer: Observer) Error!Result {
     var out = Sink.init(w);
     var ok = true;
-    for (numbers) |tok| if (!one(env, observer, &out, tok, options.exponents)) {
+    for (numbers) |tok| if (!one(env, observer, &out, tok, options)) {
         ok = false;
     };
     out.flush();
@@ -80,7 +83,7 @@ pub fn runReader(env: Env, options: Options, r: *Io.Reader, w: *Io.Writer, obser
         var it = std.mem.tokenizeAny(u8, batch, blanks);
         while (it.next()) |tok| {
             if (out.failed) break;
-            if (!one(env, observer, &out, tok, options.exponents)) ok = false;
+            if (!one(env, observer, &out, tok, options)) ok = false;
         }
     }
     out.flush();
@@ -93,7 +96,8 @@ const TooHard = error{TooHard};
 const rho_step_limit: u64 = 1 << 29;
 
 /// Factor one token and print the line. Returns false for an invalid token.
-fn one(env: Env, observer: Observer, out: *Sink, tok: []const u8, exponents: bool) bool {
+fn one(env: Env, observer: Observer, out: *Sink, tok: []const u8, options: Options) bool {
+    const exponents = options.exponents;
     // Leading blanks and a leading '+' are accepted (as by GNU), nothing else.
     var t = std.mem.trimStart(u8, tok, " \t\n\r\x0b\x0c");
     if (t.len > 0 and t[0] == '+') t = t[1..];
@@ -116,13 +120,17 @@ fn one(env: Env, observer: Observer, out: *Sink, tok: []const u8, exponents: boo
     // The number is printed without leading zeros ("0" for zero).
     const shown = if (digits.len == 0) "0" else digits;
     if (digits.len == 0) {
-        out.print("{s}:\n", .{shown});
+        if (options.json) writeJsonFactors(out, shown, &.{}, &.{}) else out.print("{s}:\n", .{shown});
         return true;
     }
     if (digits.len <= 38) {
         const n = std.fmt.parseInt(u128, digits, 10) catch null;
         if (n) |v| {
             factor128(v, env.gpa, &list) catch |e| return failure(observer, out, shown, e);
+            if (options.json) {
+                writeJsonFactors(out, shown, list.items, &.{});
+                return true;
+            }
             out.print("{s}:", .{shown});
             writeFactors(out, list.items, exponents);
             out.writeByte('\n');
@@ -133,6 +141,10 @@ fn one(env: Env, observer: Observer, out: *Sink, tok: []const u8, exponents: boo
     factorBig(env.gpa, digits, &list, &big_factors) catch |e| return failure(observer, out, shown, e);
     std.mem.sort(u128, list.items, {}, std.sort.asc(u128));
     // Small factors (all below 2^128) come first, then the large ones.
+    if (options.json) {
+        writeJsonFactors(out, shown, list.items, big_factors.items);
+        return true;
+    }
     out.print("{s}:", .{shown});
     writeFactors(out, list.items, exponents);
     for (big_factors.items) |s| {
@@ -149,6 +161,21 @@ fn failure(observer: Observer, out: *Sink, shown: []const u8, e: anyerror) bool 
         observer.emit(.{ .too_hard = .{ .number = shown, .steps = rho_step_limit } });
     } else observer.emit(.out_of_memory);
     return false;
+}
+
+/// One JSON record: the number and its factors, as strings.
+fn writeJsonFactors(out: *Sink, shown: []const u8, small: []const u128, large: []const []u8) void {
+    out.print("{{\"number\":\"{s}\",\"factors\":[", .{shown});
+    var first = true;
+    for (small) |f| {
+        out.print("{s}\"{d}\"", .{ if (first) "" else ",", f });
+        first = false;
+    }
+    for (large) |f| {
+        out.print("{s}\"{s}\"", .{ if (first) "" else ",", f });
+        first = false;
+    }
+    out.write("]}\n");
 }
 
 fn writeFactors(out: *Sink, f: []const u128, exponents: bool) void {

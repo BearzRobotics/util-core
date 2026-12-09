@@ -31,6 +31,7 @@ Mandatory arguments to long options are mandatory for short options too.
       --to=UNIT        auto-scale output numbers to UNITs; see UNIT below
       --to-unit=N      the output unit size (instead of the default 1)
   -z, --zero-terminated    line delimiter is NUL, not newline
+      --json                print one JSON object per converted number (not in GNU)
       --help        display this help and exit
       --version     output version information and exit
 

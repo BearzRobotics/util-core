@@ -15,6 +15,9 @@ Print the login names of logged-in users.
 
 
 
+--json
+: Print `{"users": [names], "count": n}`, the names sorted and repeated once per session, as `who -q --json` does. It is written even when nobody is logged in or the file cannot be read (then with no names). Not in GNU users.
+
 --help, --version
 : Print help or version and exit.
 

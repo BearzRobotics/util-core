@@ -6,6 +6,7 @@ const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
 const paths = @import("../paths.zig");
+const json = @import("../json.zig");
 
 pub const Env = common.Env;
 pub const Mode = paths.Mode;
@@ -17,6 +18,8 @@ pub const Options = struct {
     newline: bool = true,
     /// -z: terminate with NUL instead of newline.
     zero: bool = false,
+    /// Extension (decision 0003): one JSON object per resolved name.
+    json: bool = false,
 };
 
 /// Why one name produced no output. `link` is the readlink(2) error (mode
@@ -51,6 +54,14 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer, 
         };
         if (result) |r| {
             defer env.gpa.free(r);
+            if (opts.json) {
+                try out.writeByte('{');
+                try json.writeName(out, "path", &.{f});
+                try out.writeByte(',');
+                if (opts.mode == .none) try json.writeName(out, "target", &.{r}) else try json.writeName(out, "resolved", &.{r});
+                try out.writeAll("}\n");
+                continue;
+            }
             try out.writeAll(r);
             if (opts.newline or opts.zero) try out.writeByte(if (opts.zero) 0 else '\n');
         } else {

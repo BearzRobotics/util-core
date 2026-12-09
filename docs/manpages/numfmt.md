@@ -52,6 +52,9 @@ Convert numbers from/to human-readable strings.
 --grouping
 : Group digits as the locale does; no effect in the C locale.
 
+--json
+: Print one JSON object per converted number instead of the converted lines: `input` (the field as read), `output` (the field as the text form prints it, padding and `--format` text included) and `value` (the number in the unit it is printed in, before `--to` scaling and rounding; omitted when a double cannot hold it exactly). Header lines and fields that `--field` does not select are not written. A field that cannot be converted is handled as `--invalid` says: `abort` stops without an object for it, the others write an object whose `output` is the input unchanged and which has no `value`; the diagnostic and exit status are those of the text form. Not in GNU numfmt.
+
 --help, --version
 : Print help or version and exit.
 

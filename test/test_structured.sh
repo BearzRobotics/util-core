@@ -13,6 +13,9 @@ import json, os, pathlib, shutil, subprocess, sys
 root, bin_dir, work = sys.argv[1:4]
 os.chdir(work)
 pathlib.Path("f").write_text("x\n")
+os.symlink("f", "l")
+if os.path.exists(os.path.join(bin_dir, "updatedb")):
+    subprocess.run([os.path.join(bin_dir, "updatedb"), "--localpaths=" + work, "--output=" + work + "/db"], capture_output=True)
 passed = failed = 0
 
 def check(name, ok):
@@ -27,7 +30,8 @@ def run(*args, **kw):
     return subprocess.run(args, capture_output=True, **kw)
 
 # how to call each so that it writes at least one record; df needs a mount point
-operands = {"date": [], "printenv": [], "df": ["/"], "find": ["f"]}
+operands = {"date": [], "printenv": [], "df": ["/"], "find": ["f"], "env": [], "users": [], "readlink": ["l"],
+            "factor": ["12"], "numfmt": ["1000"], "locate": ["-d", work + "/db", "f"], "time": ["true"]}
 build = pathlib.Path(root, "build.zig").read_text()
 described = build.split("const described = [_][]const u8{")[1].split("}")[0]
 listed = sorted(x.strip().strip('"') for x in described.split(",") if x.strip())

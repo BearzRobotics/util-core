@@ -8,10 +8,11 @@ const Io = std.Io;
 const cli = @import("../cli.zig");
 const factor = @import("../lib/factor.zig");
 
-const long_names = [_][]const u8{ "exponents", "help", "version" };
+const long_names = [_][]const u8{ "exponents", "help", "version", "json" };
 
 pub fn main(ctx: cli.Context) u8 {
     var exponents = false;
+    var as_json = false;
     var operands: std.ArrayList([]const u8) = .empty;
     defer operands.deinit(ctx.gpa);
     var i: usize = 0;
@@ -38,6 +39,7 @@ pub fn main(ctx: cli.Context) u8 {
                     switch (k) {
                         0 => exponents = true,
                         1 => return help(ctx),
+                        3 => as_json = true,
                         else => return if (cli.printVersion(ctx)) 0 else 1,
                     }
                 },
@@ -55,10 +57,15 @@ pub fn main(ctx: cli.Context) u8 {
         };
     }
 
+    if (as_json and exponents) {
+        cli.warn(ctx, "--json cannot be combined with -h", .{});
+        return 1;
+    }
+
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: factor.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const options: factor.Options = .{ .exponents = exponents };
+    const options: factor.Options = .{ .exponents = exponents, .json = as_json };
     const observer: factor.Observer = .{ .context = @constCast(&ctx), .func = report };
     const result = if (operands.items.len > 0)
         factor.run(env, options, operands.items, &stdout.interface, observer)
@@ -104,6 +111,7 @@ fn help(ctx: cli.Context) u8 {
         "Print the prime factors of each specified integer NUMBER.  If none\n" ++
         "are specified on the command line, read them from standard input.\n\n" ++
         "  -h, --exponents   print repeated factors in form p^e unless e is 1\n" ++
+        "      --json        print one JSON object per number (not in GNU)\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n")) 0 else 1;
 }

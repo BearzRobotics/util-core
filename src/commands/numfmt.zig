@@ -96,6 +96,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "format", .arg = .required, .id = 1111 },
         .{ .name = "invalid", .arg = .required, .id = 1112 },
         .{ .name = "zero-terminated", .id = 'z' },
+        .{ .name = "json", .id = 1131 },
     });
     defer p.deinit();
     while (true) switch (p.next()) {
@@ -178,6 +179,7 @@ pub fn main(ctx: cli.Context) u8 {
                 o.invalid = @fromBackingInt(@intCast(k));
             },
             'z' => o.line_delim = 0,
+            1131 => o.json = true,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,
             else => unreachable,
