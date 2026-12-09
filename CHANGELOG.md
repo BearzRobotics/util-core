@@ -12,10 +12,6 @@
   test, and `find` no longer crashes on very long expressions.
 - `df --json` no longer prints freed memory as the `target` of a file whose
   file system is not in the mount table.
-- **Data loss fixed:** when closing a copied file failed (a delayed write error,
-  as on network file systems), `mv` between file systems reported it, exited 0
-  and removed the source. `cp`, `mv` and `install` now fail, and `mv` keeps the
-  source. 0.4.0 and earlier are affected.
 - `cp` of a sysfs file no longer pads it with NUL bytes to 4096, and a failed
   seek in a sparse source is an error instead of a silently wrong copy.
 - `pr` no longer loops forever when a column is too narrow for the first
@@ -45,6 +41,13 @@
   null for standard input. A record with `"total":true` names no file.
 - A file name that is not valid UTF-8 now keeps its bytes: `name_bytes` and
   `path_bytes`, in hexadecimal, next to the `name` and `path` with U+FFFD.
+
+## 0.4.1
+
+- **Data loss fixed:** when closing a copied file failed (a delayed write error,
+  as on network file systems), `mv` between file systems reported it, exited 0
+  and removed the source. `cp`, `mv` and `install` now fail, and `mv` keeps the
+  source. 0.4.0 and earlier are affected: upgrade.
 
 ## 0.4.0
 

@@ -135,4 +135,4 @@ cat(1), docs/compatibility/less.md
 
 # VERSION
 
-This manual describes util-core 0.4.0.
+This manual describes util-core 0.4.1.
