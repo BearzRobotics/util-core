@@ -8,7 +8,7 @@ export LC_ALL=C
 W="$(mktemp -d)" || exit 1
 trap 'rm -rf "$W"' EXIT
 python3 - "$ROOT" "$BIN" "$W" <<'PY'
-import json, os, pathlib, subprocess, sys
+import json, os, pathlib, shutil, subprocess, sys
 
 root, bin_dir, work = sys.argv[1:4]
 os.chdir(work)
@@ -42,6 +42,15 @@ for name in files:
     check(name + ": command", d["command"] == name and d["version"] == 1)
     help_text = run(prog, "--help").stdout.decode()
     check(name + ": identify", d["identify"] and all(m in help_text for m in d["identify"]))
+    # a program of the same name elsewhere in PATH (GNU's) must not be taken for ours
+    path = [x for x in os.environ.get("PATH", "").split(":") if x and os.path.realpath(x) != os.path.realpath(bin_dir)]
+    other = shutil.which(name, path=":".join(path))
+    if other and os.path.realpath(other) != os.path.realpath(prog):
+        try:
+            theirs = run(other, "--help", timeout=10).stdout.decode()
+        except Exception:
+            theirs = ""
+        check(name + ": identify does not match " + other, not all(m in theirs for m in d["identify"]))
     if "json_args" in d:
         ops = operands.get(name, ["f"])
         args = ops + d["json_args"] if d.get("json_args_at") == "end" else d["json_args"] + ops
