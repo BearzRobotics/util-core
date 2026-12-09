@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `--json-in` (not in GNU) on every command that takes file names: `cat`, `head`,
+  `tail`, `sort`, `grep`, `sed`, `ls`, `diff`, `ln`, `install`, `mkdir`, `truncate`
+  and the rest (not `find`, `xargs`, `split`, `csplit`, `link`, `mknod`, `tee`).
+  The names come from JSON records on standard input, as for `rm` and `cp`;
+  `grep` and `sed` still take their pattern or script from the command line,
+  `ln` and `install` need `-t DIR`. `--help` lists it on a last line marked
+  "(not in GNU)".
+
 ## 0.5.0
 
 - **Data loss fixed:** `cp -a`, `cp --preserve=xattr` and `mv` between file

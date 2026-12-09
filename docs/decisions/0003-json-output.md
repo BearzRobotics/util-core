@@ -163,3 +163,32 @@ These rules were also given to util-terminal.
 - No records: nothing is done. Never the current directory, never stdin as data.
 - Together with file operands it is a usage error; a destination is given by
   an option (`-t DIR`).
+
+## Scope widened (2026-12-09)
+
+Maintainer (the shell spec): every program that can write records or a
+structured value has `--json`, and every program that takes file names has
+`--json-in`. This replaces rule 1 of util-unix decision 0007, which kept
+filters, single-value commands and a few others out (`factor`, `users`,
+`locate`, ...). Still without `--json`: the byte-stream filters (`cat`,
+`sort`, `sed`, `cut`, ...), whose output is the input's bytes, the actions
+(`cp`, `rm`, ...) and the commands whose whole output is one string or one
+number (`whoami`, `nproc`, `hostname`, `pwd`, ...), where `$(cmd)` is already
+the value.
+
+`--json-in` for the commands that take file names and had none: one wrapper,
+`jsonin.wrap`, applied by `commands.get` (so the standalone programs and the
+multicall binary alike). It looks for the option before the command's own
+argument parsing, reads the records, and runs the command with the names
+after `--`. `jsonin.specFor` says, per command, how many operands are not file
+names (the pattern of `grep`, the script of `sed`), which options take a
+value, whether the command changes files (U+FFFD names are then refused), the
+most names it accepts (`uniq`, `unlink`, `base64`, ...: one) and whether the
+names are sources that need `-t DIR` (`ln`, `install`). The wrapper counts
+operands by a light reading of the arguments; a value taken for an operand can
+only make it refuse a call, never act on another file. `--help` ends with one
+line "Not in GNU: --json-in ... (not in GNU)", which the differential help
+tests drop. Commands with their own `--json-in` code (`rm`, `cp`, `mv`,
+`stat`, `du`, `wc`, `touch`, `shred`, the checksum tools) keep it.
+Left without it because their operands are not all file names: `find`,
+`xargs`, `split`, `csplit`, `link`, `mknod`, `tee`, `tr`, `locate`.
