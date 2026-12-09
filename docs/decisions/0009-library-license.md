@@ -105,3 +105,6 @@ Other points:
 - The command files (`commands/` dd, df, du, ls, shuf) and util-unix
   `ownership_cli.zig` still cite GNU source. They are programs and stay GPL.
 
+The audit missed the coreutils 9.12 additions, written from its source. Two were
+in library files, `cut`'s whitespace splitting and base58 in `baseenc`; both
+were rewritten the same day. The rest of them is in command files.

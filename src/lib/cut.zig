@@ -157,7 +157,8 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
     try ranges.appendSlice(env.gpa, options.ranges);
     if (options.complement) try invert(env.gpa, &ranges);
 
-    const field_delim = options.delimiter;
+    // Runs of blanks have no one byte to repeat, so TAB stands for them.
+    const field_delim = if (options.whitespace == .none) options.delimiter else '\t';
     const odelim: []const u8 = if (options.output_delimiter) |o| (if (o.len == 0) "\x00" else o) else &[_]u8{field_delim};
     const odelim_given = options.output_delimiter != null;
 
@@ -239,20 +240,20 @@ const Cutter = struct {
     /// Fields mode: the number of the current field.
     field: usize = 1,
     held: std.ArrayList(u8) = .empty,
-    /// With `whitespace`: blanks were seen that are not yet a delimiter, and
-    /// the line has had something else.
-    blanks: bool = false,
-    had_data: bool = false,
+    /// Whitespace mode: the last byte of the line so far was a blank.
+    in_blanks: bool = false,
+    /// Trimmed whitespace: the line has had something besides blanks.
+    seen_text: bool = false,
 
     fn startLine(c: *Cutter) void {
-        c.blanks = false;
-        c.had_data = false;
         c.started = false;
         c.pos = 0;
         c.ri = 0;
         c.printed_any = false;
         c.field = 1;
         c.held.clearRetainingCapacity();
+        c.in_blanks = false;
+        c.seen_text = false;
     }
 
     fn feed(c: *Cutter, gpa: std.mem.Allocator, chunk: []const u8) error{OutOfMemory}!void {
@@ -261,7 +262,12 @@ const Cutter = struct {
             const nl = std.mem.indexOfScalar(u8, rest, c.options.line_delimiter);
             const piece = rest[0 .. nl orelse rest.len];
             c.started = true;
-            if (c.options.mode == .bytes) c.bytes(piece) else try c.fields(gpa, piece);
+            if (c.options.mode == .bytes)
+                c.bytes(piece)
+            else if (c.options.whitespace == .none)
+                try c.fields(gpa, piece)
+            else
+                try c.blankFields(gpa, piece);
             if (nl == null) return;
             c.endLine();
             if (c.out.failed) return;
@@ -276,8 +282,6 @@ const Cutter = struct {
 
     fn endLine(c: *Cutter) void {
         defer c.startLine();
-        // Blanks at the end of a line leave an empty last field.
-        if (c.blanks and c.options.whitespace == .blanks) c.delimit();
         if (c.options.mode == .fields and c.field == 1) {
             // No delimiter in the line: all of it is printed, or none.
             if (c.options.only_delimited) return;
@@ -311,44 +315,54 @@ const Cutter = struct {
 
     fn fields(c: *Cutter, gpa: std.mem.Allocator, piece: []const u8) error{OutOfMemory}!void {
         var rest = piece;
-        if (c.options.whitespace != .none) {
-            while (rest.len > 0) {
-                const skip = std.mem.indexOfNone(u8, rest, " \t") orelse rest.len;
-                if (skip > 0) {
-                    c.blanks = true;
-                    rest = rest[skip..];
-                    continue;
-                }
-                const end = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
-                if (c.blanks and (c.had_data or c.options.whitespace == .blanks)) c.delimit();
-                c.blanks = false;
-                c.had_data = true;
-                try c.data(gpa, rest[0..end]);
-                rest = rest[end..];
-            }
-            return;
-        }
         while (true) {
             const end = std.mem.indexOfScalar(u8, rest, c.options.delimiter);
             const part = rest[0 .. end orelse rest.len];
-            try c.data(gpa, part);
+            try c.text(gpa, part);
             if (end == null) return;
-            c.delimit();
+            c.separator();
             rest = rest[part.len + 1 ..];
         }
     }
 
-    /// Bytes of the current field.
-    fn data(c: *Cutter, gpa: std.mem.Allocator, part: []const u8) error{OutOfMemory}!void {
+    /// Like `fields`, with a run of blanks (which may cross reads) as one
+    /// delimiter. Trimmed, a run counts only once text is seen on both sides
+    /// of it, so the delimiter is acted on when the text after it arrives.
+    fn blankFields(c: *Cutter, gpa: std.mem.Allocator, piece: []const u8) error{OutOfMemory}!void {
+        const trimmed = c.options.whitespace == .trimmed;
+        var i: usize = 0;
+        while (i < piece.len) {
+            if (isBlank(piece[i])) {
+                if (!trimmed and !c.in_blanks) c.separator();
+                c.in_blanks = true;
+                i += 1;
+                continue;
+            }
+            var end = i + 1;
+            while (end < piece.len and !isBlank(piece[end])) end += 1;
+            if (trimmed and c.in_blanks and c.seen_text) c.separator();
+            c.in_blanks = false;
+            c.seen_text = true;
+            try c.text(gpa, piece[i..end]);
+            i = end;
+        }
+    }
+
+    fn isBlank(byte: u8) bool {
+        return byte == ' ' or byte == '\t';
+    }
+
+    /// Part of the current field.
+    fn text(c: *Cutter, gpa: std.mem.Allocator, part: []const u8) error{OutOfMemory}!void {
         if (c.field == 1) {
-            // Printed whatever follows, when it is selected and undelimited
-            // lines are not suppressed.
+            // Printed whatever follows, when it is selected and
+            // undelimited lines are not suppressed.
             if (c.selected() and !c.options.only_delimited) c.out.write(part) else try c.held.appendSlice(gpa, part);
         } else if (c.selected()) c.out.write(part);
     }
 
-    /// The current field has ended.
-    fn delimit(c: *Cutter) void {
+    /// The current field has ended at a delimiter.
+    fn separator(c: *Cutter) void {
         if (c.field == 1) {
             if (c.selected()) {
                 c.out.write(c.held.items); // empty unless it had to wait

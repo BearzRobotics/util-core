@@ -37,7 +37,7 @@ None.
 
 ## Known deviations and gaps
 
-- The 9.12 options were written from the coreutils 9.12 source and its tests; no 9.12 binary was run.
+- The command's handling of the 9.12 options was written from the coreutils 9.12 source and its tests; the library's whitespace splitting was since rewritten without it (decision 0009). No 9.12 binary was run.
 - Multibyte (UTF-8) characters are not interpreted: -c and -n behave as in a C locale.
 - `--help` text is shorter than GNU's; diagnostics use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
 - Windows and macOS untested.

@@ -323,7 +323,6 @@ pub const Decoder = struct {
     }
 };
 
-
 // ------------------------------------------------------------------- run
 
 /// How a run ended. Output written before the fault is already in the writer.
@@ -402,90 +401,135 @@ pub fn run(env: Env, options: Options, input: Input, out: *Io.Writer) (Io.Writer
     return .ok;
 }
 
-// Base58 reads the input as one big number, so the time taken grows with the
-// square of its length. Five digits are handled at a time.
-const group58: u32 = 58 * 58 * 58 * 58 * 58;
+// Base58 treats the whole input as one big-endian number, with each leading
+// zero byte written as a leading '1' (the zero digit). The number is converted
+// by long multiplication, with several digits to a limb and several limbs'
+// worth of input to a pass; the passes overlap well in the processor, which
+// matters because the time grows with the square of the length.
 
-fn encode58(gpa: std.mem.Allocator, data: []const u8, wrap: usize, out: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!void {
-    var zeros: usize = 0;
-    while (zeros < data.len and data[zeros] == 0) zeros += 1;
-    // The number in base 58^5, least significant first.
-    var number: std.ArrayList(u32) = .empty;
-    defer number.deinit(gpa);
-    var at = zeros;
-    while (at < data.len) {
-        const take = if ((data.len - at) % 4 == 0) 4 else (data.len - at) % 4;
-        var carry: u64 = 0;
-        for (data[at..][0..take]) |b| carry = carry << 8 | b;
-        const shift: u6 = @intCast(take * 8);
-        for (number.items) |*limb| {
-            const acc = (@as(u64, limb.*) << shift) + carry;
-            limb.* = @intCast(acc % group58);
-            carry = acc / group58;
+/// Five base58 digits, the most whose value times 2^32 still fits in 64 bits.
+const radix58: u32 = 58 * 58 * 58 * 58 * 58;
+const lanes58 = 4;
+
+/// `number = number * factor + word` for each of `words` in turn. `limbs` holds
+/// the number least significant first, in base `radix`, with `len` limbs used
+/// and zeros above them. Each word and `factor` must be at most 2^32.
+fn push58(limbs: []u32, len: usize, comptime radix: u64, comptime factor: u64, words: [lanes58]u32) usize {
+    var carry: [lanes58]u64 = undefined;
+    for (&carry, words) |*c, w| c.* = w;
+    var i: usize = 0;
+    while (i < len or carry[0] | carry[1] | carry[2] | carry[3] != 0) : (i += 1) {
+        var v: u64 = limbs[i];
+        inline for (0..lanes58) |k| {
+            const t = v * factor + carry[k];
+            carry[k] = t / radix;
+            v = t % radix;
         }
-        while (carry != 0) : (carry /= group58) try number.append(gpa, @intCast(carry % group58));
-        at += take;
+        limbs[i] = @intCast(v);
     }
-    var e: Encoder = .{ .kind = .base58, .wrap = wrap, .out = out };
-    for (0..zeros) |_| try e.put('1');
-    var i = number.items.len;
-    var leading = true;
-    while (i > 0) {
-        i -= 1;
-        var power: u32 = group58 / 58;
-        while (power != 0) : (power /= 58) {
-            const digit = number.items[i] / power % 58;
-            if (leading and digit == 0) continue;
-            leading = false;
-            try e.put(alpha58[digit]);
-        }
-    }
-    if (e.any and wrap != 0) try out.writeByte('\n');
+    return i;
 }
 
-fn decode58(gpa: std.mem.Allocator, data: []const u8, ignore_garbage: bool, out: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!Result {
-    var digits: std.ArrayList(u8) = .empty;
-    defer digits.deinit(gpa);
-    for (data) |c| {
-        if (c == '\n') continue;
-        if (std.mem.indexOfScalar(u8, alpha58, c)) |v| {
-            try digits.append(gpa, @intCast(v));
-        } else if (!ignore_garbage) return .invalid_input;
+fn encode58(gpa: std.mem.Allocator, data: []const u8, wrap: usize, out: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!void {
+    var e: Encoder = .{ .kind = .base58, .wrap = wrap, .out = out };
+    var zeros: usize = 0;
+    while (zeros < data.len and data[zeros] == 0) : (zeros += 1) try e.put(alpha58[0]);
+    const rest = data[zeros..];
+
+    // 29 bytes are less than 8 limbs' worth.
+    const limbs = try gpa.alloc(u32, (rest.len / 29 + 1) * 8 + 1);
+    defer gpa.free(limbs);
+    @memset(limbs, 0);
+    var len: usize = 0;
+    var block: [lanes58 * 4]u8 = @splat(0);
+    // Zeros in front do not change the number, so they fill the first block.
+    var at: usize = 0;
+    var fill = (block.len - rest.len % block.len) % block.len;
+    while (at < rest.len) {
+        const n = block.len - fill;
+        @memcpy(block[fill..], rest[at..][0..n]);
+        at += n;
+        fill = 0;
+        var words: [lanes58]u32 = undefined;
+        for (&words, 0..) |*w, k| w.* = std.mem.readInt(u32, block[4 * k ..][0..4], .big);
+        len = push58(limbs, len, radix58, 1 << 32, words);
     }
-    var ones: usize = 0;
-    while (ones < digits.items.len and digits.items[ones] == 0) ones += 1;
-    // The number in base 2^32, least significant first.
-    var number: std.ArrayList(u32) = .empty;
-    defer number.deinit(gpa);
-    var at = ones;
-    while (at < digits.items.len) {
-        const take = @min(digits.items.len - at, 5);
-        var carry: u64 = 0;
-        var scale: u64 = 1;
-        for (digits.items[at..][0..take]) |d| {
-            carry = carry * 58 + d;
-            scale *= 58;
-        }
-        for (number.items) |*limb| {
-            const acc = @as(u64, limb.*) * scale + carry;
-            limb.* = @truncate(acc);
-            carry = acc >> 32;
-        }
-        if (carry != 0) try number.append(gpa, @intCast(carry));
-        at += take;
-    }
-    for (0..ones) |_| try out.writeByte(0);
-    var i = number.items.len;
-    var leading = true;
+
+    var i = len;
     while (i > 0) {
         i -= 1;
-        var bytes: [4]u8 = undefined;
-        std.mem.writeInt(u32, &bytes, number.items[i], .big);
-        for (bytes) |b| {
-            if (leading and b == 0) continue;
-            leading = false;
-            try out.writeByte(b);
+        var v = limbs[i];
+        var digits: [5]u8 = undefined;
+        var k: usize = digits.len;
+        while (k > 0) {
+            k -= 1;
+            digits[k] = @intCast(v % 58);
+            v /= 58;
         }
+        var first: usize = 0;
+        if (i == len - 1) while (digits[first] == 0) : (first += 1) {};
+        for (digits[first..]) |d| try e.put(alpha58[d]);
+    }
+    try e.finish();
+}
+
+/// The value of each byte as a base58 digit, or `not58`.
+const values58 = blk: {
+    var t: [256]u8 = @splat(not58);
+    for (alpha58, 0..) |c, i| t[c] = i;
+    break :blk t;
+};
+const not58 = 0xff;
+
+/// Nothing is written unless all of the input is valid. Line breaks are always
+/// skipped; '=' is no part of base58, so it is garbage like any other.
+fn decode58(gpa: std.mem.Allocator, data: []const u8, ignore_garbage: bool, out: *Io.Writer) (Io.Writer.Error || std.mem.Allocator.Error)!Result {
+    var zeros: usize = 0; // leading '1's
+    var count: usize = 0; // digits after them
+    for (data) |c| {
+        const v = values58[c];
+        if (v == not58) {
+            if (c != '\n' and !ignore_garbage) return .invalid_input;
+        } else if (count == 0 and v == 0) {
+            zeros += 1;
+        } else count += 1;
+    }
+
+    // 16 digits are less than 3 limbs' worth.
+    const limbs = try gpa.alloc(u32, (count / 16 + 1) * 3 + 1);
+    defer gpa.free(limbs);
+    @memset(limbs, 0);
+    var len: usize = 0;
+    const block = lanes58 * 5;
+    var words: [lanes58]u32 = @splat(0);
+    // As in `encode58`: leading zero digits complete the first block.
+    var filled: usize = (block - count % block) % block;
+    var skip = zeros;
+    for (data) |c| {
+        const v = values58[c];
+        if (v == not58) continue;
+        if (skip > 0) {
+            skip -= 1;
+            continue;
+        }
+        words[filled / 5] = words[filled / 5] * 58 + v;
+        filled += 1;
+        if (filled == block) {
+            len = push58(limbs, len, 1 << 32, radix58, words);
+            words = @splat(0);
+            filled = 0;
+        }
+    }
+
+    try out.splatByteAll(0, zeros);
+    var i = len;
+    while (i > 0) {
+        i -= 1;
+        var b: [4]u8 = undefined;
+        std.mem.writeInt(u32, &b, limbs[i], .big);
+        var first: usize = 0;
+        if (i == len - 1) while (b[first] == 0) : (first += 1) {};
+        try out.writeAll(b[first..]);
     }
     return .ok;
 }
