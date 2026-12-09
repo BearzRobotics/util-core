@@ -339,6 +339,32 @@ fi
 rm -rf "$probe"
 run_tree "cp --reflink=always -n existing" "$SETUP" -n --reflink=always a b
 run_tree "cp --reflink=always --attributes-only" "$SETUP" --attributes-only --reflink=always a b
+# -a and --preserve=xattr take the extended attributes along, files and
+# directories alike; without them nothing is carried over.
+xa="$TEST_TMP/xattr"; mkdir -p "$xa/src/sub"; echo data > "$xa/src/f"
+xattr_set() { python3 -I -c 'import os,sys; os.setxattr(sys.argv[1], "user.t", sys.argv[2].encode())' "$1" "$2" 2>/dev/null; }
+xattr_get() { python3 -I -c 'import os,sys; print(os.getxattr(sys.argv[1], "user.t").decode())' "$1" 2>/dev/null; }
+if command -v python3 > /dev/null 2>&1 && xattr_set "$xa/src/f" one && xattr_set "$xa/src/sub" two; then
+    for mode in "-a" "-r --preserve=xattr"; do
+        rm -rf "$xa/out"
+        # shellcheck disable=SC2086
+        "$BIN_DIR/cp" $mode "$xa/src" "$xa/out" > /dev/null 2>&1
+        if [ "$(xattr_get "$xa/out/f")" = one ] && [ "$(xattr_get "$xa/out/sub")" = two ]; then
+            PASS=$((PASS + 1)); echo "PASS cp $mode keeps extended attributes"
+        else
+            FAIL=$((FAIL + 1)); echo "FAIL cp $mode keeps extended attributes"
+        fi
+    done
+    rm -rf "$xa/out"; "$BIN_DIR/cp" -r "$xa/src" "$xa/out" > /dev/null 2>&1
+    if [ -z "$(xattr_get "$xa/out/f")" ]; then
+        PASS=$((PASS + 1)); echo "PASS cp -r leaves extended attributes behind"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL cp -r leaves extended attributes behind"
+    fi
+else
+    skip_test "cp extended attributes (needs python3 and user xattrs)"
+fi
+
 # --preserve=mode takes the POSIX ACLs along. Without them the group bits of a
 # file with an ACL (the mask) would go to its owning group.
 mkdir -p "$TEST_TMP/aclprobe"; : > "$TEST_TMP/aclprobe/f"

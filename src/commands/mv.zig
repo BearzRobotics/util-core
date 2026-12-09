@@ -42,6 +42,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     x.preserve_links = true;
     x.preserve_mode = true;
     x.preserve_timestamps = true;
+    x.preserve_xattr = true;
     x.recursive = true;
     x.stdin_tty = Io.File.stdin().isTty(ctx.io) catch false;
     x.chown_privileges = sys.identity().euid == 0;
@@ -104,7 +105,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
                 if (o.arg) |a| {
                     const r = argmatch.match(a, &update_table);
                     switch (r) {
-                        .ok => |v| x.update = @enumFromInt(v),
+                        .ok => |v| x.update = @fromBackingInt(@intCast(v)),
                         else => {
                             argmatch.die(ctx, a, "--update", &update_table, r);
                             return 1;

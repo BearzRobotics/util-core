@@ -313,11 +313,19 @@ pub fn run(env: Env, opts: Options, inputs: []const []const u8, out_w: *Io.Write
         if (out.failed) break;
     }
     out.flush();
-    if (out.failed) {
+    if (out.failed or closeFailed(&out_file)) {
         obs.emit(.{ .write_failed = .{ .output = opts.output, .streaming = false } });
         return .{ .status = fail_status };
     }
     return .{ .status = 0 };
+}
+
+/// Close the output file, if any, so that a failure of the close (the only
+/// place a delayed write error shows) is seen. True when it failed.
+fn closeFailed(file: *?Io.File) bool {
+    const f = file.* orelse return false;
+    file.* = null;
+    return sys.closeFd(f.handle) != null;
 }
 
 fn oom(obs: Observer) Result {
@@ -1764,7 +1772,7 @@ const Spill = struct {
             if (complete and !read_ok) return .{ .status = fail_status };
         }
         out.flush();
-        if (out.failed) {
+        if (out.failed or closeFailed(&out_file)) {
             sp.obs.emit(.{ .write_failed = .{ .output = sp.opts.output, .streaming = false } });
             return .{ .status = fail_status };
         }

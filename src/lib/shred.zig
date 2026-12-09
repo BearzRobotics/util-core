@@ -304,6 +304,7 @@ const Shredder = struct {
             const want: usize = if (size.*) |total| @intCast(@min(chunk, total - done)) else chunk;
             if (pass == random_pass) try s.rng.bytes(s.buf[0..want]);
             var sent: usize = 0;
+            err = .SUCCESS;
             while (sent < want) {
                 const n = sys.writeFd(fd, s.buf[sent..want], &err) orelse 0;
                 if (n == 0) break;
@@ -311,9 +312,16 @@ const Shredder = struct {
             }
             done += sent;
             if (sent < want) {
-                if (size.* == null) {
+                // Without a size the end of the device is where writing stops
+                // for lack of room (or with nothing written); another failure
+                // is a failure, not the end.
+                if (size.* == null and (err == .SUCCESS or err == .NOSPC or err == .FBIG)) {
                     size.* = done;
                     break;
+                }
+                if (size.* == null) {
+                    s.say("{s}: error writing at offset {d}: {s}", .{ s.shown, done, sys.errnoText(err) });
+                    return false;
                 }
                 // Whatever the cause, it is reported as lack of room.
                 s.say("{s}: error writing at offset {d}: {s}", .{ s.shown, done, sys.errnoText(.NOSPC) });

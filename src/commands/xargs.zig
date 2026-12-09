@@ -160,6 +160,9 @@ pub fn main(ctx: cli.Context) u8 {
             },
             'n' => {
                 const n = parseNum(ctx, opt.arg.?, "-n", 1, null) orelse return usageFail(ctx);
+                // One item per command is what -I does already: -n1 after it
+                // changes nothing.
+                if (o.replace != null and n == 1) continue;
                 if (o.replace != null) {
                     cli.warn(ctx, "warning: options --replace and --max-args/-n are mutually exclusive, ignoring previous --replace value", .{});
                     o.replace = null;

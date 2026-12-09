@@ -154,5 +154,20 @@ seq 20 > "$TEST_TMP/us"
 run_cmp "line 1_0" -f "$TEST_TMP/us_" "$TEST_TMP/us" 1_0
 run_cmp "repeat {0_1}" -f "$TEST_TMP/us_" "$TEST_TMP/us" 2 '{0_1}'
 
+# A close that fails is where a delayed write error shows (a full quota, a
+# network file system): the command must fail, not exit 0.
+CW=$(mktemp -d); seq 6 > "$CW/in"
+if can_inject; then
+    (cd "$CW" && strace -f -o /dev/null -e trace=close -e inject=close:error=EIO:when=1+ -e inject=sync,syncfs:retval=0 "$BIN_DIR/csplit" -q in 3) > "$CW/out" 2>&1; rc=$?
+    if [ "$rc" -ne 0 ]; then
+        PASS=$((PASS + 1)); echo "PASS csplit fails when the output cannot be closed"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL csplit fails when the output cannot be closed (rc=$rc)"
+    fi
+else
+    skip_test "csplit with a failing close (needs strace)"
+fi
+rm -rf "$CW"
+
 print_summary
 [ "$FAIL" -eq 0 ]

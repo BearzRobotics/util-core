@@ -26,7 +26,7 @@ GNU findutils xargs 4.10.0 (`/usr/bin/xargs --version` on the development machin
 - The input grammar follows xargs: blanks and newlines separate items, single/double quotes and backslashes quote, a line ending in a blank continues under -L, an unmatched quote fails with GNU's message after running the complete commands already collected (not under -L).
 - A NUL byte in the input is kept in the item and cuts the argument that contains it, after one warning, as GNU does.
 - Exit status: 0 on success, 123 when a command exited with 1-125, 124 when one exited with 255 (xargs stops), 125 when one was killed by a signal, 126/127 when it could not be run, 1 for xargs's own errors.
-- Conflicting -I/-L/-n options warn and the later one wins; `--show-limits` follows the arithmetic of ARG_MAX, the environment size and the 128 KiB buffer.
+- Conflicting -I/-L/-n options warn and the later one wins, except that `-n1` after `-I` is silently ignored, as in GNU; `--show-limits` follows the arithmetic of ARG_MAX, the environment size and the 128 KiB buffer.
 
 ## Extensions
 

@@ -503,4 +503,19 @@ if make_locales en_US de_DE fr_FR; then
     drop_locales
 fi
 
+# A close that fails is where a delayed write error shows (a full quota, a
+# network file system): the command must fail, not exit 0.
+CW=$(mktemp -d)
+if can_inject; then
+    (cd "$CW" && seq 5 | strace -f -o /dev/null -e trace=close -e inject=close:error=EIO:when=1+ -e inject=sync,syncfs:retval=0 "$BIN_DIR/sort" -o o) > "$CW/out" 2>&1; rc=$?
+    if [ "$rc" -ne 0 ]; then
+        PASS=$((PASS + 1)); echo "PASS sort -o fails when the output cannot be closed"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL sort -o fails when the output cannot be closed (rc=$rc)"
+    fi
+else
+    skip_test "sort -o with a failing close (needs strace)"
+fi
+rm -rf "$CW"
+
 print_summary

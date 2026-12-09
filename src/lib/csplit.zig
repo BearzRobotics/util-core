@@ -14,6 +14,7 @@ const std = @import("std");
 const rx = @import("../regexutil.zig");
 const common = @import("common.zig");
 const posixre = @import("../posixre.zig");
+const sys = @import("../sys.zig");
 const Io = std.Io;
 
 pub const Env = common.Env;
@@ -328,7 +329,12 @@ const Splitter = struct {
         const p = s.piece.?;
         s.piece = null;
         defer s.env.gpa.free(p.name);
-        p.file.close(s.env.io);
+        // The close is where a delayed write error shows.
+        if (sys.closeFd(p.file.handle) != null) {
+            s.obs.emit(.{ .write_error = p.name });
+            s.removeFiles();
+            return error.Stop;
+        }
         const size = p.end - p.start;
         if (size == 0 and s.opts.elide_empty_files) {
             // A file that cannot be removed is left; its name is used again.

@@ -45,7 +45,9 @@ pub const Destination = struct {
 /// destination's name, or "standard input".
 pub const Event = struct {
     name: []const u8,
-    err: anyerror,
+    err: anyerror = error.Unexpected,
+    /// Set for a failed close, which says why: the error shown instead of `err`.
+    errno: ?sys.E = null,
 };
 
 pub const Result = struct { failed: bool = false };
@@ -60,10 +62,27 @@ const Output = struct {
 };
 
 pub fn run(env: Env, options: Options, input: Io.File, destinations: []const Destination, observer: Observer) error{OutOfMemory}!Result {
-    const mode = options.output_error;
     var outs: std.ArrayList(Output) = .empty;
     defer outs.deinit(env.gpa);
-    defer for (outs.items) |o| if (o.owned) o.file.close(env.io);
+    const copied = copy(env, options, input, destinations, observer, &outs) catch |e| {
+        for (outs.items) |o| if (o.owned) {
+            _ = sys.closeFd(o.file.handle);
+        };
+        return e;
+    };
+    // A failed close is where a delayed write error shows.
+    var failed = copied.failed;
+    for (outs.items) |o| if (o.owned) {
+        if (sys.closeFd(o.file.handle)) |errno| {
+            observer.emit(.{ .name = o.name, .errno = errno });
+            failed = true;
+        }
+    };
+    return .{ .failed = failed };
+}
+
+fn copy(env: Env, options: Options, input: Io.File, destinations: []const Destination, observer: Observer, outs: *std.ArrayList(Output)) error{OutOfMemory}!Result {
+    const mode = options.output_error;
 
     var status: u8 = 0;
     for (destinations) |d| switch (d.target) {

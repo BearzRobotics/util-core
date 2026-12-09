@@ -23,8 +23,8 @@ const sparse_table = [_]argmatch.Entry{ .{ .name = "never", .value = 0 }, .{ .na
 const reflink_table = [_]argmatch.Entry{ .{ .name = "auto", .value = 0 }, .{ .name = "always", .value = 1 }, .{ .name = "never", .value = 2 } };
 const update_table = [_]argmatch.Entry{ .{ .name = "all", .value = 0 }, .{ .name = "none", .value = 1 }, .{ .name = "none-fail", .value = 2 }, .{ .name = "older", .value = 3 } };
 const preserve_table = [_]argmatch.Entry{
-    .{ .name = "mode", .value = 0 },    .{ .name = "timestamps", .value = 1 }, .{ .name = "ownership", .value = 2 },
-    .{ .name = "links", .value = 3 },   .{ .name = "context", .value = 4 },    .{ .name = "xattr", .value = 5 },
+    .{ .name = "mode", .value = 0 },  .{ .name = "timestamps", .value = 1 }, .{ .name = "ownership", .value = 2 },
+    .{ .name = "links", .value = 3 }, .{ .name = "context", .value = 4 },    .{ .name = "xattr", .value = 5 },
     .{ .name = "all", .value = 6 },
 };
 
@@ -51,12 +51,13 @@ fn decodePreserve(ctx: cli.Context, arg: []const u8, x: *copy.Opts, on: bool, op
                 cli.warn(ctx, "cannot preserve security context without an SELinux-enabled kernel", .{});
                 return false;
             },
-            5 => {},
+            5 => x.preserve_xattr = on,
             else => {
                 x.preserve_mode = on;
                 x.preserve_timestamps = on;
                 x.preserve_ownership = on;
                 x.preserve_links = on;
+                x.preserve_xattr = on;
                 x.explicit_no_preserve_mode = !on;
             },
         }
@@ -133,7 +134,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             1108 => {
                 const r = argmatch.match(o.arg.?, &sparse_table);
                 switch (r) {
-                    .ok => |v| x.sparse = @enumFromInt(v),
+                    .ok => |v| x.sparse = @fromBackingInt(@intCast(v)),
                     else => {
                         argmatch.die(ctx, o.arg.?, "--sparse", &sparse_table, r);
                         return 1;
@@ -144,7 +145,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
                 if (o.arg) |a| {
                     const r = argmatch.match(a, &reflink_table);
                     switch (r) {
-                        .ok => |v| x.reflink = @enumFromInt(v),
+                        .ok => |v| x.reflink = @fromBackingInt(@intCast(v)),
                         else => {
                             argmatch.die(ctx, a, "--reflink", &reflink_table, r);
                             return 1;
@@ -158,6 +159,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
                 x.preserve_ownership = true;
                 x.preserve_mode = true;
                 x.preserve_timestamps = true;
+                x.preserve_xattr = true;
                 x.require_preserve = true;
                 x.recursive = true;
             },
@@ -221,7 +223,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
                 if (o.arg) |a| {
                     const r = argmatch.match(a, &update_table);
                     switch (r) {
-                        .ok => |v| x.update = @enumFromInt(v),
+                        .ok => |v| x.update = @fromBackingInt(@intCast(v)),
                         else => {
                             argmatch.die(ctx, a, "--update", &update_table, r);
                             return 1;

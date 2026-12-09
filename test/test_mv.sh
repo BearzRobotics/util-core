@@ -121,6 +121,44 @@ fi
 [ -z "$other" ] || rm -rf "$other"
 /usr/bin/rm -rf "$d"
 
+# Between file systems: a destination that refuses its mode for another reason
+# than rights (the call is made to fail with EIO) is not what the source was, so
+# mv fails and keeps the source.
+d=$(mktemp -d); echo data > "$d/src"; chmod 640 "$d/src"
+other=$(mktemp -d /dev/shm/mvtest.XXXXXX 2>/dev/null)
+if [ -n "$other" ] && [ "$(stat -c %d "$other")" != "$(stat -c %d "$d")" ] && can_inject; then
+    (cd "$d" && strace -o /dev/null -P "$other/dst" -e trace=fchmod -e inject=fchmod:error=EIO "$BIN_DIR/mv" src "$other/dst" > out 2>&1); rc=$?
+    if [ "$rc" -eq 1 ] && [ "$(cat "$d/src" 2>/dev/null)" = data ]; then
+        PASS=$((PASS + 1)); echo "PASS mv keeps the source when the mode cannot be set"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL mv keeps the source when the mode cannot be set (rc=$rc: $(head -n 3 "$d/out"))"
+    fi
+else
+    skip_test "mv with a failing fchmod (needs strace and a second file system)"
+fi
+[ -z "$other" ] || rm -rf "$other"
+/usr/bin/rm -rf "$d"
+
+# Between file systems: extended attributes (user.*) go along, on files and
+# on directories.
+d=$(mktemp -d); mkdir "$d/src" "$d/src/sub"; echo data > "$d/src/f"
+other=$(mktemp -d /dev/shm/mvtest.XXXXXX 2>/dev/null)
+xattr_set() { python3 -I -c 'import os,sys; os.setxattr(sys.argv[1], "user.t", sys.argv[2].encode())' "$1" "$2" 2>/dev/null; }
+xattr_get() { python3 -I -c 'import os,sys; print(os.getxattr(sys.argv[1], "user.t").decode())' "$1" 2>/dev/null; }
+if [ -n "$other" ] && [ "$(stat -c %d "$other")" != "$(stat -c %d "$d")" ] && command -v python3 > /dev/null 2>&1 &&
+    xattr_set "$d/src/f" one && xattr_set "$d/src/sub" two && xattr_set "$other" probe; then
+    "$BIN_DIR/mv" "$d/src" "$other/moved" > /dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 0 ] && [ "$(xattr_get "$other/moved/f")" = one ] && [ "$(xattr_get "$other/moved/sub")" = two ]; then
+        PASS=$((PASS + 1)); echo "PASS mv between file systems keeps extended attributes"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL mv between file systems keeps extended attributes (rc=$rc)"
+    fi
+else
+    skip_test "mv extended attributes (needs python3, user xattrs and a second file system)"
+fi
+[ -z "$other" ] || rm -rf "$other"
+/usr/bin/rm -rf "$d"
+
 # Between file systems: when the source cannot be read to its end, mv fails and
 # keeps the source (strace injects the read error).
 for when in 1 2; do

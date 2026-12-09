@@ -2093,14 +2093,20 @@ const Runner = struct {
         sink.fd = null;
         if (sys.closeFd(temp)) |e| return r.fatal(4, .{ .close_failed = .{ .name = temp_path, .errno = e } });
 
+        var kept_as: ?[]const u8 = null;
         if (r.options.suffix) |suffix| {
             const backup = try backupName(arena, path, suffix);
             // A suffix of "*" names the file itself: nothing to keep.
             if (!std.mem.eql(u8, backup, path)) {
                 if (sys.renamePath(path, backup, 0)) |e| return r.fatal(4, .{ .rename_failed = .{ .name = path, .errno = e } });
+                kept_as = backup;
             }
         }
-        if (sys.renamePath(temp_path, path, 0)) |e| return r.fatal(4, .{ .rename_failed = .{ .name = temp_path, .errno = e } });
+        if (sys.renamePath(temp_path, path, 0)) |e| {
+            // The original must not be left under the backup's name alone.
+            if (kept_as) |backup| _ = sys.renamePath(backup, path, 0);
+            return r.fatal(4, .{ .rename_failed = .{ .name = temp_path, .errno = e } });
+        }
         renamed = true;
         return quitting;
     }

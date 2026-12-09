@@ -164,7 +164,7 @@ pub fn setDisposition(is_pipe: bool, ignore: bool) void {
 
 pub fn setSignal(num: u8, d: sys.Disposition) bool {
     if (comptime !is_libc_posix) return false;
-    const sg: c.SIG = @enumFromInt(num);
+    const sg: c.SIG = @fromBackingInt(@intCast(num));
     if ((num == sys.signo.KILL or num == sys.signo.STOP) and d != .block) return false;
     switch (d) {
         .block => {
@@ -186,13 +186,13 @@ pub fn setSignal(num: u8, d: sys.Disposition) bool {
 pub fn unblockSignal(num: u8) void {
     if (comptime !is_libc_posix) return;
     var set = std.posix.sigemptyset();
-    std.posix.sigaddset(&set, @enumFromInt(num));
+    std.posix.sigaddset(&set, @fromBackingInt(@intCast(num)));
     _ = c.sigprocmask(c.SIG.UNBLOCK, &set, null);
 }
 
 pub fn signalState(num: u8) sys.SignalState {
     if (comptime !is_libc_posix) return .{ .disp = .default, .blocked = false };
-    const sg: c.SIG = @enumFromInt(num);
+    const sg: c.SIG = @fromBackingInt(@intCast(num));
     if (num == sys.signo.KILL or num == sys.signo.STOP) return .{ .disp = .default, .blocked = false };
     var old: c.Sigaction = undefined;
     _ = c.sigaction(sg, null, &old);
@@ -209,17 +209,17 @@ pub fn sendSignal(pid: Pid, sg: u8) ?E {
         if (sg == 0) return null;
         return if (win.TerminateProcess(pid, 1) != 0) null else .PERM;
     }
-    return cerr(c.kill(pid, @enumFromInt(sg)));
+    return cerr(c.kill(pid, @fromBackingInt(@intCast(sg))));
 }
 
 pub fn signalOwnGroup(sg: u8) ?E {
     if (comptime is_win) return .NOSYS;
-    return cerr(c.kill(0, @enumFromInt(sg)));
+    return cerr(c.kill(0, @fromBackingInt(@intCast(sg))));
 }
 
 pub fn raiseSelf(sg: u8) ?E {
     if (comptime is_win) return .NOSYS;
-    return cerr(c.kill(c.getpid(), @enumFromInt(sg)));
+    return cerr(c.kill(c.getpid(), @fromBackingInt(@intCast(sg))));
 }
 
 fn terminalStopHandler(_: c.SIG) callconv(.c) void {}
@@ -263,7 +263,7 @@ var saved_catch: [7]c.Sigaction = undefined;
 var saved_catch_valid: [7]bool = @splat(false);
 
 fn catchHandler(sg: c.SIG) callconv(.c) void {
-    sys.recordCaught(@intCast(@intFromEnum(sg)));
+    sys.recordCaught(@intCast(@backingInt(sg)));
 }
 
 fn catchList() [7]u8 {
@@ -284,7 +284,7 @@ fn catchWhere(termination_only: bool) void {
     const list = catchList();
     for (list, 0..) |num, i| {
         if (termination_only and (num == sys.signo.PIPE or num == sys.signo.ALRM or num == sys.signo.TSTP)) continue;
-        const sg: c.SIG = @enumFromInt(num);
+        const sg: c.SIG = @fromBackingInt(@intCast(num));
         var old: c.Sigaction = undefined;
         if (c.sigaction(sg, null, &old) != 0) continue;
         if (old.handler.handler == c.SIG.IGN) continue;
@@ -306,7 +306,7 @@ pub fn restoreCaughtSignals() void {
     const list = catchList();
     for (list, 0..) |num, i| {
         if (!saved_catch_valid[i]) continue;
-        _ = c.sigaction(@enumFromInt(num), &saved_catch[i], null);
+        _ = c.sigaction(@fromBackingInt(@intCast(num)), &saved_catch[i], null);
         saved_catch_valid[i] = false;
     }
 }
@@ -314,13 +314,13 @@ pub fn restoreCaughtSignals() void {
 pub fn deliverCaughtSignal(sg: u8) void {
     if (comptime !is_libc_posix) return;
     if (sg == sys.signo.TSTP) {
-        _ = c.kill(c.getpid(), @enumFromInt(sys.signo.STOP));
+        _ = c.kill(c.getpid(), @fromBackingInt(@intCast(sys.signo.STOP)));
         return;
     }
     const act: c.Sigaction = .{ .handler = .{ .handler = c.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
-    _ = c.sigaction(@enumFromInt(sg), &act, null);
+    _ = c.sigaction(@fromBackingInt(@intCast(sg)), &act, null);
     unblockSignal(sg);
-    _ = c.kill(c.getpid(), @enumFromInt(sg));
+    _ = c.kill(c.getpid(), @fromBackingInt(@intCast(sg)));
 }
 
 // -------------------------------------------------- umask, terminal, identity
@@ -380,7 +380,7 @@ pub fn processAlive(pid: i32) bool {
         defer _ = win.CloseHandle(h);
         return win.WaitForSingleObject(h, 0) == 0x102; // WAIT_TIMEOUT: still running
     }
-    if (c.kill(pid, @enumFromInt(0)) == 0) return true;
+    if (c.kill(pid, @fromBackingInt(@intCast(0))) == 0) return true;
     return c.errno(@as(c_int, -1)) == .PERM;
 }
 
@@ -493,7 +493,7 @@ fn fromIoStat(st: Io.File.Stat, name: ?[]const u8) FileStat {
     const kind = kindMode(st.kind);
     var perm: u32 = if (st.kind == .directory) 0o755 else 0o644;
     if (st.kind == .file and name != null and hasExecutableSuffix(name.?)) perm = 0o755;
-    if (is_win and @intFromEnum(st.permissions) & 1 != 0) perm &= ~@as(u32, 0o222);
+    if (is_win and @backingInt(st.permissions) & 1 != 0) perm &= ~@as(u32, 0o222);
     if (comptime !is_win) perm = st.permissions.toMode() & 0o7777;
     const at = if (st.atime) |a| splitNs(a) else splitNs(st.mtime);
     const mt = splitNs(st.mtime);
@@ -755,7 +755,7 @@ pub fn getStatusFlags(fd: Handle, err: *E) ?usize {
         return null;
     }
     const native: c.O = @bitCast(rc);
-    var flags: u32 = @intFromEnum(native.ACCMODE);
+    var flags: u32 = @backingInt(native.ACCMODE);
     if (native.APPEND) flags |= O.APPEND;
     if (native.NONBLOCK) flags |= O.NONBLOCK;
     return flags;
@@ -1236,7 +1236,7 @@ pub fn watchInit(pid: Pid, signals: []const u8) ?WatchState {
     if (comptime !is_libc_posix) return null;
     // Block the signals so they are only seen through the kqueue.
     var set = std.posix.sigemptyset();
-    for (signals) |s| std.posix.sigaddset(&set, @enumFromInt(s));
+    for (signals) |s| std.posix.sigaddset(&set, @fromBackingInt(@intCast(s)));
     _ = c.sigprocmask(c.SIG.BLOCK, &set, null);
     const kq = c.kqueue();
     if (kq < 0) return null;
@@ -1372,6 +1372,18 @@ pub fn getXattr(path: []const u8, name: [:0]const u8, follow: bool, buf: []u8, e
 
 pub fn getXattrFd(fd: Handle, name: [:0]const u8, buf: []u8, err: *E) ?usize {
     _ = .{ fd, name, buf };
+    err.* = .OPNOTSUPP;
+    return null;
+}
+
+pub fn listXattrFd(fd: Handle, buf: []u8, err: *E) ?usize {
+    _ = .{ fd, buf };
+    err.* = .OPNOTSUPP;
+    return null;
+}
+
+pub fn listXattr(path: []const u8, buf: []u8, err: *E) ?usize {
+    _ = .{ path, buf };
     err.* = .OPNOTSUPP;
     return null;
 }

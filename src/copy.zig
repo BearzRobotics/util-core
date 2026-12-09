@@ -134,6 +134,9 @@ pub const Opts = struct {
 
     preserve_timestamps: bool = false,
 
+    /// Carry over the extended attributes (cp --preserve=xattr, -a; mv).
+    preserve_xattr: bool = false,
+
     explicit_no_preserve_mode: bool = false,
 
     require_preserve: bool = false,
@@ -941,7 +944,21 @@ pub const Copier = struct {
     fn timesResult(c: *Copier, result: ?E, dst_name: []const u8) bool {
         const e = result orelse return true;
         _ = c.fail("preserving times for", dst_name, e);
-        return !c.x.require_preserve;
+        return !c.mustKeep(e);
+    }
+
+    /// Whether a failure to give the copy what the source had ends the copy.
+    /// A move must not remove the source for an attribute the file system
+    /// refused for another reason than rights or lack of support.
+    fn mustKeep(c: *Copier, e: E) bool {
+        if (c.x.require_preserve) return true;
+        return c.x.move_mode and !refused(e) and e != .OPNOTSUPP;
+    }
+
+    fn xattrResult(c: *Copier, result: ?E, dst_name: []const u8) bool {
+        const e = result orelse return true;
+        _ = c.fail("preserving extended attributes for", dst_name, e);
+        return !(c.x.require_preserve or c.x.move_mode);
     }
 
     const Owner = enum { kept, lost, give_up };
@@ -972,7 +989,7 @@ pub const Copier = struct {
         const e = result orelse return true;
         if (refused(e) and !c.x.owner_privileges) return true;
         _ = c.fail("preserving permissions for", dst_name, e);
-        return !c.x.require_preserve;
+        return !c.mustKeep(e);
     }
 
     /// The mode `preserve_mode` gives: set-ID and sticky bits mean something
@@ -1015,6 +1032,7 @@ pub const Copier = struct {
             }
         }
         const type_bits = st.mode & 0o170000;
+        if (x.preserve_xattr and !c.preserveXattrs(it, st, follow, through)) return false;
         if (x.preserve_mode) {
             return c.preservePermissions(it, st, follow, keptMode(st, owner), through);
         }
@@ -1027,32 +1045,54 @@ pub const Copier = struct {
         return true;
     }
 
-    /// The mode and ACLs of a directory or special file.
-    fn preservePermissions(c: *Copier, it: Item, st: sys.FileStat, follow: bool, mode: u32, through: ?sys.FileStat) bool {
-        const to: posixacl.Place = .{ .entry = .{ .spot = it.dst.spot(), .type_bits = st.mode & 0o170000, .through = through } };
-        var from: posixacl.Place = .{ .path = it.src_name };
+    /// The source of a directory or special file as something its attributes
+    /// can be read from; `held` is closed by the caller.
+    fn sourcePlace(it: Item, st: sys.FileStat, follow: bool, held: *?sys.Handle, proc: *[32]u8, err: *E) ?posixacl.Place {
+        if (builtin.os.tag != .linux) return .{ .path = it.src_name };
+        const nofollow: u32 = if (follow) 0 else sys.O.NOFOLLOW;
+        var readable = false;
+        if (st.isDir()) {
+            held.* = sys.openFdAt(it.src.fd(), it.src.name, sys.O.RDONLY | sys.O.DIRECTORY | sys.O.NONBLOCK | nofollow, 0, err);
+            readable = held.* != null;
+        }
+        // What may not be (or must not be) opened for reading is only
+        // named; its attributes can still be read through /proc.
+        if (held.* == null) held.* = sys.openFdAt(it.src.fd(), it.src.name, sys.O.PATH | nofollow, 0, err);
+        const h = held.* orelse return null;
+        const now = sys.fstatFd(h, err) orelse return null;
+        if (!sameInode(now, st)) {
+            err.* = .NOENT;
+            return null;
+        }
+        return if (readable) .{ .fd = h } else .{ .path = std.fmt.bufPrint(proc, "/proc/self/fd/{d}", .{h}) catch unreachable };
+    }
+
+    fn destinationPlace(it: Item, st: sys.FileStat, through: ?sys.FileStat) posixacl.Place {
+        return .{ .entry = .{ .spot = it.dst.spot(), .type_bits = st.mode & 0o170000, .through = through } };
+    }
+
+    /// The extended attributes of a directory or special file.
+    fn preserveXattrs(c: *Copier, it: Item, st: sys.FileStat, follow: bool, through: ?sys.FileStat) bool {
         var held: ?sys.Handle = null;
         defer if (held) |h| {
             _ = sys.closeFd(h);
         };
         var proc: [32]u8 = undefined;
-        if (builtin.os.tag == .linux) {
-            var err: E = .SUCCESS;
-            const nofollow: u32 = if (follow) 0 else sys.O.NOFOLLOW;
-            var readable = false;
-            if (st.isDir()) {
-                held = sys.openFdAt(it.src.fd(), it.src.name, sys.O.RDONLY | sys.O.DIRECTORY | sys.O.NONBLOCK | nofollow, 0, &err);
-                readable = held != null;
-            }
-            // What may not be (or must not be) opened for reading is only
-            // named; its ACLs can still be read through /proc.
-            if (held == null) held = sys.openFdAt(it.src.fd(), it.src.name, sys.O.PATH | nofollow, 0, &err);
-            const h = held orelse return c.permissionsResult(err, it.dst_name);
-            const now = sys.fstatFd(h, &err) orelse return c.permissionsResult(err, it.dst_name);
-            if (!sameInode(now, st)) return c.permissionsResult(.NOENT, it.dst_name);
-            from = if (readable) .{ .fd = h } else .{ .path = std.fmt.bufPrint(&proc, "/proc/self/fd/{d}", .{h}) catch unreachable };
-        }
-        return c.permissionsResult(posixacl.preserve(from, to, mode, st.isDir()), it.dst_name);
+        var err: E = .SUCCESS;
+        const from = sourcePlace(it, st, follow, &held, &proc, &err) orelse return c.xattrResult(err, it.dst_name);
+        return c.xattrResult(posixacl.copyAttributes(from, destinationPlace(it, st, through)), it.dst_name);
+    }
+
+    /// The mode and ACLs of a directory or special file.
+    fn preservePermissions(c: *Copier, it: Item, st: sys.FileStat, follow: bool, mode: u32, through: ?sys.FileStat) bool {
+        var held: ?sys.Handle = null;
+        defer if (held) |h| {
+            _ = sys.closeFd(h);
+        };
+        var proc: [32]u8 = undefined;
+        var err: E = .SUCCESS;
+        const from = sourcePlace(it, st, follow, &held, &proc, &err) orelse return c.permissionsResult(err, it.dst_name);
+        return c.permissionsResult(posixacl.preserve(from, destinationPlace(it, st, through), mode, st.isDir()), it.dst_name);
     }
 
     // ----------------------------------------------------------- directories
@@ -1398,6 +1438,7 @@ pub const Copier = struct {
         if (x.preserve_timestamps) {
             if (!c.timesResult(sys.setTimes(null, out, times(st), false), it.dst_name)) return false;
         }
+        if (x.preserve_xattr and !c.xattrResult(posixacl.copyAttributes(.{ .fd = in }, .{ .fd = out }), it.dst_name)) return false;
         var owner: Owner = .kept;
         if (x.preserve_ownership and (made.uid != st.uid or made.gid != st.gid)) {
             if (sys.fchownFd(out, st.uid, st.gid)) |e| {

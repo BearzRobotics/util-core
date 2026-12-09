@@ -59,7 +59,7 @@ pub const invalid_handle: Handle = if (builtin.os.tag == .windows) std.os.window
 /// Windows only the write bits matter (they select the read-only attribute).
 pub fn permissionsFromMode(mode: u32) Io.File.Permissions {
     if (comptime builtin.os.tag == .windows) {
-        return if (mode & 0o222 == 0) @enumFromInt(1) else .default_file; // FILE_ATTRIBUTE_READONLY
+        return if (mode & 0o222 == 0) @fromBackingInt(@intCast(1)) else .default_file; // FILE_ATTRIBUTE_READONLY
     }
     return Io.File.Permissions.fromMode(@intCast(mode & 0o7777));
 }
@@ -481,14 +481,14 @@ pub fn monotonicNs() i128 {
 
 /// Names of signals 1..31 on Linux (generic architectures), without "SIG".
 pub const signal_names = if (builtin.os.tag.isDarwin() or builtin.os.tag.isBSD()) [_][]const u8{
-    "HUP",  "INT",  "QUIT", "ILL",   "TRAP", "ABRT",  "EMT", "FPE",
-    "KILL", "BUS",  "SEGV", "SYS",   "PIPE", "ALRM",  "TERM", "URG",
-    "STOP", "TSTP", "CONT", "CHLD",  "TTIN", "TTOU",  "IO",  "XCPU",
+    "HUP",  "INT",    "QUIT", "ILL",   "TRAP", "ABRT", "EMT",  "FPE",
+    "KILL", "BUS",    "SEGV", "SYS",   "PIPE", "ALRM", "TERM", "URG",
+    "STOP", "TSTP",   "CONT", "CHLD",  "TTIN", "TTOU", "IO",   "XCPU",
     "XFSZ", "VTALRM", "PROF", "WINCH", "INFO", "USR1", "USR2",
 } else [_][]const u8{
-    "HUP",  "INT",  "QUIT", "ILL",   "TRAP", "ABRT",   "BUS", "FPE",
-    "KILL", "USR1", "SEGV", "USR2",  "PIPE", "ALRM",   "TERM", "STKFLT",
-    "CHLD", "CONT", "STOP", "TSTP",  "TTIN", "TTOU",   "URG", "XCPU",
+    "HUP",  "INT",    "QUIT", "ILL",   "TRAP", "ABRT", "BUS",  "FPE",
+    "KILL", "USR1",   "SEGV", "USR2",  "PIPE", "ALRM", "TERM", "STKFLT",
+    "CHLD", "CONT",   "STOP", "TSTP",  "TTIN", "TTOU", "URG",  "XCPU",
     "XFSZ", "VTALRM", "PROF", "WINCH", "POLL", "PWR",  "SYS",
 };
 
@@ -531,7 +531,7 @@ pub const Disposition = enum { default, ignore, block };
 pub fn setSignal(num: u8, d: Disposition) bool {
     if (comptime !is_linux) return other.setSignal(num, d);
     const L = std.os.linux;
-    const sig: L.SIG = @enumFromInt(num);
+    const sig: L.SIG = @fromBackingInt(@intCast(num));
     // KILL and STOP can be blocked (silently ineffective) but not caught or ignored.
     if ((num == 9 or num == 19) and d != .block) return false;
     switch (d) {
@@ -557,7 +557,7 @@ pub fn unblockSignal(num: u8) void {
     if (comptime !is_linux) return other.unblockSignal(num);
     const L = std.os.linux;
     var set = L.sigemptyset();
-    L.sigaddset(&set, @enumFromInt(num));
+    L.sigaddset(&set, @fromBackingInt(@intCast(num)));
     _ = L.sigprocmask(L.SIG.UNBLOCK, &set, null);
 }
 
@@ -567,7 +567,7 @@ pub const SignalState = struct { disp: ?Disposition, blocked: bool };
 pub fn signalState(num: u8) SignalState {
     if (comptime !is_linux) return other.signalState(num);
     const L = std.os.linux;
-    const sig: L.SIG = @enumFromInt(num);
+    const sig: L.SIG = @fromBackingInt(@intCast(num));
     if (num == 9 or num == 19) return .{ .disp = .default, .blocked = false };
     var old: L.Sigaction = undefined;
     _ = L.sigaction(sig, null, &old);
@@ -584,7 +584,7 @@ pub fn signalState(num: u8) SignalState {
 /// can mean there).
 pub fn sendSignal(pid: Pid, sig: u8) ?E {
     if (comptime !is_linux) return other.sendSignal(pid, sig);
-    const rc = std.os.linux.kill(pid, @enumFromInt(sig));
+    const rc = std.os.linux.kill(pid, @fromBackingInt(@intCast(sig)));
     const e = std.os.linux.errno(rc);
     return if (e == .SUCCESS) null else e;
 }
@@ -592,7 +592,7 @@ pub fn sendSignal(pid: Pid, sig: u8) ?E {
 /// kill(0, sig): signal every process of our own process group.
 pub fn signalOwnGroup(sig: u8) ?E {
     if (comptime !is_linux) return other.signalOwnGroup(sig);
-    const rc = std.os.linux.kill(0, @enumFromInt(sig));
+    const rc = std.os.linux.kill(0, @fromBackingInt(@intCast(sig)));
     const e = std.os.linux.errno(rc);
     return if (e == .SUCCESS) null else e;
 }
@@ -600,7 +600,7 @@ pub fn signalOwnGroup(sig: u8) ?E {
 /// Send `sig` to this process itself.
 pub fn raiseSelf(sig: u8) ?E {
     if (comptime !is_linux) return other.raiseSelf(sig);
-    const rc = std.os.linux.kill(@intCast(std.os.linux.getpid()), @enumFromInt(sig));
+    const rc = std.os.linux.kill(@intCast(std.os.linux.getpid()), @fromBackingInt(@intCast(sig)));
     const e = std.os.linux.errno(rc);
     return if (e == .SUCCESS) null else e;
 }
@@ -751,7 +751,7 @@ pub fn waitPid(pid: Pid, block: bool) WaitResult {
         if (rc == 0) return .none;
         const st: u32 = @bitCast(status);
         if (LX.W.IFEXITED(st)) return .{ .exited = LX.W.EXITSTATUS(st) };
-        if (LX.W.IFSIGNALED(st)) return .{ .signaled = @intCast(@intFromEnum(LX.W.TERMSIG(st))) };
+        if (LX.W.IFSIGNALED(st)) return .{ .signaled = @intCast(@backingInt(LX.W.TERMSIG(st))) };
         return .none;
     }
 }
@@ -836,7 +836,7 @@ pub fn waitUsage(pid: Pid) WaitUsage {
         const result: WaitResult = if (LX.W.IFEXITED(st))
             .{ .exited = LX.W.EXITSTATUS(st) }
         else if (LX.W.IFSIGNALED(st))
-            .{ .signaled = @intCast(@intFromEnum(LX.W.TERMSIG(st))) }
+            .{ .signaled = @intCast(@backingInt(LX.W.TERMSIG(st))) }
         else
             .none;
         const tv = struct {
@@ -886,7 +886,7 @@ pub const Perf = struct {
             if (i > 0 and p.fds[0] < 0) break; // no group leader
             var attr: LX.perf_event_attr = .{
                 .type = .HARDWARE,
-                .config = @intFromEnum(c),
+                .config = @backingInt(c),
                 .flags = .{ .disabled = true, .inherit = true, .exclude_kernel = true, .exclude_hv = true, .enable_on_exec = true },
             };
             const leader: i32 = if (i == 0) -1 else p.fds[0];
@@ -950,7 +950,7 @@ pub const Watcher = struct {
             return .{ .pidfd = -1, .sigfd = -1, .extra = st };
         }
         var set = LX.sigemptyset();
-        for (signals) |s| LX.sigaddset(&set, @enumFromInt(s));
+        for (signals) |s| LX.sigaddset(&set, @fromBackingInt(@intCast(s)));
         _ = LX.sigprocmask(LX.SIG.BLOCK, &set, null);
         const sfd = LX.signalfd(-1, &set, LX.SFD.CLOEXEC);
         if (LX.errno(sfd) != .SUCCESS) return null;
@@ -1094,9 +1094,16 @@ pub fn statfs(path: []const u8, err: *LX.E) ?StatFs {
     const fsid_lo: u64 = raw[7] & 0xffffffff;
     const fsid_hi: u64 = raw[7] >> 32;
     return .{
-        .type = raw[0], .bsize = raw[1], .blocks = raw[2], .bfree = raw[3], .bavail = raw[4],
-        .files = raw[5], .ffree = raw[6], .fsid = (fsid_lo << 32) | fsid_hi,
-        .namelen = raw[8], .frsize = raw[9],
+        .type = raw[0],
+        .bsize = raw[1],
+        .blocks = raw[2],
+        .bfree = raw[3],
+        .bavail = raw[4],
+        .files = raw[5],
+        .ffree = raw[6],
+        .fsid = (fsid_lo << 32) | fsid_hi,
+        .namelen = raw[8],
+        .frsize = raw[9],
     };
 }
 
@@ -1104,6 +1111,35 @@ pub fn statfs(path: []const u8, err: *LX.E) ?StatFs {
 pub fn getXattrFd(fd: Handle, name: [:0]const u8, buf: []u8, err: *LX.E) ?usize {
     if (comptime !is_linux) return other.getXattrFd(fd, name, buf, err);
     const rc = LX.syscall4(.fgetxattr, @bitCast(@as(isize, fd)), @intFromPtr(name.ptr), @intFromPtr(buf.ptr), buf.len);
+    if (LX.errno(rc) != .SUCCESS) {
+        err.* = LX.errno(rc);
+        return null;
+    }
+    return rc;
+}
+
+/// flistxattr(2) into `buf`: the names, each ending in NUL; returns the length.
+pub fn listXattrFd(fd: Handle, buf: []u8, err: *LX.E) ?usize {
+    if (comptime !is_linux) return other.listXattrFd(fd, buf, err);
+    const rc = LX.syscall3(.flistxattr, @bitCast(@as(isize, fd)), @intFromPtr(buf.ptr), buf.len);
+    if (LX.errno(rc) != .SUCCESS) {
+        err.* = LX.errno(rc);
+        return null;
+    }
+    return rc;
+}
+
+/// listxattr(2), following a symbolic link: the names, each ending in NUL.
+pub fn listXattr(path: []const u8, buf: []u8, err: *LX.E) ?usize {
+    if (comptime !is_linux) return other.listXattr(path, buf, err);
+    var pbuf: [4097]u8 = undefined;
+    if (path.len >= 4096) {
+        err.* = .NAMETOOLONG;
+        return null;
+    }
+    @memcpy(pbuf[0..path.len], path);
+    pbuf[path.len] = 0;
+    const rc = LX.syscall3(.listxattr, @intFromPtr(&pbuf), @intFromPtr(buf.ptr), buf.len);
     if (LX.errno(rc) != .SUCCESS) {
         err.* = LX.errno(rc);
         return null;
@@ -1730,13 +1766,13 @@ pub fn recordCaught(n: u8) void {
 }
 
 fn catchHandler(sg: std.os.linux.SIG) callconv(.c) void {
-    caught_signal.store(@intCast(@intFromEnum(sg)), .release);
+    caught_signal.store(@intCast(@backingInt(sg)), .release);
 }
 
 fn catchOne(i: usize) void {
     if (comptime !is_linux) return;
     const L = std.os.linux;
-    const sig: L.SIG = @enumFromInt(catch_signals[i]);
+    const sig: L.SIG = @fromBackingInt(@intCast(catch_signals[i]));
     var old: L.Sigaction = undefined;
     if (L.errno(L.sigaction(sig, null, &old)) != .SUCCESS) return;
     if (old.handler.handler == L.SIG.IGN) return; // an ignored signal stays ignored
@@ -1775,7 +1811,7 @@ pub fn holdSignals(signals: []const u8) void {
     if (comptime !is_linux) return;
     const L = std.os.linux;
     for (signals) |n| {
-        const sig: L.SIG = @enumFromInt(n);
+        const sig: L.SIG = @fromBackingInt(@intCast(n));
         var old: L.Sigaction = undefined;
         if (L.errno(L.sigaction(sig, null, &old)) != .SUCCESS) continue;
         if (old.handler.handler == L.SIG.IGN) continue;
@@ -1788,7 +1824,7 @@ pub fn holdSignals(signals: []const u8) void {
 /// blocked it.
 pub fn raiseHeld(sig: u8) void {
     if (comptime !is_linux) return;
-    _ = std.os.linux.kill(std.os.linux.getpid(), @enumFromInt(sig));
+    _ = std.os.linux.kill(std.os.linux.getpid(), @fromBackingInt(@intCast(sig)));
 }
 
 /// Put back the actions that were in place before `catchSignals`.
@@ -1797,7 +1833,7 @@ pub fn restoreCaughtSignals() void {
     const L = std.os.linux;
     for (0..catch_signals.len) |i| {
         if (!saved_valid[i]) continue;
-        _ = L.sigaction(@enumFromInt(catch_signals[i]), &saved_actions[i], null);
+        _ = L.sigaction(@fromBackingInt(@intCast(catch_signals[i])), &saved_actions[i], null);
         saved_valid[i] = false;
     }
 }
@@ -1816,13 +1852,13 @@ pub fn deliverCaughtSignal(sig: u8) void {
     const L = std.os.linux;
     const self: i32 = @intCast(L.getpid());
     if (sig == 20) {
-        _ = L.kill(self, @enumFromInt(19));
+        _ = L.kill(self, @fromBackingInt(@intCast(19)));
         return; // execution resumes here after SIGCONT; the handler is still set
     }
     const act: L.Sigaction = .{ .handler = .{ .handler = L.SIG.DFL }, .mask = L.sigemptyset(), .flags = 0 };
-    _ = L.sigaction(@enumFromInt(sig), &act, null);
+    _ = L.sigaction(@fromBackingInt(@intCast(sig)), &act, null);
     unblockSignal(sig);
-    _ = L.kill(self, @enumFromInt(sig));
+    _ = L.kill(self, @fromBackingInt(@intCast(sig)));
 }
 
 // ----------------------------------- statistics on request (dd: USR1, INT)

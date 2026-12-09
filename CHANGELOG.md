@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Data loss fixed:** `cp -a`, `cp --preserve=xattr` and `mv` between file
+  systems dropped extended attributes without a word, and `mv` then removed the
+  source. They are now copied, files and directories alike. 0.4.1 and earlier
+  are affected.
+- `mv` between file systems keeps the source when the copy cannot be given its
+  mode, times, ACLs or extended attributes because of an error such as an I/O
+  failure (GNU removes the source). A refusal for lack of rights or support is
+  still passed over.
+- `tee`, `csplit` and `sort -o` ignored a failing `close` of their output (where
+  a delayed write error shows) and exited 0; they now fail. 0.4.1 and earlier
+  are affected.
+- `shred` on a device of unknown size took any write error for its end; only
+  running out of room ends it now.
+- `sed -i` with a backup suffix puts the original back when it cannot move the
+  new file into place.
+- `xargs -I... -n1` keeps `-I`, as GNU does.
 - `cat`'s git change marks no longer use the `diff` engine. When a changed
   block could be placed in more than one way, the marks may sit on other lines.
 - **License:** the programs are now GPL-3.0-or-later. The library is

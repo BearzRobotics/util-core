@@ -87,7 +87,7 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: tee.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, if (ev.errno) |e| sys.errnoText(e) else cli.errText(ev.err) });
 }
 
 fn oom(ctx: cli.Context) u8 {
@@ -106,4 +106,3 @@ fn help(ctx: cli.Context) u8 {
         "      --help                display this help and exit\n" ++
         "      --version             output version information and exit\n")) 0 else 1;
 }
-

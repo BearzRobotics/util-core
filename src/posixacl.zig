@@ -101,6 +101,48 @@ fn absent(e: sys.E) bool {
     return e == .NODATA or e == .OPNOTSUPP or e == .NOSYS;
 }
 
+fn list(from: Place, buf: []u8, err: *sys.E) ?usize {
+    return switch (from) {
+        .fd => |fd| sys.listXattrFd(fd, buf, err),
+        .path => |p| sys.listXattr(p, buf, err),
+        .entry => unreachable,
+    };
+}
+
+/// Give `dst` the extended attributes of `src` (the ACLs, which `preserve`
+/// carries, apart). What the destination's file system or the caller's rights
+/// cannot hold is skipped without a word, except that a `user.` attribute
+/// which a file system supports and then fails to take is an error. Returns
+/// the errno of the first such failure; the other attributes are still tried.
+pub noinline fn copyAttributes(src: Place, dst: Place) ?sys.E {
+    var names: [max_len]u8 = undefined;
+    var value: [max_len]u8 = undefined;
+    var err: sys.E = .SUCCESS;
+    const n = list(src, &names, &err) orelse return if (absent(err) or err == .ACCES or err == .PERM) null else err;
+    var failure: ?sys.E = null;
+    var it = std.mem.splitScalar(u8, names[0..n], 0);
+    while (it.next()) |name| {
+        if (name.len == 0 or name.len >= 256) continue;
+        if (std.mem.startsWith(u8, name, "system.posix_acl_")) continue;
+        var z: [256]u8 = undefined;
+        @memcpy(z[0..name.len], name);
+        z[name.len] = 0;
+        const zname: [:0]const u8 = z[0..name.len :0];
+        const len = read(src, zname, &value, &err) orelse {
+            // Gone since it was listed, or not to be read: nothing to carry.
+            if (!absent(err) and err != .ACCES and err != .PERM and failure == null) failure = err;
+            continue;
+        };
+        const e = write(dst, zname, value[0..len]) orelse continue;
+        // A file system without them, or a security or trusted attribute that
+        // the caller may not set, is not an error.
+        if (e == .OPNOTSUPP) continue;
+        if ((e == .PERM or e == .ACCES) and !std.mem.startsWith(u8, name, "user.")) continue;
+        if (failure == null) failure = e;
+    }
+    return failure;
+}
+
 /// Give `dst` the permissions of `src`, whose st_mode permission bits are
 /// `mode`. Returns the errno of what failed. When an ACL cannot be carried
 /// over, `dst` still gets a mode, one that allows nobody more than `src` did.
