@@ -46,6 +46,9 @@ Report file system space usage.
 --json[=lines]
 : Print one JSON array of file system entries (sizes in bytes). Cannot be combined with `-B`, `-h`, `-H`, `-k`, `-m`, `-i`, `-P`, `-T` or `--output`. Not in GNU df. With `=lines` the same objects come one per line with no array around them.
 
+--json-in
+: Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
+
 # EXIT STATUS
 
 | Status | Meaning |

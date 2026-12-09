@@ -36,6 +36,9 @@ Long options may be abbreviated to an unambiguous prefix, and the short options 
 
 When neither -b nor -c is given, the syntax is chosen from $SHELL: C shell syntax if the last path component is exactly `csh` or `tcsh`, otherwise Bourne. If SHELL is unset or empty, an error is reported. If both -b and -c are given the last one wins.
 
+--json-in
+: Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. At most 1 record are accepted. Nothing is read as JSON without this option. Not in GNU.
+
 # DATABASE FORMAT
 
 One entry per line: a KEYWORD, white space, then a VALUE, a list of SGR codes such as `01;34`. Blank lines are ignored. A `#` ends the line's value wherever it appears, which makes the rest a comment. White space around the value is removed. A line with a keyword but no value is an error.

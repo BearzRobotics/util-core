@@ -7,6 +7,9 @@
   "json_args": [
     "--json=lines"
   ],
+  "json_in_args": [
+    "--json-in"
+  ],
   "path_key": "path",
   "columns": [
     "name",

@@ -49,6 +49,9 @@ Print lines that match patterns.
 --help, --version
 : Print help or version and exit.
 
+--json-in
+: Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. The pattern still comes from the command line unless `-e` or `-f` gives it. Nothing is read as JSON without this option. Not in GNU.
+
 # EXTENSIONS (NOT IN GNU)
 
 Every option below is opt-in; without it grep behaves as GNU grep 3.12 (decision 0006). The long names are listed in `--help` on lines ending in "(not in GNU)". Where an extension's short letter would clash with GNU's, only the long form exists. Where ripgrep, ugrep and FreeBSD grep disagree with GNU on what an option means, GNU wins.

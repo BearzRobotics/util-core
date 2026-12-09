@@ -55,6 +55,9 @@ Stream editor for filtering and transforming text.
 --help, --version
 : Print help or version and exit.
 
+--json-in
+: Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. The script still comes from the command line unless `-e` or `-f` gives it. Nothing is read as JSON without this option. Not in GNU. A `path` containing U+FFFD with no `path_bytes` is refused.
+
 # DIFFERENCES FROM GNU
 
 - A script file that cannot be read to its end (any error but reading a directory) ends sed with status 4; GNU sed runs the part it read.
