@@ -28,8 +28,8 @@ written. util-terminal had no running session and was **not** told.
 
 ## Where to work
 
-- util-core: `/stuff/git/util-core-features` (on `features`, which holds `main`
-  plus this handoff). Leave `/stuff/git/util-core`
+- util-core: `/stuff/git/util-core-features` (on `features`, level with `main`).
+  Leave `/stuff/git/util-core`
   alone: util-terminal builds against that folder (an old checkout).
 - util-unix: `/stuff/git/util-unix`, currently on `main`; `features` has been
   merged.
