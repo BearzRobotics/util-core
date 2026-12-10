@@ -21,8 +21,8 @@ failure status; it never silently succeeds. WASI is not supported.
 
 `test/test_windows_vm.sh` runs the cases on a real Windows machine over SSH and
 compares them with the Linux build. On 2026-12-09, on Windows 11, with the
-0.5.0 build (`cmd.exe` and PowerShell 7.7.0 gave the same counts as 0.4.1, and
-`windows_init_test.ps1` passed 53 of 53 with the 0.5.0 binaries; the 5.1 row is the
+0.6.0 build (`cmd.exe` and PowerShell 7.7.0 gave the same counts as 0.5.0, and
+`windows_init_test.ps1` passed 53 of 53 with the 0.6.0 binaries; the 5.1 row is the
 run of 2026-11-29 with 0.3.1):
 
 | Shell | Passed | Not run |

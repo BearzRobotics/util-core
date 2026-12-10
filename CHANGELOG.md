@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - `--json` (not in GNU) on the commands whose output is records or a structured
   value and had none: `sum`, `readlink`, `realpath`, `locate` (`--json[=lines]`),
