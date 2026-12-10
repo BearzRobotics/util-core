@@ -28,9 +28,12 @@ written. util-terminal had no running session and was **not** told.
 
 ## Where to work
 
-- util-core: `/stuff/git/util-core-features` (on `features`, level with `main`).
-  Leave `/stuff/git/util-core`
-  alone: util-terminal builds against that folder (an old checkout).
+- util-core: leave `/stuff/git/util-core` as it is (an old checkout that
+  util-terminal builds against). For new work add a temporary `git worktree` of
+  `main` outside `/stuff/git`, and remove it when done. The maintainer does not
+  want extra checkouts left in `/stuff/git`.
+- Paused fuzzing work: branches `worktree-agent-*` in util-core; what was not
+  committed is in `/home/dakota/util-core-fuzz-leftovers`.
 - util-unix: `/stuff/git/util-unix`, currently on `main`; `features` has been
   merged.
 - dkman: `/stuff/git/dkman`. No session or project notes of its own were found;
