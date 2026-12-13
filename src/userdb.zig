@@ -9,6 +9,12 @@ const Allocator = std.mem.Allocator;
 const common = @import("lib/common.zig");
 const nscd = @import("nscd.zig");
 
+/// Redox keeps `name;uid;gid;gecos;home;shell` in /etc/passwd (no password field)
+/// and `name;x;gid;members` in /etc/group. Recognised by name so that a Zig
+/// without a `.redox` tag still builds this.
+const is_redox = std.mem.eql(u8, @tagName(@import("builtin").os.tag), "redox");
+const sep: u8 = if (is_redox) ';' else ':';
+
 pub const User = struct { name: []const u8, uid: u32, gid: u32 };
 pub const Group = struct { name: []const u8, gid: u32, members: []const u8 };
 
@@ -51,16 +57,16 @@ pub const Db = struct {
     }
 
     fn parseUser(line: []const u8) ?User {
-        var it = std.mem.splitScalar(u8, line, ':');
+        var it = std.mem.splitScalar(u8, line, sep);
         const name = it.next() orelse return null;
-        _ = it.next() orelse return null; // password
+        if (!is_redox) _ = it.next() orelse return null; // password
         const uid = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
         const gid = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
         return .{ .name = name, .uid = uid, .gid = gid };
     }
 
     fn parseGroup(line: []const u8) ?Group {
-        var it = std.mem.splitScalar(u8, line, ':');
+        var it = std.mem.splitScalar(u8, line, sep);
         const name = it.next() orelse return null;
         _ = it.next() orelse return null;
         const gid = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;

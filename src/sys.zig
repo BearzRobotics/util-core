@@ -282,6 +282,8 @@ pub fn uname() Uname {
 
 /// Number of CPUs the process may run on (sched_getaffinity), or null.
 pub fn affinityCpus() ?usize {
+    // Redox has no affinity call or /sys; relibc's sysconf(_SC_NPROCESSORS_ONLN) counts them.
+    if (comptime std.mem.eql(u8, @tagName(builtin.os.tag), "redox")) return std.Thread.getCpuCount() catch null;
     if (comptime !is_linux) return null;
     const set = std.posix.sched_getaffinity(0) catch return null;
     var n: usize = 0;
@@ -816,6 +818,14 @@ pub const Usage = struct {
     signals: u64 = 0,
 };
 
+/// See `other.mknod_unsupported`.
+pub const mknod_unsupported = if (is_linux) false else other.mknod_unsupported;
+pub const mknod_unsupported_text = if (is_linux) "" else other.mknod_unsupported_text;
+
+/// See `other.usage_unsupported`.
+pub const usage_unsupported = if (is_linux) false else other.usage_unsupported;
+pub const usage_unsupported_text = if (is_linux) "" else other.usage_unsupported_text;
+
 pub const WaitUsage = struct { result: WaitResult, usage: Usage };
 
 /// Block until child `pid` ends and return how it ended with its resource
@@ -1217,7 +1227,12 @@ pub const O = struct {
     pub const SYNC = openBits(.{ .SYNC = true, .DSYNC = true });
 };
 
-fn openBits(o: LX.O) u32 {
+fn openBits(flags: LX.O) u32 {
+    // `LX.O` defaults its access mode to std.posix.ACCMODE's RDONLY, which is not 0 on every
+    // OS (on Redox the access mode is encoded 1 = read-only), and these are the abstract
+    // Linux numbers, in which the access mode of a constant is 0.
+    var o = flags;
+    o.ACCMODE = @enumFromInt(0);
     return @bitCast(o);
 }
 

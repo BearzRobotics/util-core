@@ -104,7 +104,9 @@ pub fn main(ctx: cli.Context) u8 {
     const failure = mknod.run(env, name, .{ .kind = node_kind, .dev = dev, .mode = final }) catch return 1;
     if (failure) |fl| switch (fl) {
         .create => |e| {
-            cli.warn(ctx, "{f}: {s}", .{ cli.quote(name), sys.errnoText(e) });
+            if (sys.mknod_unsupported and e == .NOSYS) {
+                cli.warn(ctx, "error: {f}: {s}", .{ cli.quote(name), sys.mknod_unsupported_text });
+            } else cli.warn(ctx, "{f}: {s}", .{ cli.quote(name), sys.errnoText(e) });
             return 1;
         },
         .permissions => |e| {

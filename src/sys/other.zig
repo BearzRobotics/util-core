@@ -30,7 +30,11 @@ const O = sys.O;
 const is_win = builtin.os.tag == .windows;
 const is_darwin = builtin.os.tag.isDarwin();
 /// A libc POSIX system (macOS here; the BSDs are expected to work the same).
+/// Redox (relibc). Recognised by name, so the file also builds with a Zig that has no `.redox` tag.
+const is_redox = std.mem.eql(u8, @tagName(builtin.os.tag), "redox");
 const is_libc_posix = !is_win and builtin.os.tag != .linux and builtin.os.tag != .wasi;
+/// kqueue exists on macOS and the BSDs only; elsewhere (Redox) `timeout` polls instead.
+const has_kqueue = is_libc_posix and builtin.os.tag.isBSD();
 const c = std.c;
 
 fn io() Io {
@@ -524,22 +528,28 @@ fn fromIoStat(st: Io.File.Stat, name: ?[]const u8) FileStat {
 }
 
 fn fromCStat(st: c.Stat) FileStat {
-    const dev: u32 = @bitCast(st.dev);
-    const rdev: u32 = @bitCast(st.rdev);
-    const bt = st.birthtime();
+    // BSD-style dev_t packs major and minor into 32 bits; a 64-bit dev_t (Redox) has no such encoding,
+    // so its halves are shown.
+    const wide = @bitSizeOf(@TypeOf(st.dev)) > 32;
+    const dev_major: u64 = if (wide) @as(u64, @bitCast(st.dev)) >> 32 else (@as(u32, @bitCast(st.dev)) >> 24) & 0xff;
+    const dev_minor: u64 = if (wide) @as(u64, @bitCast(st.dev)) & 0xffffffff else @as(u32, @bitCast(st.dev)) & 0xffffff;
+    const rdev_major: u64 = if (wide) @as(u64, @bitCast(st.rdev)) >> 32 else (@as(u32, @bitCast(st.rdev)) >> 24) & 0xff;
+    const rdev_minor: u64 = if (wide) @as(u64, @bitCast(st.rdev)) & 0xffffffff else @as(u32, @bitCast(st.rdev)) & 0xffffff;
+    const has_birth = @hasDecl(c.Stat, "birthtime");
+    const bt = if (has_birth) st.birthtime() else st.ctime();
     return .{
         .mode = st.mode,
         .uid = st.uid,
         .gid = st.gid,
-        .nlink = st.nlink,
+        .nlink = @intCast(st.nlink),
         .ino = st.ino,
         .size = @intCast(st.size),
         .blocks = @intCast(st.blocks),
         .blksize = @intCast(st.blksize),
-        .dev_major = (dev >> 24) & 0xff,
-        .dev_minor = dev & 0xffffff,
-        .rdev_major = (rdev >> 24) & 0xff,
-        .rdev_minor = rdev & 0xffffff,
+        .dev_major = @intCast(dev_major),
+        .dev_minor = @intCast(dev_minor),
+        .rdev_major = @intCast(rdev_major),
+        .rdev_minor = @intCast(rdev_minor),
         .atime_s = st.atime().sec,
         .atime_ns = @intCast(st.atime().nsec),
         .mtime_s = st.mtime().sec,
@@ -548,7 +558,7 @@ fn fromCStat(st: c.Stat) FileStat {
         .ctime_ns = @intCast(st.ctime().nsec),
         .btime_s = bt.sec,
         .btime_ns = @intCast(bt.nsec),
-        .has_btime = true,
+        .has_btime = has_birth,
     };
 }
 
@@ -1090,7 +1100,16 @@ pub fn chrootPath(path: [:0]const u8) ?E {
     return .NOSYS;
 }
 
+/// relibc's mknodat creates a regular file whatever the type bits ask for, so on Redox a
+/// FIFO or device node is refused (ENOSYS) rather than made wrongly; callers say why.
+pub const mknod_unsupported = is_redox;
+pub const mknod_unsupported_text = "special files are not implemented: relibc's mknodat() only creates " ++
+    "regular files (https://gitlab.redox-os.org/redox-os/relibc)";
+
 pub fn mknodAt(dir: Handle, path: []const u8, mode: u32, dev: u64) ?E {
+    if (comptime is_redox) {
+        if (mode & 0o170000 != 0 and mode & 0o170000 != 0o100000) return .NOSYS;
+    }
     if (comptime is_libc_posix) {
         var b: [4097]u8 = undefined;
         const p = cstr(&b, path) orelse return .NAMETOOLONG;
@@ -1138,6 +1157,13 @@ pub fn waitPid(pid: Pid, block: bool) sys.WaitResult {
         // report the low byte like a normal exit.
         return .{ .exited = @truncate(code) };
     }
+    if (comptime is_redox) {
+        // The watcher may have reaped it already.
+        if (redox_watch.reaped) |r| if (redox_watch.reaped_pid == pid) {
+            redox_watch.reaped = null;
+            return r;
+        };
+    }
     var status: c_int = 0;
     while (true) {
         const rc = c.waitpid(pid, &status, if (block) 0 else 1); // WNOHANG = 1
@@ -1153,6 +1179,12 @@ pub fn waitPid(pid: Pid, block: bool) sys.WaitResult {
         return .none;
     }
 }
+
+/// True where the system cannot report a child's resource usage. Callers say so
+/// instead of printing zeros. Redox: relibc's getrusage is a stub.
+pub const usage_unsupported = is_redox;
+pub const usage_unsupported_text = "resource usage is not implemented: relibc's getrusage() is a stub " ++
+    "(https://gitlab.redox-os.org/redox-os/relibc)";
 
 /// Wait for a child and report its usage: GetProcessTimes and the peak
 /// working set on Windows, wait4(2) on libc POSIX systems.
@@ -1182,7 +1214,9 @@ pub fn waitUsage(pid: Pid) sys.WaitUsage {
     var status: c_int = 0;
     var ru: c.rusage = std.mem.zeroes(c.rusage);
     while (true) {
-        const rc = c.wait4(pid, &status, 0, &ru);
+        // relibc has no wait4, and its getrusage is a stub that reports success and
+        // fills in nothing, so on Redox the usage stays unknown (`usage_unsupported`).
+        const rc = if (comptime is_redox) c.waitpid(pid, &status, 0) else c.wait4(pid, &status, 0, &ru);
         if (rc < 0) {
             if (c.errno(rc) == .INTR) continue;
             return .{ .result = .none, .usage = u };
@@ -1231,9 +1265,43 @@ pub const WatchState = struct {
     pub const Event = sys.Watcher.Event;
 };
 
+/// Redox has no kqueue, pidfd or signalfd and relibc no waitid, so the watcher polls:
+/// waitpid(WNOHANG) every few milliseconds, with the watched signals caught by a
+/// handler that sets a flag. The status of a child reaped this way is kept for waitPid.
+const redox_watch = struct {
+    var caught: [65]std.atomic.Value(bool) = @splat(.init(false));
+    var reaped: ?sys.WaitResult = null;
+    var reaped_pid: Pid = 0;
+
+    fn handler(sig: c.SIG) callconv(.c) void {
+        const n: usize = @intCast(@intFromEnum(sig));
+        if (n < caught.len) caught[n].store(true, .release);
+    }
+};
+
+fn decodeStatus(status: c_int) sys.WaitResult {
+    const st: u32 = @bitCast(status);
+    const sg: u32 = st & 0x7f;
+    if (sg == 0) return .{ .exited = @truncate(st >> 8) };
+    if (sg != 0x7f) return .{ .signaled = @intCast(sg) };
+    return .none;
+}
+
 pub fn watchInit(pid: Pid, signals: []const u8) ?WatchState {
     if (comptime is_win) return .{ .pid = pid, .kq = -1 };
-    if (comptime !is_libc_posix) return null;
+    if (comptime is_redox) {
+        for (signals) |s| {
+            const act: c.Sigaction = .{
+                .handler = .{ .handler = redox_watch.handler },
+                .mask = std.posix.sigemptyset(),
+                .flags = 0,
+            };
+            _ = c.sigaction(@fromBackingInt(@intCast(s)), &act, null);
+        }
+        redox_watch.reaped = null;
+        return .{ .pid = pid, .kq = -1 };
+    }
+    if (comptime !has_kqueue) return null;
     // Block the signals so they are only seen through the kqueue.
     var set = std.posix.sigemptyset();
     for (signals) |s| std.posix.sigaddset(&set, @fromBackingInt(@intCast(s)));
@@ -1266,7 +1334,28 @@ pub fn watchWait(w: WatchState, timeout_ns: ?u64) sys.Watcher.Event {
             else => .failed,
         };
     }
-    if (comptime !is_libc_posix) return .failed;
+    if (comptime is_redox) {
+        const start = monotonicNs();
+        while (true) {
+            for (&redox_watch.caught, 0..) |*f, n| {
+                if (f.swap(false, .acq_rel)) return .{ .signal = @intCast(n) };
+            }
+            var status: c_int = 0;
+            const rc = c.waitpid(w.pid, &status, 1); // WNOHANG
+            if (rc == w.pid) {
+                redox_watch.reaped = decodeStatus(status);
+                redox_watch.reaped_pid = w.pid;
+                return .child_exited;
+            }
+            if (rc < 0 and c.errno(rc) != .INTR) return .failed;
+            if (timeout_ns) |t| {
+                if (monotonicNs() - start >= t) return .timeout;
+            }
+            const nap: c.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
+            _ = c.nanosleep(&nap, null);
+        }
+    }
+    if (comptime !has_kqueue) return .failed;
     var ts: c.timespec = undefined;
     var tsp: ?*const c.timespec = null;
     if (timeout_ns) |t| {
@@ -1288,7 +1377,7 @@ pub fn watchWait(w: WatchState, timeout_ns: ?u64) sys.Watcher.Event {
 }
 
 pub fn watchDeinit(w: WatchState) void {
-    if (comptime is_libc_posix) _ = c.close(w.kq);
+    if (comptime has_kqueue) _ = c.close(w.kq);
 }
 
 // ------------------------------------------------------------- file systems
@@ -1320,6 +1409,25 @@ pub fn statfs(path: []const u8, err: *E) ?sys.StatFs {
         err.* = .NAMETOOLONG;
         return null;
     };
+    if (comptime is_redox) {
+        var v: RedoxStatvfs = undefined;
+        if (cerr(c_statvfs(p, &v))) |e| {
+            err.* = e;
+            return null;
+        }
+        return .{
+            .type = 0, // no filesystem type number is reported
+            .bsize = v.f_bsize,
+            .blocks = v.f_blocks,
+            .bfree = v.f_bfree,
+            .bavail = v.f_bavail,
+            .files = v.f_files,
+            .ffree = v.f_ffree,
+            .fsid = v.f_fsid,
+            .namelen = v.f_namemax,
+            .frsize = v.f_frsize,
+        };
+    }
     var raw: MacStatfs = undefined;
     if (cerr(c_statfs(p, &raw))) |e| {
         err.* = e;
@@ -1359,7 +1467,27 @@ const MacStatfs = extern struct {
     f_reserved: [8]u32,
 };
 
-const c_statfs = if (is_libc_posix)
+/// relibc's `struct statvfs`; it has no statfs.
+const RedoxStatvfs = extern struct {
+    f_bsize: c_ulong,
+    f_frsize: c_ulong,
+    f_blocks: u64,
+    f_bfree: u64,
+    f_bavail: u64,
+    f_files: u64,
+    f_ffree: u64,
+    f_favail: u64,
+    f_fsid: c_ulong,
+    f_flag: c_ulong,
+    f_namemax: c_ulong,
+};
+
+const c_statvfs = if (is_redox)
+    @extern(*const fn ([*:0]const u8, *RedoxStatvfs) callconv(.c) c_int, .{ .name = "statvfs" })
+else
+    undefined;
+
+const c_statfs = if (is_libc_posix and !is_redox)
     @extern(*const fn ([*:0]const u8, *MacStatfs) callconv(.c) c_int, .{ .name = if (builtin.cpu.arch == .x86_64) "statfs$INODE64" else "statfs" })
 else
     undefined;

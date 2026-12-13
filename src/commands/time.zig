@@ -264,6 +264,8 @@ fn runOne(ctx: cli.Context, env: time.Env, command: []const []const u8, fmt: []c
         // GNU still prints the summary, with the shell's 127 / 126 status.
         break :blk .{ .result = .{ .exited = if (e == error.FileNotFound) 127 else 126 } };
     };
+    // The figures below are zeros where the system cannot measure them: say so, as an error.
+    if (sys.usage_unsupported) cli.warn(ctx, "error: {s}", .{sys.usage_unsupported_text});
     // A command that was not even started used no time at all.
     if (m.result == .none) m.result = .{ .exited = 1 };
 

@@ -53,7 +53,11 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: mkfifo.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev.failure) {
-        .create => |e| cli.warn(ctx.*, "cannot create fifo {f}: {s}", .{ cli.quoteA(ev.name), sys.errnoText(e) }),
+        .create => |e| {
+            if (sys.mknod_unsupported and e == .NOSYS) {
+                cli.warn(ctx.*, "error: cannot create fifo {f}: {s}", .{ cli.quoteA(ev.name), sys.mknod_unsupported_text });
+            } else cli.warn(ctx.*, "cannot create fifo {f}: {s}", .{ cli.quoteA(ev.name), sys.errnoText(e) });
+        },
         .permissions => |e| cli.warn(ctx.*, "cannot set permissions of {f}: {s}", .{ cli.quoteA(ev.name), sys.errnoText(e) }),
     }
 }

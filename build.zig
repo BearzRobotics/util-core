@@ -46,6 +46,7 @@ pub fn build(b: *std.Build) void {
 
     const mode = b.option(Mode, "mode", "What to build: standalone (one binary per command), multicall (util-core only) or all (default)") orelse .all;
     const install_man = b.option(bool, "man", "Install the manual pages as share/man/man1/NAME.1.md (default: on)") orelse true;
+    const libc_file: ?std.Build.LazyPath = if (b.option([]const u8, "libc", "Zig libc installation file for the target (cross-compiling to libc-only targets such as redox)")) |f| .{ .cwd_relative = f } else null;
     const selected = selectCommands(b);
     const regex_mod = b.dependency("regex", .{ .target = target, .optimize = optimize }).module("regex");
     const yaml_mod = b.dependency("yaml", .{ .target = target, .optimize = optimize }).module("yaml");
@@ -74,6 +75,7 @@ pub fn build(b: *std.Build) void {
                 .strip = strip,
             }),
         });
+        exe.setLibCFile(libc_file);
         exe.root_module.addOptions("build_options", opts);
         exe.root_module.addImport("regex", regex_mod);
         exe.root_module.addImport("yaml", yaml_mod);
@@ -93,6 +95,7 @@ pub fn build(b: *std.Build) void {
                 .strip = strip,
             }),
         });
+        exe.setLibCFile(libc_file);
         exe.root_module.addOptions("build_options", opts);
         exe.root_module.addImport("regex", regex_mod);
         exe.root_module.addImport("yaml", yaml_mod);
@@ -137,6 +140,7 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{ .{ .name = "regex", .module = regex_mod }, .{ .name = "yaml", .module = yaml_mod } },
             }),
         });
+        fuzz_t.setLibCFile(libc_file);
         test_step.dependOn(&b.addRunArtifact(fuzz_t).step);
         const campaign = b.addRunArtifact(fuzz_t);
         campaign.has_side_effects = true; // never cached: every campaign really runs
@@ -152,6 +156,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{ .{ .name = "regex", .module = regex_mod }, .{ .name = "yaml", .module = yaml_mod } },
         }),
     });
+    syntax_unit.setLibCFile(libc_file);
     test_step.dependOn(&b.addRunArtifact(syntax_unit).step);
 
     // Developer tool for trying grammars: zig-out/bin/syntax-probe GRAMMAR -- FILE
@@ -164,6 +169,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{ .{ .name = "regex", .module = regex_mod }, .{ .name = "yaml", .module = yaml_mod } },
         }),
     });
+    probe.setLibCFile(libc_file);
     // Not part of an installation: `zig build syntax-probe`.
     b.step("syntax-probe", "Build the grammar tool zig-out/bin/syntax-probe GRAMMAR... -- FILE")
         .dependOn(&b.addInstallArtifact(probe, .{}).step);
@@ -177,6 +183,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{ .{ .name = "regex", .module = regex_mod }, .{ .name = "yaml", .module = yaml_mod } },
         }),
     });
+    unit.setLibCFile(libc_file);
     test_step.dependOn(&b.addRunArtifact(unit).step);
 }
 
