@@ -20,9 +20,10 @@ Mandatory arguments to long options are mandatory for short options too.
   -l, --link                   hard link files instead of copying
   -L, --dereference            always follow symbolic links in SOURCE
   -n, --no-clobber             (deprecated) do not overwrite an existing file
-                                 and do not fail; overrides a previous -i
-                                 or -u. Equivalent to --update=none.
-                                 See also --update
+                                 and do not fail
+ (overrides a -u or 
+                                 previous -i option). See also --update; 
+                                 equivalent to --update=none.
   -P, --no-dereference         never follow symbolic links in SOURCE
   -p                           same as --preserve=mode,ownership,timestamps
       --preserve[=ATTR_LIST]   preserve the specified attributes

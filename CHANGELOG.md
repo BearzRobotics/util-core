@@ -3,7 +3,7 @@
 ## 0.6.1
 
 - Redox: builds and runs through relibc (`-Dtarget=x86_64-redox -Dlibc=FILE`); `time`, `mkfifo` and `mknod` report relibc's gaps as errors. See `docs/portability.md`.
-- Documentation: every option of the built-in help is now in its manual page (an OPTION REFERENCE section on `cp`, `mv`, `ls`, `dir`, `vdir`, `grep`, `sort`, `diff`, `sdiff`, `pr`, `ptx`, `tree`, ...), `locate` lists all its options, the library has a section 3 page, `cp --help` text for `-n` was repaired.
+- Documentation: every option of the built-in help is now in its manual page (an OPTION REFERENCE section on `cp`, `mv`, `ls`, `dir`, `vdir`, `grep`, `sort`, `diff`, `sdiff`, `pr`, `ptx`, `tree`, ...), `locate` lists all its options, the library has a section 3 page.
 
 ## 0.6.0
 
