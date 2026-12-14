@@ -144,6 +144,7 @@ See docs/compatibility/time.md for details.
 
 # LIMITATIONS
 
+- On Redox `time` refuses to report: relibc's `getrusage()` is a stub, so it prints an error rather than zero figures.
 - GNU time ignores SIGINT and SIGQUIT while it waits; we do not.
 - The average memory sizes of the format are always 0.
 - Hardware counters need Linux and permission.

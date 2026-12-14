@@ -49,6 +49,7 @@ See docs/compatibility/mkfifo.md for details.
 
 # LIMITATIONS
 
+- On Redox `mkfifo` fails with an error saying relibc's `mknodat()` creates only regular files.
 - `--help` omits the "GNU coreutils online help" footer.
 
 # SEE ALSO

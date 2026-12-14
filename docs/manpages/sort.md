@@ -68,6 +68,103 @@ Writes the sorted concatenation of all FILEs to standard output. With no FILE, o
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 
+# OPTION REFERENCE
+
+Every option as `sort --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-b, --ignore-leading-blanks
+: ignore leading blanks
+
+-d, --dictionary-order
+: consider only blanks and alphanumeric characters
+
+-f, --ignore-case
+: fold lower case to upper case characters
+
+-g, --general-numeric-sort
+: compare according to general numerical value
+
+-i, --ignore-nonprinting
+: consider only printable characters
+
+-M, --month-sort
+: compare (unknown) < 'JAN' < ... < 'DEC'
+
+-h, --human-numeric-sort
+: compare human readable numbers (e.g., 2K 1G)
+
+-n, --numeric-sort
+: compare according to string numerical value
+
+-R, --random-sort
+: shuffle, but group identical keys
+
+--random-source=FILE
+: get random bytes from FILE
+
+-r, --reverse
+: reverse the result of comparisons
+
+--sort=WORD
+: sort according to WORD: general-numeric -g, human-numeric -h, month -M, numeric -n, random -R, version -V
+
+-V, --version-sort
+: natural sort of (version) numbers within text
+
+--batch-size=NMERGE
+: merge at most NMERGE inputs at once
+
+-c, --check, --check=diagnose-first
+: check for sorted input; do not sort
+
+-C, --check=quiet, --check=silent
+: like -c, but do not report first bad line
+
+--compress-program=PROG
+: compress temporaries with PROG; decompress them with PROG -d
+
+--debug
+: annotate the part of the line used to sort, and warn about questionable usage to stderr
+
+--files0-from=F
+: read input from the files specified by NUL-terminated names in file F; If F is - then read names from standard input
+
+-k, --key=KEYDEF
+: sort via a key; KEYDEF gives location and type
+
+-m, --merge
+: merge already sorted files; do not sort
+
+-o, --output=FILE
+: write result to FILE instead of standard output
+
+-s, --stable
+: stabilize sort by disabling last-resort comparison
+
+-S, --buffer-size=SIZE
+: use SIZE for main memory buffer
+
+-t, --field-separator=SEP
+: use SEP instead of non-blank to blank transition
+
+-T, --temporary-directory=DIR
+: use DIR for temporaries, not $TMPDIR or /tmp; multiple options specify multiple directories
+
+--parallel=N
+: change the number of sorts run concurrently to N
+
+-u, --unique
+: output only the first of lines with equal keys; with -c, check for strict ordering
+
+-z, --zero-terminated
+: line delimiter is NUL, not newline
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

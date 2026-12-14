@@ -34,8 +34,14 @@ Find files by name in a prebuilt database.
 -e, -E, --existing, --non-existing
 : Only print entries that still exist (or no longer exist).
 
--S, --statistics, -0, --null, -p, --print, -H, -P, -L, -m, -s
-: Statistics, NUL separators, follow/nofollow for -e, accepted compatibility options.
+-S, --statistics, -0, --null, -p, --print
+: Print database statistics; separate names with NUL instead of newline; `-p` (--print) prints the names as well as the count (`-c`) or statistics (`-S`).
+
+-L, --follow, -P, -H, --nofollow
+: With `-e`, follow symbolic links when checking that an entry still exists (`-L`, --follow; the default), or not (`-P`, `-H`, --nofollow).
+
+-m, --mmap, -s, --stdio
+: Accepted for compatibility with other locate implementations; they select how the database is read in those programs and have no effect here.
 
 --max-database-age D
 : Warning threshold for old databases.

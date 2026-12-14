@@ -43,6 +43,49 @@ Print the resolved absolute file name.
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 
+# OPTION REFERENCE
+
+Every option as `realpath --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-E, --canonicalize
+: all but the last component must exist (default)
+
+-e, --canonicalize-existing
+: all components of the path must exist
+
+-m, --canonicalize-missing
+: no path components need exist or be a directory
+
+-L, --logical
+: resolve '..' components before symlinks
+
+-P, --physical
+: resolve symlinks as encountered (default)
+
+-q, --quiet
+: suppress most error messages
+
+--relative-to=DIR
+: print the resolved path relative to DIR
+
+--relative-base=DIR
+: print absolute paths unless paths below DIR
+
+-s, --strip, --no-symlinks
+: don't expand symlinks
+
+-z, --zero
+: end each output line with NUL, not newline
+
+--json
+: print one JSON object per name (not in GNU)
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

@@ -31,6 +31,67 @@ Produce a permuted index of file contents.
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 
+# OPTION REFERENCE
+
+Every option as `ptx --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-A, --auto-reference
+: output automatically generated references
+
+-G, --traditional
+: behave more like System V 'ptx'
+
+-F, --flag-truncation=STRING
+: use STRING for flagging line truncations. The default is '/'
+
+-M, --macro-name=STRING
+: macro name to use instead of 'xx'
+
+-O, --format=roff
+: generate output as roff directives
+
+-R, --right-side-refs
+: put references at right, not counted in -w
+
+-S, --sentence-regexp=REGEXP
+: for end of lines or end of sentences
+
+-T, --format=tex
+: generate output as TeX directives
+
+-W, --word-regexp=REGEXP
+: use REGEXP to match each keyword
+
+-b, --break-file=FILE
+: word break characters in this FILE
+
+-f, --ignore-case
+: fold lower case to upper case for sorting
+
+-g, --gap-size=NUMBER
+: gap size in columns between output fields
+
+-i, --ignore-file=FILE
+: read ignore word list from FILE
+
+-o, --only-file=FILE
+: read only word list from this FILE
+
+-r, --references
+: first field of each line is a reference
+
+-t, --typeset-mode
+: - not implemented -
+
+-w, --width=NUMBER
+: output width in columns, reference excluded
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

@@ -46,6 +46,73 @@ At each group of differences sdiff prints `%` and reads a command from standard 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 
+# OPTION REFERENCE
+
+Every option as `sdiff --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-o, --output=FILE
+: operate interactively, sending output to FILE
+
+-i, --ignore-case
+: consider upper- and lower-case to be the same
+
+-E, --ignore-tab-expansion
+: ignore changes due to tab expansion
+
+-Z, --ignore-trailing-space
+: ignore white space at line end
+
+-b, --ignore-space-change
+: ignore changes in the amount of white space
+
+-W, --ignore-all-space
+: ignore all white space
+
+-B, --ignore-blank-lines
+: ignore changes whose lines are all blank
+
+-I, --ignore-matching-lines=RE
+: ignore changes all whose lines match RE
+
+--strip-trailing-cr
+: strip trailing carriage return on input
+
+-a, --text
+: treat all files as text
+
+-w, --width=NUM
+: output at most NUM (default 130) print columns
+
+-l, --left-column
+: output only the left column of common lines
+
+-s, --suppress-common-lines
+: do not output common lines
+
+-t, --expand-tabs
+: expand tabs to spaces in output
+
+--tabsize=NUM
+: tab stops at every NUM (default 8) print columns
+
+-d, --minimal
+: try hard to find a smaller set of changes
+
+-H, --speed-large-files
+: assume large files, many scattered small changes
+
+--diff-program=PROGRAM
+: use PROGRAM to compare files
+
+--json
+: print the aligned rows as JSON (not in GNU)
+
+--help
+: display this help and exit
+
+-v, --version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

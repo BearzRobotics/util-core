@@ -124,6 +124,7 @@ pub fn build(b: *std.Build) void {
         if (mode != .standalone) {
             b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("docs/manpages/util-core.md"), .{ .custom = "share/man/man1" }, "util-core.1.md").step);
         }
+        b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("docs/manpages/util-core-library.md"), .{ .custom = "share/man/man3" }, "util-core-library.3.md").step);
     }
 
     // Fuzz tests (src/fuzz/, decision 0007): ordinary tests driven by our own mutation

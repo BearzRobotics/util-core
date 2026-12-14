@@ -48,6 +48,76 @@ Copy files and set attributes.
 - A symbolic link put in place of an installed file or a created directory
   before install sets its mode, owner or times is not followed.
 
+# OPTION REFERENCE
+
+Every option as `install --help` lists it, with its long names. Descriptions follow the built-in help.
+
+--backup[=CONTROL]
+: make a backup of each existing destination file
+
+-b
+: like --backup but does not accept an argument
+
+-c
+: (ignored)
+
+-C, --compare
+: compare content of source and destination files, and if no change to content, ownership, and permissions, do not modify the destination at all
+
+-d, --directory
+: treat all arguments as directory names; create all components of the specified directories
+
+-D
+: create all leading components of DEST except the last, or all components of --target-directory, then copy SOURCE to DEST
+
+--debug
+: explain how a file is copied.  Implies -v
+
+-g, --group=GROUP
+: set group ownership, instead of process' current group
+
+-m, --mode=MODE
+: set permission mode (as in chmod), instead of rwxr-xr-x
+
+-o, --owner=OWNER
+: set ownership (super-user only)
+
+-p, --preserve-timestamps
+: apply access/modification times of SOURCE files to corresponding destination files
+
+-s, --strip
+: strip symbol tables
+
+--strip-program=PROGRAM
+: program used to strip binaries
+
+-S, --suffix=SUFFIX
+: override the usual backup suffix
+
+-t, --target-directory=DIRECTORY
+: copy all SOURCE arguments into DIRECTORY
+
+-T, --no-target-directory
+: treat DEST as a normal file
+
+-v, --verbose
+: print the name of each created file or directory
+
+--preserve-context
+: preserve SELinux security context
+
+-Z
+: set SELinux security context of destination file and each created directory to default type
+
+--context[=CTX]
+: like -Z, or if CTX is specified then set the SELinux or SMACK security context to CTX
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

@@ -31,6 +31,37 @@ INTEGER, /REGEXP/[OFFSET], %REGEXP%[OFFSET], {N}, {*}
 --help, --version
 : Print help or version and exit.
 
+# OPTION REFERENCE
+
+Every option as `csplit --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-b, --suffix-format=FORMAT
+: use sprintf FORMAT instead of %02d
+
+-f, --prefix=PREFIX
+: use PREFIX instead of 'xx'
+
+-k, --keep-files
+: do not remove output files on errors
+
+--suppress-matched
+: suppress the lines matching PATTERN
+
+-n, --digits=DIGITS
+: use specified number of digits instead of 2
+
+-s, --quiet, --silent
+: do not print counts of output file sizes
+
+-z, --elide-empty-files
+: suppress empty output files
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

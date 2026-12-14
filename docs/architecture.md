@@ -163,10 +163,14 @@ FFI:
 
 `build.zig` exports a `util_core` module (root `src/lib.zig`) for dependants:
 `dep.module("util_core")`. It re-exports `cli` (the `Context` every command
-takes), the command registry (`commands.get("echo")(ctx)`), shared modules
+takes; the command frontends and registry `commands.zig` are GPL and are not part
+of the module), shared modules
 (`getopt`, `tz`, `strftime`, `datetime`, `fmt_float`, `posixre`, `hash`,
 `mode`, `json`, `fileinfo`, `fsusage`, `diskusage`, `wordcount`, `dateinfo`,
-`digestinfo`) and one library per command from `src/lib/`. A command's library
+`digestinfo`, `jsonin`) and one library per command from `src/lib/`. A command's library
 takes explicit options, allocator and writers; dependants such as dkman rely on
 these signatures, so change them by adding. The module imports the `regex`
 package, which the build wires in.
+
+See `docs/manpages/util-core-library.md` (installed as `util-core-library.3.md`) for
+the conventions every command library follows.

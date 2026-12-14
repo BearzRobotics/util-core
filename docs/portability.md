@@ -16,6 +16,7 @@ failure status; it never silently succeeds. WASI is not supported.
 | x86_64-windows | yes | yes | `test/test_windows_wine.sh` (191 cases, a smoke test) under wine; `test/test_windows_vm.sh` on Windows 11, see "Known to fail on Windows" |
 | aarch64-windows | yes | no | compiled only |
 | aarch64-macos, x86_64-macos | yes | no | compiled only; no Mac was available. The libc code in `src/sys/other.zig` is unexecuted |
+| x86_64-redox (relibc) | yes, with `-Dlibc=FILE` | yes | not in a released version; see "Redox" below. `zig build test` passes (unit tests, run on the host); the `test/test_*.sh` suites have not been run on Redox |
 
 ### Known to fail on Windows
 
@@ -57,8 +58,32 @@ zig build -Dtarget=aarch64-macos  -Doptimize=ReleaseSmall -Dmode=multicall
 zig build -Dtarget=x86_64-windows -Dcommands=cat,ls,cp -Dmode=standalone   # quick iteration
 ```
 
+`-Dlibc=FILE` names a Zig libc installation file for the target. It is needed for libc-only targets such as Redox and applies to the target artifacts only, not to the host-side build script.
+
+```
+zig build -Dtarget=x86_64-redox -Dlibc=/path/to/redox-libc.txt -Dmode=multicall
+```
+
 `-Dman=false` skips the manual pages. Nothing in `build.zig` depends on the
 host.
+
+### Redox
+
+Redox is reached through the libc backend in `src/sys/other.zig` on top of relibc.
+The sources recognise it by `@tagName(builtin.os.tag)`, so they still build with a
+Zig that has no `.redox` tag. Differences from Linux:
+
+- `time` fails with an error: relibc's `getrusage()` is a stub, so the figures
+  would be invented zeros.
+- `mkfifo` and `mknod` fail with an error: relibc's `mknodat()` creates only
+  regular files.
+- `timeout` polls for the child (no kqueue, pidfd, signalfd or `waitid`), so it
+  checks on a timer rather than being woken by the kernel.
+- No file birth time is read on Redox; the libc backend has none to offer.
+- Owner and group names (`ls -l`, `stat`) come from Redox's `;`-separated passwd and
+  group files.
+- `df` uses `statvfs` instead of `statfs`; the CPU count (`nproc`) comes from
+  `sysconf`.
 
 ## What works where
 

@@ -101,6 +101,7 @@ is untested.
 | Windows x86_64 | yes (portable zip) | cases compared with Linux on Windows 11, far fewer than on Linux (see `docs/portability.md`) |
 | Windows aarch64 | yes (portable zip) | compiled only, never run |
 | macOS x86_64, aarch64 | no | compile-checked in CI only |
+| Redox x86_64 | no | built with `-Dlibc=FILE` through relibc; unreleased; unit tests only, no shell suites yet (`docs/portability.md`) |
 
 macOS builds from source (`zig build`, or `-Dtarget=aarch64-macos` from another host) and is
 compile-checked in CI, but no prebuilt binaries are provided because no maintainer owns a Mac.

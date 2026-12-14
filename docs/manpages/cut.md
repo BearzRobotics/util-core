@@ -53,6 +53,49 @@ cut - remove sections from each line of files
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 
+# OPTION REFERENCE
+
+Every option as `cut --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-b, --bytes=LIST
+: select only these bytes
+
+-c, --characters=LIST
+: select only these characters
+
+-d, --delimiter=DELIM
+: use DELIM instead of TAB for field delimiter
+
+-f, --fields=LIST
+: select only these fields; also print any line that contains no delimiter character, unless the -s option is specified
+
+-F LIST
+: like -f, but also implies -w and -O ' '
+
+-n, --no-partial
+: (ignored: characters are bytes)
+
+--complement
+: complement the set of selected bytes, characters or fields
+
+-s, --only-delimited
+: do not print lines not containing delimiters
+
+-O, --output-delimiter=STRING
+: use STRING as the output delimiter the default is to use the input delimiter
+
+-w, --whitespace-delimited[=trimmed]
+: use a run of blanks as the field delimiter; with 'trimmed', ignore those at both ends
+
+-z, --zero-terminated
+: line delimiter is NUL, not newline
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

@@ -34,6 +34,40 @@ Print the value of a symbolic link or a canonical file name.
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
 
+# OPTION REFERENCE
+
+Every option as `readlink --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-f, --canonicalize
+: canonicalize by following every symlink in every component of the given name recursively; all but the last component must exist
+
+-e, --canonicalize-existing
+: canonicalize by following every symlink in every component of the given name recursively, all components must exist
+
+-m, --canonicalize-missing
+: canonicalize by following every symlink in every component of the given name recursively, without requirements on components existence
+
+-n, --no-newline
+: do not output the trailing delimiter
+
+-q, --quiet, -s, --silent
+: suppress most error messages (on by default)
+
+-v, --verbose
+: report error messages
+
+-z, --zero
+: end each output line with NUL, not newline
+
+--json
+: print one JSON object per name (not in GNU)
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

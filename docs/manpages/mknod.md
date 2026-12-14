@@ -48,6 +48,7 @@ See docs/compatibility/mknod.md for details.
 
 # LIMITATIONS
 
+- On Redox `mknod` fails with an error saying relibc's `mknodat()` creates only regular files.
 - Creating block/character devices needs privilege that the development account lacks, so those paths were verified only down to the "Operation not permitted" diagnostic.
 - `--help` omits the "GNU coreutils online help" footer.
 

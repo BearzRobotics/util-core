@@ -31,6 +31,28 @@ Shrink or extend the size of files.
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU. A `path` containing U+FFFD with no `path_bytes` is refused.
 
+# OPTION REFERENCE
+
+Every option as `truncate --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-c, --no-create
+: do not create any files
+
+-o, --io-blocks
+: treat SIZE as number of IO blocks instead of bytes
+
+-r, --reference=RFILE
+: base size on RFILE
+
+-s, --size=SIZE
+: set or adjust the file size by SIZE bytes
+
+--help
+: display this help and exit
+
+--version
+: output version information and exit
+
 # EXIT STATUS
 
 | Status | Meaning |

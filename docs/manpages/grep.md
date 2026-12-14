@@ -122,6 +122,214 @@ Diagnostics are clearer than GNU's where GNU is silent or uninformative (decisio
 - `--decompress` problems: damaged data and unsupported formats are named.
 - An invalid `--bool` query, `--type` name or `--sort` key says what is wrong; GNU has no such options.
 
+# OPTION REFERENCE
+
+Every option as `grep --help` lists it, with its long names. Descriptions follow the built-in help.
+
+-E, --extended-regexp
+: PATTERNS are extended regular expressions
+
+-F, --fixed-strings
+: PATTERNS are strings
+
+-G, --basic-regexp
+: PATTERNS are basic regular expressions
+
+-P, --perl-regexp
+: PATTERNS are Perl regular expressions
+
+-e, --regexp=PATTERNS
+: use PATTERNS for matching
+
+-f, --file=FILE
+: take PATTERNS from FILE
+
+-i, --ignore-case
+: ignore case distinctions in patterns and data
+
+--no-ignore-case
+: do not ignore case distinctions (default)
+
+-w, --word-regexp
+: match only whole words
+
+-x, --line-regexp
+: match only whole lines
+
+-z, --null-data
+: a data line ends in 0 byte, not newline
+
+--smart-case
+: ignore case unless a pattern has an uppercase letter (not in GNU)
+
+--and=PATTERN, --andnot=PATTERN, --not=PATTERN
+: boolean query terms (not in GNU)
+
+--bool
+: PATTERN is a Boolean query: A B, A|B, -A, (A B) (not in GNU)
+
+-s, --no-messages
+: suppress error messages
+
+-v, --invert-match
+: select non-matching lines
+
+-V, --version
+: display version information and exit
+
+--help
+: display this help text and exit
+
+--json
+: print results as JSON Lines (ripgrep schema) (not in GNU)
+
+--stats
+: print search statistics after the results (not in GNU)
+
+--decompress
+: search inside gzip, zlib, xz and zstd files (not in GNU)
+
+--mmap
+: accepted and ignored (FreeBSD) (not in GNU)
+
+-m, --max-count=NUM
+: stop after NUM selected lines
+
+-b, --byte-offset
+: print the byte offset with output lines
+
+-n, --line-number
+: print line number with output lines
+
+--line-buffered
+: flush output on every line
+
+-H, --with-filename
+: print file name with output lines
+
+-h, --no-filename
+: suppress the file name prefix on output
+
+--label=LABEL
+: use LABEL as the standard input file name prefix
+
+-o, --only-matching
+: show only nonempty parts of lines that match
+
+-q, --quiet, --silent
+: suppress all normal output
+
+--binary-files=TYPE
+: assume that binary files are TYPE; TYPE is 'binary', 'text', or 'without-match'
+
+-a, --text
+: equivalent to --binary-files=text
+
+-I
+: equivalent to --binary-files=without-match
+
+-d, --directories=ACTION
+: how to handle directories; ACTION is 'read', 'recurse', or 'skip'
+
+-D, --devices=ACTION
+: how to handle devices, FIFOs and sockets; ACTION is 'read' or 'skip'
+
+-r, --recursive
+: like --directories=recurse
+
+-R, --dereference-recursive
+: likewise, but follow all symlinks
+
+--include=GLOB
+: search only files that match GLOB (a file pattern)
+
+--exclude=GLOB
+: skip files that match GLOB
+
+--exclude-from=FILE
+: skip files that match any file pattern from FILE
+
+--exclude-dir=GLOB
+: skip directories that match GLOB
+
+-L, --files-without-match
+: print only names of FILEs with no selected lines
+
+-l, --files-with-matches
+: print only names of FILEs with selected lines
+
+-c, --count
+: print only a count of selected lines per FILE
+
+-T, --initial-tab
+: make tabs line up (if needed)
+
+-Z, --null
+: print 0 byte after FILE name
+
+--count-matches
+: print the number of matches per FILE, not lines (not in GNU)
+
+--replace=TEXT
+: replace each match with TEXT ($1, ${name}) (not in GNU)
+
+--max-columns=NUM
+: omit lines longer than NUM bytes (not in GNU)
+
+--max-columns-preview
+: show the start of omitted lines (not in GNU)
+
+--glob=GLOB
+: include FILEs matching GLOB; '!GLOB' excludes (not in GNU)
+
+--type=NAME, --type-not=NAME
+: search only (or not) files of a type (not in GNU)
+
+--type-list
+: list the built-in file types and exit (not in GNU)
+
+--hidden, --no-hidden
+: search (default) or skip hidden files with -r (not in GNU)
+
+--ignore-vcs
+: with -r, honour .gitignore and .ignore files (not in GNU)
+
+--no-ignore
+: do not honour ignore files (default) (not in GNU)
+
+--sort=KEY, --sortr=KEY
+: order files with -r: path, modified, accessed, created, size (not in GNU)
+
+--include-dir=GLOB
+: with -r, search only directories matching GLOB (not in GNU)
+
+-O, -p, -S
+: with -r: follow links on the command line only, never, or all (not in GNU)
+
+-B, --before-context=NUM
+: print NUM lines of leading context
+
+-A, --after-context=NUM
+: print NUM lines of trailing context
+
+-C, --context=NUM
+: print NUM lines of output context
+
+-NUM
+: same as --context=NUM
+
+--group-separator=SEP
+: print SEP on line between matches with context
+
+--no-group-separator
+: do not print separator for matches with context
+
+--color[=WHEN], --colour[=WHEN]
+: use markers to highlight the matching strings; WHEN is 'always', 'never', or 'auto'
+
+-U, --binary
+: do not strip CR characters at EOL (MSDOS/Windows)
+
 # EXIT STATUS
 
 | Status | Meaning |

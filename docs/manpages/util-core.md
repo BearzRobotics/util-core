@@ -47,4 +47,4 @@ Install links so the commands can be used by name:
 
 # SEE ALSO
 
-The page of each command; `docs/decisions/0004-library-first-architecture.md` for the library layout.
+The page of each command; util-core-library(3) for the Zig library; `docs/decisions/0004-library-first-architecture.md` for the library layout.
