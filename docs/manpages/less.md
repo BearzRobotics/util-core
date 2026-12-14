@@ -4,14 +4,26 @@ less - page a file or a stream on the terminal
 
 # SYNOPSIS
 
-    less [OPTION]... [FILE]...
+    less [OPTION]... [+COMMAND]... [FILE]...
+    COMMAND | less [OPTION]...
     less --help | --version
 
 # DESCRIPTION
 
-Show FILE (or standard input, or the name -) one screen at a time, with the keys of less(1). The input is read while it is shown: a pipe can be scrolled, searched and followed while it is still being written, and the process that feeds it is not stopped. When standard output is not a terminal, less copies its input like cat.
+**less** is a pager: it shows text one screen at a time and lets you scroll forward and backward, search, jump to a line or percentage, switch between files, and follow a growing file or pipe. Use it to "read a long file", "page command output", "scroll back through output", "search in a file", "view a log and follow it" (`less +F`). Unlike `more` it can move backward, and it does not read the whole input first: a pipe can be scrolled, searched and followed while it is still being written, and the process that feeds it is not stopped.
 
-It is a small implementation, built into util-core so that paging works on every platform (Windows has no less) without a separate download; `cat` pages through the same code. Long lines wrap at the terminal width. With several files, one is shown at a time. Backspace overstriking, as in manual pages, is shown bold or underlined.
+When standard output is not a terminal (a pipe or a file), less copies its input to standard output unchanged, like `cat`, so `less file | grep x` and scripts that call a pager keep working.
+
+It is a small implementation built into util-core so that paging works on every platform (Windows has no less) without a separate download; `cat` pages through the same code. Long lines wrap at the terminal width. With several files, one is shown at a time. Backspace overstriking, as in manual pages, is shown bold or underlined.
+
+    FILE... / stdin --> read as it arrives --> text buffer (kept in memory)
+                                                  |
+    keys from /dev/tty --> pager commands --> screen (alternate screen)
+    stdout not a tty ----------------------> plain copy to stdout (like cat)
+
+# CONVENTIONS
+
+N is a decimal number. A *count* is a number typed before a key (`50g` goes to line 50, `3j` scrolls three rows). Keys are written `^X` for Control-X and `ESC-x` for Escape then x. `+COMMAND` operands are keys to execute at startup (`+G` starts at the end, `+/text` starts at a match, `+F` follows). `--` ends options.
 
 # OPTIONS
 
@@ -59,6 +71,39 @@ It is a small implementation, built into util-core so that paging works on every
 
 A `+COMMAND` argument, and the `LESS` variable (options with or without their dash, and `+commands`), are applied as in less(1).
 
+
+## Option interactions and precedence
+
+* The `LESS` environment variable is applied first, then the command line, so the command line wins.
+* **-E** quits at the first end of file, **-e** the second; **-F** quits at once only if the whole text fits on one screen and prints it like `cat`.
+* **-i** (smart case) is overridden by **-I**; the same letters toggle interactively.
+* **-S** chops long lines; sideways keys (Left, Right) then show the rest.
+* **-R** shows ANSI colours; without it escape sequences are displayed as `^[`.
+* **-o/-O** apply only when the first input is a pipe, not a regular file.
+* Options accepted for compatibility with no effect: `-b -B -c -C -d -D -f -h -k -K -L -n -P -q -Q -u -y --use-color`.
+
+# OPERANDS
+
+FILE
+: File to show; `-` or none means standard input. All inputs are opened before the screen is taken, so a missing file is reported first (`less: nosuch: No such file or directory`) and the rest are still shown. With no FILE and a terminal as standard input: `Missing filename ("less --help" for help)`, exit 1. A directory gives `less: dd: Is a directory`.
+
++COMMAND
+: A key sequence run at startup. `+F` starts following; `+G` the end; `+50` line 50; `+/PATTERN` the first match.
+
+# INPUT
+
+Bytes, interpreted as UTF-8 for width; invalid bytes are shown as `<9B>`, controls U+0080-U+009F as `<U+009B>`. Input is read in the background while you page, so a slow producer does not delay the first screen. The text is kept in memory, so very large streams use memory proportional to their size. With **-o/-O** a copy of what is read from a pipe is written to a log file.
+
+# OUTPUT
+
+Standard output
+: With a terminal on standard output: nothing (the screen is drawn on the terminal's alternate screen and restored on exit, unless **-X**). With output redirected: the input text, concatenated, unchanged.
+
+Standard error
+: `less:` diagnostics. A read error on an input is reported after the pager has left the screen.
+
+Keys are read from the terminal itself (`/dev/tty`, or the console on Windows), so standard input may be a pipe.
+
 # KEYS
 
     Keys (a number typed first gives a count or a line):
@@ -87,11 +132,134 @@ A `+COMMAND` argument, and the `LESS` variable (options with or without their da
 
 A search does not wrap past the end of the file, and stays in the shown file.
 
+
 # FOLLOWING
 
 F goes to the end of the text and shows new data as it arrives, from a pipe or from a file that is still being written, such as a log. All the keys keep working. After scrolling back, the view stays where it is while data continues to be read; G, or scrolling to the end, makes it move with the data again. ^X or ^C stops following and q quits. When several files are given, the last one is followed. A file is followed through the descriptor opened at the start, unless `--follow-name` is given: then a replaced or truncated file is read again from its start, after the text already shown.
 
 Unlike less(1), where no other command works until following is interrupted, scrolling, searching and quitting work while following.
+
+
+# EXIT STATUS
+
+| Status | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | A file could not be opened or read, an option was invalid, or tags (`-t`) were requested. |
+
+# ENVIRONMENT
+
+LESS
+: Options (with or without their dash) and `+commands` applied before the command line.
+
+# FILES
+
+/dev/tty
+: Where keys are read (the console on Windows).
+
+The **-o/-O** log FILE
+: Created exclusively with **-o** (it refuses to overwrite: `FILE: ...; not logging`) and truncated with **-O**.
+
+# SIGNALS
+
+| Signal | Behavior |
+|---|---|
+| SIGHUP, SIGINT, SIGQUIT, SIGTERM | Leave the alternate screen, restore terminal modes, then end. |
+| SIGTSTP | Restore the terminal before stopping; the screen is re-taken on SIGCONT. |
+
+Not applicable on Windows. `^C` while following stops following instead of quitting.
+
+# EXAMPLES
+
+Page a file, and the output of a command:
+
+    less /var/log/syslog
+    ls -lR / 2>/dev/null | less
+
+Start at a match, at the end, or at line 100:
+
+    less +/error app.log
+    less +G app.log
+    less +100 big.txt
+
+Watch a growing log (^X or ^C stops following, q quits):
+
+    less +F /var/log/app.log
+    less --follow-name +F /var/log/app.log      # survive log rotation
+
+Show colours from other programs and keep a line-numbered view:
+
+    git diff --color=always | less -R
+    less -N -S wide.csv
+
+One screen only, quit automatically if the text is short:
+
+    less -F -X notes.txt
+
+Copy a pipe to a log while paging:
+
+    some-command | less -o saved.txt
+
+Non-interactive use (output is not a tty, so less behaves like cat):
+
+    $ less n | head -2
+    one
+    two
+
+With a status line (run `less -M hund`; `hund` holds `seq 1 100`), the bottom row reads `hund lines 1-9/100 6%`, and after `G` it shows `lines 92-100/100 (END)`.
+
+Common keys while paging: `space` next screen, `b` previous, `/word` search, `n` next match, `G` end, `g` start, `q` quit, `h` help.
+
+# DIAGNOSTICS
+
+less: nosuch: No such file or directory
+: A named file is missing or unreadable. Other files are still shown; exit status 1.
+
+less: DIR: Is a directory
+: Directories cannot be paged.
+
+Missing filename ("less --help" for help)
+: Run with no FILE while standard input is a terminal. Name a file or pipe something in. Exit 1.
+
+less: option -j: invalid number 'x'
+: Numeric options (-j, -x, -z, -#, --header...) need decimal numbers. Same form for the other numeric options.
+
+less: unrecognized option '--bogus'
+: Followed by `Try 'less --help' for more information.`; exit 1.
+
+less: tags are not supported
+: **-t** is not implemented.
+
+less: FILE: ...; not logging
+: **-o** could not create the log (it already exists; use **-O**) or the first input is a regular file.
+
+# CAVEATS
+
+* The pager keeps all input in memory.
+* Searching does not wrap past the end of the file and stays in the shown file.
+* Editing (`v`), filtering (`&`), shell escapes (`!`, `|`), tags, lesskey files and `LESSOPEN` are not available.
+* Wide and combining characters are counted as one column each.
+* `-r` is treated as `-R`.
+
+# TROUBLESHOOTING
+
+Text disappears when I quit
+: less draws on the terminal's alternate screen and restores the old screen on exit. Use **-X** to stay on the normal screen so the text remains visible; `less -FX` also quits at once when the text fits.
+
+Colours show as `^[[31m`
+: Pass **-R**: `cmd --color=always | less -R`.
+
+`less` prints everything and exits
+: Standard output is not a terminal (a pipe or file), so it acts like `cat`.
+
+Keys do nothing while following
+: Press `^X` or `^C` to stop following; scrolling, searching and quitting work while following.
+
+Log rotation breaks `less +F`
+: Use `--follow-name` so a replaced file is reopened.
+
+Weird `<9B>` characters
+: The file has bytes that are not valid UTF-8; they are shown in hex rather than sent to the terminal.
 
 # DIFFERENCES FROM GNU
 
@@ -100,20 +268,10 @@ Unlike less(1), where no other command works until following is interrupted, scr
 - A negative `-j` counts from the bottom, as documented; GNU less 668 left such results at the top when tried.
 - `-r` is the same as `-R`. `-P` prompts are ignored, and the prompts are worded differently.
 
-# EXIT STATUS
 
-| Status | Meaning |
-|---|---|
-| 0 | Success. |
-| 1 | A file could not be opened, or a usage error. |
+# SEE ALSO
 
-# ENVIRONMENT
-
-`LESS`: options and `+commands` applied before those of the command line.
-
-# STANDARD STREAMS
-
-A hang-up, interrupt, quit or termination signal leaves the screen and restores the terminal modes before it ends the program; SIGTSTP does so before it stops it, and both are taken again when it goes on (not on Windows). The screen is drawn on the alternate screen of the terminal; the keys are read from the terminal itself (`/dev/tty`, or the console on Windows), so standard input may be a pipe.
+more(1), cat(1), head(1), tail(1), man(1), grep(1), docs/compatibility/less.md
 
 # COMPATIBILITY
 
@@ -129,10 +287,7 @@ One deliberate difference: scrolling, searching and quitting work while followin
 - The text is kept in memory.
 - Windows: console input and sizing are compile-checked only.
 
-# SEE ALSO
-
-cat(1), docs/compatibility/less.md
 
 # VERSION
 
-This manual describes util-core 0.6.2.
+This manual describes util-core 0.6.3.

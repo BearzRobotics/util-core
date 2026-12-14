@@ -125,6 +125,27 @@ base encoders share `baseenc`.
 Not in the module (GPL): the command frontends and registry, and the `fmt`,
 `ptx` and diff-family libraries.
 
+# EXAMPLES: THE SMALL COMMANDS
+
+Pure string helpers take and return slices (the result borrows from the input):
+
+    uc.basename.baseName("/usr/include/stdio.h", ".h")   // "stdio"
+    uc.dirname.dirName("/usr/bin/")                       // "/usr"
+    uc.sleep.parseInterval("1m")                          // 60.0 (seconds), null if invalid
+    uc.timeout.parseDuration("1.5")                       // 1_500_000_000 (ns), null if invalid
+
+Commands that print take a writer; their `Options` default to the program's behaviour:
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const env: uc.common.Env = .{ .io = io, .gpa = gpa };
+    _ = try uc.seq.run(env, .{ .separator = "," }, &.{"3"}, &aw.writer, uc.seq.Observer.none);
+    // aw.written() == "1,2,3\n"
+    _ = try uc.printf.run(env, "%s=%d\n", &.{ "a", "1" }, &aw.writer, uc.printf.Observer.none);
+    try uc.nproc.run(env, .{ .ignore = 1 }, &aw.writer);  // count - 1, at least 1
+
+`uc.expr.eval` returns a `Value` (owns its memory; call `deinit`) with `text` and `isNull()` (exit status 1 case). `uc.test_cmd.evaluate(env, tokens, .{}, observer)` returns a bool or `error.Syntax`; `uc.factor.run` and `uc.factor.runReader` print factorisations and report invalid or too-hard numbers through the observer. Process-wide actions stay in the program wrappers: the library never replaces the process or changes signal handling. For `nice`, `nohup`, `env` and `stdbuf` it provides the parts that can be computed without side effects, such as `uc.nice.parseAdjustment`, `uc.nice.targetNice`, `uc.nohup.plan` and `uc.stdbuf.environment`, and the wrapper performs the `exec`.
+
 # STABILITY
 
 Dependants such as dkman rely on these signatures. Within a 0.x release line
@@ -153,3 +174,7 @@ LGPL-2.1-or-later WITH Simple-Library-Usage-exception (`LICENSE.LGPL`). See
 # SEE ALSO
 
 util-core(1), docs/architecture.md, docs/decisions/0004-library-first-architecture.md
+
+# VERSION
+
+This manual describes util-core 0.6.3.

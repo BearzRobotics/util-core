@@ -11,6 +11,20 @@ vdir - list directory contents verbosely
 
 List directory contents verbosely.
 
+`vdir` is `ls` with a fixed starting format: `ls -l -b`. It always prints the long listing (type, permissions, link count, owner, group, size, time, name), also into a pipe or a file, and names are always written with C-style backslash escapes (`nl\nname`, `sp\ ace`), so the output is the same on a terminal and in a pipe and a name can never contain a raw newline or control character. Every other option of `ls(1)` is accepted and means the same thing; an explicit format option (`-1`, `-l`, `-C`, `-x`, `-m`, `--format=WORD`) or `--quoting-style=WORD` given on the command line overrides the starting format. `dir(1)` is the sibling program.
+
+Because the escapes are applied by default, `vdir` is a better choice than `ls` for listings that are captured by scripts or logs: no terminal-dependent quoting, no `?` substitution.
+
+```text
+  vdir [OPTION]... [FILE]...
+     |
+     +--> behaves as: ls -l -b [OPTION]... [FILE]...
+                            ^^^^^^^^^^^
+                            your options come after and win
+```
+
+See `ls(1)` for the full per-option description, for the long format columns, sorting rules, time styles, colour, JSON output and the environment variables LS_COLORS, COLUMNS, TABSIZE, TIME_STYLE, QUOTING_STYLE, LS_BLOCK_SIZE, BLOCK_SIZE, TZ. They apply unchanged to `vdir`. The differences are only the three defaults above; in particular the terminal-only behaviour of `ls` (columns, `shell-escape` quoting, `?` for control characters) is not used.
+
 # OPTIONS
 
 (all ls options)
@@ -24,6 +38,71 @@ List directory contents verbosely.
 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
+
+# OPERANDS
+
+FILE
+: Files or directories, as for `ls`. No operand means the current directory. Files are shown first, then each directory under a `NAME:` heading when more than one operand or `-R` is used. A name that starts with `-` needs `--` or `./`. `-` is a file called `-`, not standard input.
+
+# OUTPUT
+
+Standard output
+: The listing, one line per file after a `total N` line (blocks). Names are escaped; the layout is identical on a terminal and in a pipe.
+
+Standard error
+: Diagnostics prefixed `vdir: `.
+
+--json (not in GNU vdir) writes the same JSON as `ls --json`, and **--json-in** reads such records; both override the layout.
+
+# EXAMPLES
+
+All of these were run.
+
+    vdir
+    total 28
+    -rw-rw-r-- 1 dakota dakota    6 Mar  5  2024 a.txt
+    -rwxrwxr-x 1 dakota dakota 5000 Dec 10 01:02 b.bin
+
+Columns instead (same as `dir`):
+
+    vdir -C
+
+A directory itself, not its content:
+
+    vdir -d sub
+    drwxrwxr-x 1 dakota dakota 4 Dec 13 23:27 sub
+
+Biggest first, human sizes, ISO times:
+
+    vdir -Sh --time-style=long-iso
+
+Names with spaces and newlines are escaped, never raw:
+
+    vdir 'sp ace'
+
+# DIAGNOSTICS
+
+vdir: cannot access 'nonexist': No such file or directory
+: An operand does not exist. The others are still listed; status 2.
+
+vdir: cannot open directory 'DIR': Permission denied
+: The directory cannot be read. Status 2 (1 for a subdirectory under `-R`).
+
+vdir: invalid option -- 'z'
+: Unknown option, followed by `Try 'vdir --help' for more information.` Status 2.
+
+Other messages (bad `--sort`/`--time-style` value, `invalid line width`, `--dired and --zero are incompatible`) are the ones of `ls(1)` with the program name `vdir`.
+
+# TROUBLESHOOTING
+
+Names show backslashes
+: That is the default quoting (`escape`). Use `--quoting-style=literal` (or `-N`) for raw names, or `-q` for `?`.
+
+Output is not in columns / not long
+: A later `-1` or `-l` (or `--format=...`) overrides the starting format.
+
+No colours
+: `vdir` does not enable colour by itself; add `--color=auto` or `--color=always`.
 
 # OPTION REFERENCE
 
@@ -223,7 +302,7 @@ Every option as `vdir --help` lists it, with its long names. Descriptions follow
 
 # ENVIRONMENT
 
-none (locale variables are ignored; behaviour is that of the C locale)
+The same as `ls(1)`: LS_COLORS, TERM, COLORTERM, COLUMNS, TABSIZE, QUOTING_STYLE (overrides the escape default), TIME_STYLE, LS_BLOCK_SIZE, BLOCK_SIZE, BLOCKSIZE, POSIXLY_CORRECT, TZ. Locale variables only decide whether names are treated as UTF-8.
 
 # STANDARD STREAMS
 
@@ -241,9 +320,9 @@ See docs/compatibility/vdir.md for details.
 
 # SEE ALSO
 
-docs/compatibility/vdir.md, docs/architecture.md
+ls(1), dir(1), dircolors(1), find(1), stat(1), docs/compatibility/vdir.md
 
 # VERSION
 
-This manual describes util-core 0.6.2.
+This manual describes util-core 0.6.3.
 

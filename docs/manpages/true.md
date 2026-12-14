@@ -1,34 +1,85 @@
 # NAME
 
-true - do nothing, successfully
+true - do nothing, successfully (always exit with status 0)
 
 # SYNOPSIS
 
     true [IGNORED]...
-    true --help | --version
+    true --help
+    true --version
 
 # DESCRIPTION
 
-Exit with status 0. All arguments are ignored, except that a sole --help or --version prints a short text to standard output (still exiting 0).
+**true** does nothing and exits with status 0, which shell conditionals read as "success". It exists so scripts have a command that always succeeds: an infinite loop condition (`while true`), a placeholder body for an `if` or function, or the success side of `command || true` when a failure must be tolerated.
+
+Every argument is ignored, including arguments that look like options. The only exceptions are a **--help** or **--version** that is the one and only argument. Most shells have a built-in `true`; the program documented here is what runs when you call it by path (`/usr/bin/true`), through `env`, `xargs`, `find -exec`, `timeout`, `nohup` or `nice`, which cannot run shell built-ins.
 
 # OPTIONS
 
 --help
-: Print usage to standard output and exit 0. Only recognised as the sole argument.
+: Print a two-line usage text to standard output and exit 0. Recognised only when it is the sole argument; `true --help x` prints nothing.
 
 --version
-: Print version to standard output and exit 0. Only recognised as the sole argument.
+: Print version and licence information to standard output and exit 0. Sole argument only.
+
+Any other argument, including `--`, `-x`, `--bogus` and files that do not exist, is accepted silently and has no effect. There are no abbreviations: `true --ver` does nothing.
+
+# OPERANDS
+
+None are used. They are neither opened, read nor validated.
+
+# OUTPUT
+
+Standard output is empty except for **--help** and **--version**. Nothing is ever written to standard input and nothing is read from it. Standard error is used only for the write-error diagnostic below.
 
 # EXIT STATUS
 
 | Status | Meaning |
 |---|---|
-| 0 | Always. |
+| 0 | Always, including after **--help** and **--version**. |
+| 1 | Only if **--help** or **--version** output cannot be written, for example `true --help >/dev/full`. |
 
+# ENVIRONMENT
 
-# STANDARD STREAMS
+No environment variable is consulted.
 
-Normal output goes to standard output; diagnostics go to standard error prefixed with the command name.
+# EXAMPLES
+
+Loop forever until interrupted (the built-in is normally used here, this form works wherever only programs are allowed):
+
+    while /usr/bin/true; do date; sleep 60; done
+
+Ignore the failure of one command in a script that runs with `set -e`:
+
+    grep -q needle haystack.txt || true
+
+Use as a harmless command for `find`, to test a tree without side effects:
+
+    find . -name '*.tmp' -exec true {} +; echo $?
+
+Arguments are discarded, so this is also a no-op:
+
+    true --no-such-option file1 file2; echo $?     # prints 0
+
+# DIAGNOSTICS
+
+true: write error: No space left on device
+: **--help** or **--version** was asked for but standard output could not be written (here /dev/full). Exit status is 1. This is the only way for **true** to fail. Redirect to a writable file or drop the option.
+
+# TROUBLESHOOTING
+
+"true --help prints nothing."
+: Your shell is running its built-in `true`, which ignores **--help**. Run it by path: `/usr/bin/true --help`, or `command -p true --help` where available. Use `type true` to see which one is used.
+
+"My script treats true as failure."
+: A shell variable or alias named `true` may be shadowing it, or a different `true` is earlier in PATH. Check with `type -a true`.
+
+"true --version exits 0 but false --version exits 1."
+: Intentional; see false(1). Each command returns its own status after printing.
+
+# DIFFERENCES FROM GNU
+
+Help text is shorter than GNU's. Like GNU, only a sole **--help** or **--version** is special and the abbreviations `--hel` and `--vers` are not accepted.
 
 # COMPATIBILITY
 
@@ -43,9 +94,8 @@ See docs/compatibility/true.md for details.
 
 # SEE ALSO
 
-docs/compatibility/true.md, docs/architecture.md
+false(1), yes(1), test(1), env(1), timeout(1), docs/compatibility/true.md
 
 # VERSION
 
-This manual describes util-core 0.6.2.
-
+This manual describes util-core 0.6.3.

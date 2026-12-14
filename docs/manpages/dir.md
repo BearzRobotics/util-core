@@ -11,6 +11,20 @@ dir - list directory contents in columns
 
 List directory contents in columns.
 
+`dir` is `ls` with a fixed starting format: `ls -C -b`. Names are always arranged in columns, even when standard output is a pipe or a file (plain `ls` writes one name per line then), and names are always written with C-style backslash escapes (`nl\nname`, `sp\ ace`), so the output is the same on a terminal and in a pipe and a name can never contain a raw newline or control character. Every other option of `ls(1)` is accepted and means the same thing; an explicit format option (`-1`, `-l`, `-C`, `-x`, `-m`, `--format=WORD`) or `--quoting-style=WORD` given on the command line overrides the starting format. `vdir(1)` is the sibling program.
+
+Because the escapes are applied by default, `dir` is a better choice than `ls` for listings that are captured by scripts or logs: no terminal-dependent quoting, no `?` substitution.
+
+```text
+  dir [OPTION]... [FILE]...
+     |
+     +--> behaves as: ls -C -b [OPTION]... [FILE]...
+                            ^^^^^^^^^^^
+                            your options come after and win
+```
+
+See `ls(1)` for the full per-option description, for the long format columns, sorting rules, time styles, colour, JSON output and the environment variables LS_COLORS, COLUMNS, TABSIZE, TIME_STYLE, QUOTING_STYLE, LS_BLOCK_SIZE, BLOCK_SIZE, TZ. They apply unchanged to `dir`. The differences are only the three defaults above; in particular the terminal-only behaviour of `ls` (columns, `shell-escape` quoting, `?` for control characters) is not used.
+
 # OPTIONS
 
 (all ls options)
@@ -24,6 +38,73 @@ List directory contents in columns.
 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU.
+
+# OPERANDS
+
+FILE
+: Files or directories, as for `ls`. No operand means the current directory. Files are shown first, then each directory under a `NAME:` heading when more than one operand or `-R` is used. A name that starts with `-` needs `--` or `./`. `-` is a file called `-`, not standard input.
+
+# OUTPUT
+
+Standard output
+: The listing, columns sized to the terminal width, or to COLUMNS, or 80 when neither is known. Names are escaped; the layout is identical on a terminal and in a pipe.
+
+Standard error
+: Diagnostics prefixed `dir: `.
+
+--json (not in GNU dir) writes the same JSON as `ls --json`, and **--json-in** reads such records; both override the layout.
+
+# EXAMPLES
+
+All of these were run.
+
+    dir
+    a.txt  b.bin  broken  ff  link	lock  nl\nname	sp\ ace  sub
+
+One name per line (also what `ls` does in a pipe):
+
+    dir -1
+
+Long listing from `dir`, same as `vdir`:
+
+    dir -l
+
+Narrow output with a chosen width:
+
+    dir -w 20
+
+Quote with double quotes instead of backslashes:
+
+    dir -Q a.txt 'sp ace'
+    "a.txt"  "sp ace"
+
+Colours (only written when asked for, even on a terminal use --color=auto):
+
+    dir --color=always | less -R
+
+# DIAGNOSTICS
+
+dir: cannot access 'nonexist': No such file or directory
+: An operand does not exist. The others are still listed; status 2.
+
+dir: cannot open directory 'DIR': Permission denied
+: The directory cannot be read. Status 2 (1 for a subdirectory under `-R`).
+
+dir: invalid option -- 'z'
+: Unknown option, followed by `Try 'dir --help' for more information.` Status 2.
+
+Other messages (bad `--sort`/`--time-style` value, `invalid line width`, `--dired and --zero are incompatible`) are the ones of `ls(1)` with the program name `dir`.
+
+# TROUBLESHOOTING
+
+Names show backslashes
+: That is the default quoting (`escape`). Use `--quoting-style=literal` (or `-N`) for raw names, or `-q` for `?`.
+
+Output is not in columns / not long
+: A later `-1` or `-l` (or `--format=...`) overrides the starting format.
+
+No colours
+: `dir` does not enable colour by itself; add `--color=auto` or `--color=always`.
 
 # OPTION REFERENCE
 
@@ -223,7 +304,7 @@ Every option as `dir --help` lists it, with its long names. Descriptions follow 
 
 # ENVIRONMENT
 
-none (locale variables are ignored; behaviour is that of the C locale)
+The same as `ls(1)`: LS_COLORS, TERM, COLORTERM, COLUMNS, TABSIZE, QUOTING_STYLE (overrides the escape default), TIME_STYLE, LS_BLOCK_SIZE, BLOCK_SIZE, BLOCKSIZE, POSIXLY_CORRECT, TZ. Locale variables only decide whether names are treated as UTF-8.
 
 # STANDARD STREAMS
 
@@ -241,9 +322,9 @@ See docs/compatibility/dir.md for details.
 
 # SEE ALSO
 
-docs/compatibility/dir.md, docs/architecture.md
+ls(1), vdir(1), dircolors(1), find(1), stat(1), docs/compatibility/dir.md
 
 # VERSION
 
-This manual describes util-core 0.6.2.
+This manual describes util-core 0.6.3.
 

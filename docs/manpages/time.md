@@ -12,6 +12,16 @@ time - run a command and report the resources it used
 
 Run COMMAND, wait for it, and print how long it took and what it used: user and system CPU time, elapsed time, maximum resident memory, page faults, context switches and block I/O. The report goes to standard error (or to a file with **-o**). The exit status is the command's own.
 
+**time** is useful to find out how long a command really takes, whether it is CPU-bound ("user" and "sys" time) or waiting ("elapsed" much larger than user plus sys), how much memory it needed (peak resident set), and how much it paged or did block I/O. The numbers come from the operating system's accounting of the command and all its waited-for children (`wait4`/`getrusage`), so they cover a whole pipeline run through `sh -c`. This is a program, not the shell keyword `time`: bash's `time` prints a different layout and can time pipelines, while `/usr/bin/time` (and this) takes options such as **-f** and **-o**, and also works from `env`, `xargs` or `make`. The command is started as a child, its standard streams are passed straight through, and the exit status of the command is returned.
+
+```text
+ time [options] COMMAND ARGS
+   |-- fork/exec COMMAND ----------> runs (stdin/stdout/stderr inherited)
+   |-- wait, then read the child's resource usage
+   `-- report --> stderr  (or -o FILE; --json: one JSON object)
+       exit status: COMMAND's own (125/126/127 for time-level failures)
+```
+
 With **--bench** the program is a small benchmarking tool: every operand is a command line that is run many times with its output discarded, and the result is a table of mean and spread, range and outliers per measurement, with each later command compared against the first.
 
 # OPTIONS
@@ -134,7 +144,122 @@ NO_COLOR, TERM
 
 # STANDARD STREAMS
 
-The report goes to standard error unless **-o** is used; the command's own standard streams are passed through. In benchmark mode the table goes to standard output and the commands' streams are discarded.
+The report goes to standard error unless **-o** is used; the command's own standard streams are passed through, so the report can be interleaved with the command's own stderr output (redirect with `-o` to keep them apart). Standard input is inherited by the command and not read by time. In benchmark mode the table goes to standard output and the commands' streams are discarded (see **--bench-output** and **--input**).
+
+# EXAMPLES
+
+Default report (the numbers vary):
+
+    $ time sleep 0.2
+    0.00user 0.00system 0:00.20elapsed 0%CPU (0avgtext+0avgdata 280maxresident)k
+    0inputs+0outputs (0major+35minor)pagefaults 0swaps
+
+POSIX layout, one measurement per line, easy to parse:
+
+    $ time -p sleep 0.1
+    real 0.10
+    user 0.00
+    sys 0.00
+
+Only what you need, in your own format:
+
+    $ time -f '%e s, %M KB, exit %x' true
+    0.00 s, 184 KB, exit 0
+    $ time -f '%C took %e seconds' echo hi
+    hi
+    echo hi took 0.00 seconds
+
+Keep the report out of the way of the command's own stderr:
+
+    time -o timing.txt make
+    time -a -o timing.txt -p ./step2           # append
+
+Exit status is the command's, plus a note unless **-q**:
+
+    $ time sh -c 'exit 3'; echo $?
+    Command exited with non-zero status 3
+    0.00user 0.00system 0:00.00elapsed 43%CPU (0avgtext+0avgdata 1892maxresident)k
+    0inputs+0outputs (0major+78minor)pagefaults 0swaps
+    3
+    $ time -q sh -c 'exit 3' 2>/dev/null; echo $?
+    3
+
+Killed by a signal: `Command terminated by signal 15` is printed and the status is 143:
+
+    time sh -c 'kill -TERM $$'; echo $?
+
+Default format from the environment, JSON for scripts:
+
+    TIME='%e secs' time true
+    time --json -q ./job 2> report.json
+
+Compare two commands (needs no command-line quoting beyond the shell's):
+
+    time --bench --runs=20 'sort big.txt' 'sort -u big.txt'
+    time --bench --parameter-scan=n:1:4 --runs=5 'seq {n}'
+    time --bench --export-json=out.json --runs=10 'gzip -c file' 'zstd -c file'
+
+# DIAGNOSTICS
+
+time: missing program to run
+: No COMMAND was given. Status 125.
+
+time: invalid option -- 'x'
+: Unknown option. Option parsing stops at the first operand, so options for COMMAND belong after it. Status 125.
+
+time: cannot run nonexist: No such file or directory
+: COMMAND not found (status 127); a file that is not executable gives `Permission denied` (status 126). The report is still printed, with `?%CPU` and zeros, after the line `Command exited with non-zero status 127`.
+
+time: /nonexistent/x: No such file or directory
+: **-o** file cannot be opened. Status 125; COMMAND is not run.
+
+time: --json cannot be combined with -f, -p or -v
+: Choose one report format. Status 125.
+
+time: this option only works with --bench
+: A benchmark-only option (for example `--duration`, `--runs`) was used in normal mode. Add **--bench**. Status 125.
+
+error: Benchmark 1 command 'false' failed with exit code 1:
+: In benchmark mode a run failed. The command's captured standard error follows between rules. Add **--allow-failures** to measure failing commands. Status 1.
+
+Command exited with non-zero status N / Command terminated by signal N
+: Informational, not an error of time itself (hidden by **-q**).
+
+# TROUBLESHOOTING
+
+"The numbers show 0.00 for everything."
+: The command was shorter than the clock tick (10 ms) of the user/sys accounting. Use a longer command, or **--bench**, which measures wall time in nanoseconds with many runs.
+
+"Where is the report? I redirected stdout."
+: The report is on standard error; use `2>file` or `-o file`.
+
+"The shell keyword time printed something else."
+: In bash, `time cmd` is the keyword. Run `command time cmd`, `\time cmd` or `/usr/bin/time cmd` to get the program.
+
+"Elapsed is much larger than user + system."
+: The command waited (I/O, sleeping, network, other processes). Look at the context switches (`%w`) and `%I`/`%O`.
+
+"The maximum resident memory is bigger than expected."
+: `%M` is the peak of the child as the kernel reports it; it includes the process between fork and exec, so tiny programs never report less than some hundred KB.
+
+"Counters (cpu_cycles ...) are missing from --bench."
+: The kernel forbids them (perf_event_paranoid) or the machine is a virtual one. Lower `/proc/sys/kernel/perf_event_paranoid` as root or select rows with `--metrics=time`.
+
+"Benchmark runs are noisy."
+: Use `--warmup=3`, `--runs=30`, pin CPU frequency, close other programs, and compare means with their delta intervals, not single values.
+
+"I want to benchmark a shell pipeline."
+: A command line is split into words, not interpreted by a shell. Use `--shell=sh` (it runs each command as `sh -c COMMAND`) or quote it yourself: `time --bench 'sh -c "a | b"'`.
+
+"time -v shows more fields than I expect."
+: `-v` prints all measurements, one per line, in GNU's verbose layout.
+
+"time --duration=1 true fails."
+: Benchmark options need **--bench**.
+
+# CAVEATS
+
+The command is waited for with a child-resource query, so only children that the command itself waits for are included. A daemon started by the command and left running is not counted. A report line written by the command to stderr can be interleaved with time's report; use **-o**.
 
 # COMPATIBILITY
 
@@ -154,8 +279,8 @@ See docs/compatibility/time.md for details.
 
 # SEE ALSO
 
-timeout(1), docs/compatibility/time.md
+timeout(1), nice(1), env(1), getrusage(2), wait4(2), perf(1), docs/compatibility/time.md
 
 # VERSION
 
-This manual describes util-core 0.6.2.
+This manual describes util-core 0.6.3.

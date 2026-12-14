@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3
+
+- Documentation: every command's manual page rewritten as a full offline reference: per-option semantics, operands, input and output behavior, exit statuses, environment, DIAGNOSTICS and TROUBLESHOOTING with the real messages, examples run against the binaries, and diagrams. Several wrong statements corrected (environment variables read by ls, grep, printf and others; `sed --debug`; `mkdir -m +t`; `base64` options). No code changes.
+
 ## 0.6.2
 
 (0.6.1 was tagged but never released: its CI failed on a help-text difference. 0.6.2 is the same content with that fixed.)
