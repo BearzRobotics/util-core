@@ -86,5 +86,5 @@ docs/compatibility/locate.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.6.1.
+This manual describes util-core 0.6.2.
 
