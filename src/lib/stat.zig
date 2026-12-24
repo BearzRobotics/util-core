@@ -403,10 +403,24 @@ const Printer = struct {
     }
 
     /// %m: the highest directory still on the file's device.
-    fn mountPoint(p: *Printer, spec: Spec, subject: Subject, st: sys.FileStat) Allocator.Error!void {
-        var full = p.fullName(subject.name, st.isLink()) catch |e| {
+    fn mountPoint(p: *Printer, spec: Spec, subject: Subject, given: sys.FileStat) Allocator.Error!void {
+        var name = subject.name;
+        var st = given;
+        // As GNU: with -L, a link to anything but a directory is placed where
+        // the link is, not where its target is.
+        if (!windows and p.options.follow and !st.isDir()) {
+            var err: sys.E = .SUCCESS;
+            if (sys.fileStat(name, false, &err)) |own| if (own.isLink()) {
+                const dir = std.fs.path.dirname(name) orelse ".";
+                if (sys.fileStat(dir, true, &err)) |above| {
+                    name = dir;
+                    st = above;
+                }
+            };
+        }
+        var full = p.fullName(name, st.isLink()) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
-            p.fail(.{ .cannot_canonicalize = subject.name });
+            p.fail(.{ .cannot_canonicalize = name });
             return outString(&p.out, spec, "?");
         };
         // Windows gives no device numbers to compare.

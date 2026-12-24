@@ -120,13 +120,7 @@ done
 for f in procdir dangling dlnk; do
     run_cmp "-L %m $f"       -L -c '%m %n' "$f"
 done
-# With -L we answer for the target. GNU, for a target that is not a
-# directory, answers for the directory of the link, so it is not compared.
-if [ "$("$BIN_DIR/stat" -L -c %m proclink)" = /proc ]; then
-    PASS=$((PASS + 1)); echo "PASS -L %m of a link to a file is the target's"
-else
-    FAIL=$((FAIL + 1)); echo "FAIL -L %m of a link to a file is the target's"
-fi
+run_cmp "-L %m of a link to a file"  -L -c '%m %n' proclink
 run_cmp "%m trailing slash"  -c '%m' procdir/
 rm -f proclink procdir sub2/deep sub2link; rmdir sub2
 
@@ -166,6 +160,11 @@ touch -d @-100000000000000000 ancient 2>/dev/null && run_cmp "year out of range"
 # %N keeps printable characters in a UTF-8 locale
 touch 'é 日本' "$(printf 'bad\377é')"
 CMP_LOCALE=C.UTF-8 run_cmp "UTF-8 %N" -c %N 'é 日本' "$(printf 'bad\377é')"
+
+printf "\n[ %%m with -L on a link ]\n"
+run_tree "-L %m of a link to a file elsewhere"  'ln -s /proc/version pv; ln -s pv pvv; ln -s /dev/null nl' -L -c '%n %m' pv pvv nl
+run_tree "-L %m of a link to a directory"       'ln -s /proc pd' -L -c '%n %m' pd
+run_tree "-L %m of /proc/self/exe"              ':' -L -c %m /proc/self/exe
 
 print_summary
 [ "$FAIL" -eq 0 ]
