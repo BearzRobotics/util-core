@@ -52,7 +52,7 @@ out=$(ours --json -a bin1 bin2)
 check "-a makes text" false "$(echo "$out" | jq -r .binary)"
 ours --json -y o n >/dev/null 2>&1; check "--json -y refused" 2 $?
 ours --json -T o n >/dev/null 2>&1; check "--json -T refused" 2 $?
-check "--help lists --json" 1 "$(ours --help | grep -c -e '--json.*(not in GNU)')"
+check "--help lists --json" 1 "$(ours --help | grep -c -e '^ *--json.*(not in GNU)')"
 out=$(ours --j o n); check "--j abbreviation" diff "$(echo "$out" | jq -r .kind)"
 
 printf "\n[ Directories ]\n"

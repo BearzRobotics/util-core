@@ -29,6 +29,6 @@ check "right_only row" 'g' "$(echo "$out" | jq -r '.rows[] | select(.marker=="ri
 ours --json i1 i1 >/dev/null; check "identical status" 0 $?
 ours --json -o out i1 i2 >/dev/null 2>&1; check "--json -o refused" 2 $?
 ours --json -t i1 i2 >/dev/null 2>&1; check "--json -t refused" 2 $?
-check "--help lists --json" 1 "$(ours --help | grep -c -e '--json.*(not in GNU)')"
+check "--help lists --json" 1 "$(ours --help | grep -c -e '^ *--json.*(not in GNU)')"
 print_summary
 [ "$FAIL" -eq 0 ]
