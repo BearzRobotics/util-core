@@ -23,6 +23,7 @@ const localedata = @import("../localedata.zig");
 const tzmod = @import("../tz.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
+const quotearg = @import("../quotearg.zig");
 const fileinfo = @import("../fileinfo.zig");
 const datetime = @import("../datetime.zig");
 const quote = @import("../quote.zig");
@@ -87,10 +88,16 @@ pub const Confirm = struct {
 /// The "quote" GNU find uses in its messages: single quotes with C escapes,
 /// or curly quotes in a UTF-8 locale.
 pub fn quoteMsg(gpa: std.mem.Allocator, text: []const u8, utf8: bool) std.mem.Allocator.Error![]const u8 {
-    const plain = try std.fmt.allocPrint(gpa, "{f}", .{fu.quoteC(text)});
-    if (!utf8) return plain;
-    defer gpa.free(plain);
-    return std.fmt.allocPrint(gpa, "\u{2018}{s}\u{2019}", .{plain[1 .. plain.len - 1]});
+    if (!utf8) return std.fmt.allocPrint(gpa, "{f}", .{fu.quoteC(text)});
+    // As GNU: printable characters stay, the closing mark is escaped.
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try quotearg.quoteIn(&out, gpa, text, if (builtin.os.tag == .windows) .literal else .escape, null, true);
+    const inner = try std.mem.replaceOwned(u8, gpa, out.items, "\u{2019}", "\\\u{2019}");
+    defer gpa.free(inner);
+    const quoted = try std.fmt.allocPrint(gpa, "\u{2018}{s}\u{2019}", .{inner});
+    out.deinit(gpa);
+    return quoted;
 }
 
 pub const Follow = enum {
@@ -121,6 +128,9 @@ pub const Settings = struct {
 };
 
 pub const CompileOptions = struct {
+    /// The starting points, when known: a -path pattern that names one of
+    /// them is not warned about for ending in a slash.
+    starts: []const []const u8 = &.{},
     /// -H / -L / -P given before the start points.
     follow: Follow = .physical,
 
@@ -324,6 +334,16 @@ const Cmp = enum { lt, eq, gt };
 
 /// "+n", "-n" or "n" as the numeric tests take it.
 const Num = struct { cmp: Cmp, n: u64 };
+/// The count of a time test, which may be a fraction.
+const TimeNum = struct { cmp: Cmp, n: f64 };
+
+/// `count` units in nanoseconds, kept well inside what an i128 holds.
+fn nanosOf(count: f64, unit: i128) i128 {
+    const x = count * @as(f64, @floatFromInt(unit));
+    if (x >= 1e36) return 1_000_000_000_000_000_000_000_000_000_000_000_000;
+    if (x <= -1e36) return -1_000_000_000_000_000_000_000_000_000_000_000_000;
+    return @intFromFloat(x);
+}
 
 fn cmpI(op: Cmp, value: anytype, wanted: anytype) bool {
     return switch (op) {
@@ -417,6 +437,9 @@ const DirId = struct {
 };
 
 const Directive = struct {
+    /// "+" and " ", which only the signed numbers (%d, %S) heed.
+    plus: bool = false,
+    space: bool = false,
     left: bool = false,
     zero: bool = false,
     alternate: bool = false,
@@ -448,7 +471,7 @@ const Node = union(enum) {
     type_in: u64,
     xtype_in: u64,
     size: struct { num: Num, unit: u64 },
-    perm: struct { kind: enum { exact, all, any }, bits: u32 },
+    perm: struct { kind: enum { exact, all, any }, bits: u32, dir_bits: u32 },
     owner_is: u64,
     group_is: u64,
     uid: Num,
@@ -458,8 +481,8 @@ const Node = union(enum) {
     no_user,
     no_group,
     newer: struct { which: Stamp, than: i128 },
-    age: struct { which: Stamp, num: Num, minutes: bool, origin: i128 },
-    used: Num,
+    age: struct { which: Stamp, num: TimeNum, minutes: bool, origin: i128 },
+    used: TimeNum,
     same_file: DirId,
     empty,
     fstype: []const u8,
@@ -577,8 +600,9 @@ const Parser = struct {
     follow: Follow,
     syntax: RegexSyntax = .emacs,
     daystart: bool = false,
-    /// The last test seen, for the hint about an unquoted pattern.
-    last_test: ?[]const u8 = null,
+    /// The predicate or operator before this one, for the hint about an
+    /// unquoted pattern.
+    last_token: ?[]const u8 = null,
     has_action: bool = false,
     explicit_depth: bool = false,
     has_prune: bool = false,
@@ -669,9 +693,14 @@ const Parser = struct {
             } else {
                 try p.operand(level, try p.primary(tok));
             }
+            p.last_token = tok;
         }
         const level = &stack.items[stack.items.len - 1];
-        if (level.pending) |op| return p.fail("expected an expression after '{s}'", .{op});
+        if (level.pending) |op| {
+            // GNU says less once there is an action.
+            if (p.has_action) return p.fail("invalid expression", .{});
+            return p.fail("expected an expression after '{s}'", .{op});
+        }
         if (stack.items.len > 1) {
             if (std.mem.eql(u8, p.args[p.args.len - 1], "("))
                 return p.fail("invalid expression; expected to find a ')' but didn't see one. Perhaps you need an extra predicate after '('", .{});
@@ -707,7 +736,8 @@ const Parser = struct {
     fn primary(p: *Parser, tok: []const u8) Failed!*const Node {
         if (tok.len == 0 or tok[0] != '-') {
             const first = try std.fmt.allocPrint(p.a, "paths must precede expression: `{s}'", .{tok});
-            if (p.options.no_starts) if (p.last_test) |t| {
+            var err: sys.E = .SUCCESS;
+            if (p.last_token) |t| if (tok.len > 0 and sys.fileStat(tok, true, &err) != null) {
                 return p.failLines(&.{ first, try std.fmt.allocPrint(p.a, "possible unquoted pattern after predicate `{s}'?", .{t}) });
             };
             return p.failLines(&.{first});
@@ -790,9 +820,7 @@ const Parser = struct {
                 return p.command(tok, word);
             },
             else => {
-                const n = try p.testNode(tok, word);
-                p.last_test = tok;
-                return n;
+                return p.testNode(tok, word);
             },
         }
         return p.node(.yes);
@@ -814,12 +842,19 @@ const Parser = struct {
         const st = p.st;
         switch (word) {
             .name, .iname => return p.node(.{ .name = try p.glob(v, word == .iname) }),
-            .path, .wholename => return p.node(.{ .whole_path = try p.glob(v, false) }),
-            .ipath, .iwholename => return p.node(.{ .whole_path = try p.glob(v, true) }),
+            .path, .wholename, .ipath, .iwholename => {
+                if (std.mem.endsWith(u8, v, "/")) {
+                    const start = for (p.options.starts) |a| {
+                        if (std.mem.eql(u8, a, v)) break true;
+                    } else false;
+                    if (!start) st.observer.emit(.{ .warning = try std.fmt.allocPrint(p.a, "warning: {s} {s} will not match anything because it ends with /.", .{ tok, v }) });
+                }
+                return p.node(.{ .whole_path = try p.glob(v, word == .ipath or word == .iwholename) });
+            },
             .lname, .ilname => return p.node(.{ .link_name = try p.glob(v, word == .ilname) }),
             .regex, .iregex => {
                 var failure: fu.RegexFailure = .{ .text = "" };
-                const re = fu.compileRegex(p.a, v, p.syntax, word == .iregex, true, &failure) catch |e| switch (e) {
+                const re = fu.compileRegexIn(p.a, v, p.syntax, word == .iregex, true, p.options.utf8, &failure) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.BadRegex => return p.fail("failed to compile regular expression '{s}': {s}", .{ v, failure.text }),
                 };
@@ -849,8 +884,7 @@ const Parser = struct {
             },
             .uid, .gid, .links, .inum => {
                 const num = p.number(v) catch |e| switch (e) {
-                    error.Overflow => return p.badArgument(v, tok),
-                    error.NotANumber => return p.fail("non-numeric argument to {s}: {s}", .{ tok, try p.quoted(v) }),
+                    error.Overflow, error.NotANumber => return p.fail("non-numeric argument to {s}: {s}", .{ tok, try p.quoted(v) }),
                 };
                 return p.node(switch (word) {
                     .uid => .{ .uid = num },
@@ -860,7 +894,8 @@ const Parser = struct {
                 });
             },
             .atime, .ctime, .mtime, .amin, .cmin, .mmin => {
-                const num = p.number(v) catch return p.badArgument(v, tok);
+                const num = timeValue(v) orelse return p.badArgument(v, tok);
+                if (std.math.isNan(num.n)) return p.notANumber();
                 return p.node(.{ .age = .{
                     .which = switch (tok[1]) {
                         'a' => .access,
@@ -874,8 +909,9 @@ const Parser = struct {
             },
             .used => {
                 const rest = if (v.len > 0 and (v[0] == '+' or v[0] == '-')) v[1..] else v;
-                if (rest.len == 0 or !std.ascii.isDigit(rest[0])) return p.fail("Invalid argument {s} to -used", .{v});
-                const num = p.number(v) catch return p.badArgument(v, tok);
+                if (rest.len == 0) return p.fail("Invalid argument {s} to -used", .{v});
+                const num = timeValue(v) orelse return p.fail("Invalid argument {s} to -used", .{v});
+                if (std.math.isNan(num.n)) return p.notANumber();
                 return p.node(.{ .used = num });
             },
             .newer, .anewer, .cnewer => {
@@ -906,7 +942,8 @@ const Parser = struct {
     fn depthValue(p: *Parser, tok: []const u8) Failed!i64 {
         const v = try p.argument(tok);
         if (allDigits(v)) {
-            if (std.fmt.parseInt(i64, v, 10)) |n| return n else |_| {}
+            if (std.fmt.parseInt(i32, v, 10)) |n| return n else |_| {}
+            return p.fail("{s}: Numerical result out of range", .{v});
         }
         return p.fail("Expected a positive decimal integer argument to {s}, but got {s}", .{ tok, try p.quoted(v) });
     }
@@ -919,8 +956,25 @@ const Parser = struct {
             rest = v[1..];
         }
         if (!allDigits(rest)) return error.NotANumber;
-        const n = std.fmt.parseInt(i64, rest, 10) catch return error.Overflow;
+        const n = std.fmt.parseInt(u64, rest, 10) catch return error.Overflow;
         return .{ .cmp = cmp, .n = @intCast(n) };
+    }
+
+    fn notANumber(p: *Parser) Failed {
+        return p.fail("invalid not-a-number argument: `nan'", .{});
+    }
+
+    /// The argument of a time test: a sign and a number as `strtod` reads it.
+    fn timeValue(v: []const u8) ?TimeNum {
+        var rest = v;
+        var cmp: Cmp = .eq;
+        if (v.len > 0 and (v[0] == '+' or v[0] == '-')) {
+            cmp = if (v[0] == '+') .gt else .lt;
+            rest = v[1..];
+        }
+        rest = std.mem.trimStart(u8, rest, " \t\n\x0b\x0c\r");
+        if (std.mem.indexOfScalar(u8, rest, '_') != null) return null;
+        return .{ .cmp = cmp, .n = std.fmt.parseFloat(f64, rest) catch return null };
     }
 
     fn typeList(p: *Parser, tok: []const u8, v: []const u8) Failed!u64 {
@@ -964,7 +1018,7 @@ const Parser = struct {
                 else => return p.fail("invalid -size type `{c}'", .{v[end]}),
             };
         }
-        const num = p.number(v[0..end]) catch return p.badArgument(v, "-size");
+        const num = p.number(v[0..end]) catch return p.fail("Invalid argument `{s}' to -size", .{v});
         return p.node(.{ .size = .{ .num = num, .unit = unit } });
     }
 
@@ -976,13 +1030,15 @@ const Parser = struct {
             rest = v[1..];
         }
         const old_plus = kind == .exact and rest.len > 1 and rest[0] == '+' and std.ascii.isDigit(rest[1]);
-        // "X" stands for execute permission, whatever the file turns out to be.
-        const bits = (if (old_plus) null else modemod.apply(rest, 0, true, 0)) orelse
+        // "X" means execute permission for directories only (no file has any
+        // to begin with), so the two kinds are asked for different bits.
+        const bits = (if (old_plus) null else modemod.apply(rest, 0, false, 0)) orelse
             return p.fail("invalid mode {s}", .{try p.quoted(v)});
-        if (kind == .any and bits == 0) {
+        const dir_bits = modemod.apply(rest, 0, true, 0) orelse bits;
+        if (kind == .any and bits == 0 and dir_bits == 0) {
             p.st.observer.emit(.{ .warning = try std.fmt.allocPrint(p.a, "warning: you have specified a mode pattern {s} (which is equivalent to /000). The meaning of -perm /000 has now been changed to be consistent with -perm -000; that is, while it used to match no files, it now matches all files.", .{v}) });
         }
-        return p.node(.{ .perm = .{ .kind = kind, .bits = bits } });
+        return p.node(.{ .perm = .{ .kind = kind, .bits = bits, .dir_bits = dir_bits } });
     }
 
     /// The file named by -newer, -samefile and the like.
@@ -1025,7 +1081,6 @@ const Parser = struct {
                 return p.fail("I cannot figure out how to interpret {s} as a date or time", .{try p.quoted(v)});
             break :blk @as(i128, when.sec) * std.time.ns_per_s + when.nsec;
         } else Time.of(try p.reference(v), stamps.of(y)).nanos();
-        p.last_test = tok;
         return p.node(.{ .newer = .{ .which = stamps.of(x), .than = than } });
     }
 
@@ -1154,7 +1209,8 @@ const Parser = struct {
                 '-' => d.left = true,
                 '0' => d.zero = true,
                 '#' => d.alternate = true,
-                '+', ' ' => {},
+                '+' => d.plus = true,
+                ' ' => d.space = true,
                 else => break,
             };
             d.width = scanCount(fmt, &i);
@@ -1170,9 +1226,15 @@ const Parser = struct {
                 continue;
             }
             if (d.ch == 'A' or d.ch == 'C' or d.ch == 'T') {
-                if (i == fmt.len) return p.fail("error: % at end of format string", .{});
+                if (i == fmt.len) {
+                    p.st.observer.emit(.{ .warning = try std.fmt.allocPrint(p.a, "warning: format directive `%{c}' should be followed by another character", .{d.ch}) });
+                    try text.appendSlice(p.a, fmt[from..i]);
+                    continue;
+                }
                 d.sub = fmt[i];
                 i += 1;
+            } else if (std.mem.indexOfScalar(u8, "{[(", d.ch) != null) {
+                return p.fail("error: the format directive `%{c}' is reserved for future use", .{d.ch});
             } else if (std.mem.indexOfScalar(u8, "abcdDfFgGhHiklmMnpPsStuUyYZ", d.ch) == null) {
                 p.st.observer.emit(.{ .warning = try std.fmt.allocPrint(p.a, "warning: unrecognized format directive `%{c}'", .{d.ch}) });
                 try text.appendSlice(p.a, fmt[from..i]);
@@ -1214,11 +1276,20 @@ fn baseOf(path: []const u8) []const u8 {
     return path[start..@min(end + 1, path.len)];
 }
 
+/// What -execdir passes for `path`: "./name", and "/" for the root itself.
+fn inDirName(a: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    const base = baseOf(path);
+    if (base.len == 1 and winpath.isSep(base[0])) return a.dupe(u8, base);
+    return std.fmt.allocPrint(a, "./{s}", .{base});
+}
+
 /// What -printf %h shows: everything before the last component.
 fn dirnameOf(path: []const u8) []const u8 {
     var end = path.len;
     while (end > 0 and winpath.isSep(path[end - 1])) end -= 1;
-    if (winpath.lastSep(path[0..end])) |i| return if (i == 0) path[0..1] else path[0..i];
+    if (end > 1) return if (winpath.lastSep(path[0..end])) |i| path[0..i] else ".";
+    // Slashes only, or one character and slashes ("a//" gives "a/"), which
+    // GNU does not trim.
     if (winpath.lastSep(path)) |i| return path[0..i];
     return ".";
 }
@@ -1256,6 +1327,9 @@ const Current = struct {
     /// A failure to examine the entry has been reported.
     reported: bool = false,
     pruned: bool = false,
+    /// Following the link failed with more than "no such file": nothing is
+    /// known about the entry but its name.
+    broken: bool = false,
 };
 
 /// A directory being walked. Heap-allocated: `level` must not move.
@@ -1385,6 +1459,7 @@ const State = struct {
     /// `pathError` for the current entry, unless it merely vanished and that
     /// is to be ignored.
     fn entryError(st: *State, e: sys.E) void {
+        if (st.cur.broken) return;
         if (st.cur.reported) return;
         st.cur.reported = true;
         if (st.settings.ignore_race and e == .NOENT) return;
@@ -1479,13 +1554,15 @@ const State = struct {
     fn tryStat(st: *State, err: *sys.E) ?FileStat {
         if (st.cur.followed) |s| return s;
         const follow = st.follows();
+        if (st.cur.broken) return null;
         var found = st.examine(follow, err);
         // A link that leads nowhere is looked at itself.
-        if (found == null and follow) found = st.examine(false, err);
+        if (found == null and follow and (st.visitor != null or err.* == .NOENT)) found = st.examine(false, err);
         st.cur.followed = found;
         return found;
     }
 
+    /// Null, with no message, for an entry already given up on (`broken`).
     fn stat(st: *State) ?FileStat {
         var err: sys.E = .SUCCESS;
         return st.tryStat(&err) orelse {
@@ -1584,6 +1661,22 @@ const State = struct {
 
     /// Evaluate the current entry and open it if it is to be descended into.
     fn process(st: *State) Allocator.Error!void {
+        // Under -L or -H a link that cannot be followed is reported. As GNU, a
+        // start point and a loop of links are then left out. A target below a
+        // non-directory leaves the link itself to be tested; after any other
+        // failure only the name is known.
+        if (st.visitor == null and st.follows() and (st.cur.dtype == 0 or st.cur.dtype == 10)) {
+            var err: sys.E = .SUCCESS;
+            if (st.tryStat(&err) == null) {
+                st.entryError(err);
+                if (err == .LOOP or err == .NOENT or st.cur.depth == 0) return;
+                if (err == .NOTDIR) st.cur.followed = st.examine(false, &err);
+                st.cur.broken = st.cur.followed == null;
+                st.cur.reported = true;
+                if (st.cur.depth >= st.settings.mindepth) try st.visit();
+                return;
+            }
+        }
         const mode = st.typeMode() orelse return;
         const is_dir = mode == 0o040000;
         if (is_dir) {
@@ -1731,14 +1824,14 @@ const State = struct {
             .both, .either, .list, .not => unreachable,
             .yes => return true,
             .no => return false,
-            .name => |g| return fnmatch.match(g.pattern, matchName(st.path.items), .{ .casefold = g.fold }),
-            .whole_path => |g| return fnmatch.match(g.pattern, st.path.items, .{ .casefold = g.fold }),
+            .name => |g| return fnmatch.match(g.pattern, matchName(st.path.items), .{ .casefold = g.fold, .utf8 = st.utf8 }),
+            .whole_path => |g| return fnmatch.match(g.pattern, st.path.items, .{ .casefold = g.fold, .utf8 = st.utf8 }),
             .link_name => |g| {
                 if (st.stat() == null) return false;
                 const own = st.lstat() orelse return false;
                 if (!own.isLink()) return false;
                 const target = try st.readLink() orelse return false;
-                return fnmatch.match(g.pattern, target, .{ .casefold = g.fold });
+                return fnmatch.match(g.pattern, target, .{ .casefold = g.fold, .utf8 = st.utf8 });
             },
             .regex => |searcher| return (searcher.find(st.path.items, 0) catch return false) != null,
             .type_in => |mask| {
@@ -1764,7 +1857,7 @@ const State = struct {
             },
             .perm => |t| {
                 const s = st.stat() orelse return false;
-                const want = t.bits;
+                const want = if (s.mode & 0o170000 == 0o040000) t.dir_bits else t.bits;
                 const have = s.mode & 0o7777;
                 return switch (t.kind) {
                     .exact => have == want,
@@ -1787,28 +1880,29 @@ const State = struct {
             .age => |t| {
                 const s = st.stat() orelse return false;
                 const age = t.origin - Time.of(s, t.which).nanos();
-                const n: i128 = t.num.n;
+                const n = nanosOf(t.num.n, if (t.minutes) minute_ns else day_ns);
                 // Minutes are rounded up, days down.
                 if (t.minutes) return switch (t.num.cmp) {
-                    .lt => age < n * minute_ns,
-                    .gt => age > n * minute_ns,
-                    .eq => age > (n - 1) * minute_ns and age <= n * minute_ns,
+                    .lt => age < n,
+                    .gt => age > n,
+                    .eq => age > n - minute_ns and age <= n,
                 };
                 return switch (t.num.cmp) {
-                    .lt => age < n * day_ns,
-                    .gt => age >= (n + 1) * day_ns,
-                    .eq => age >= n * day_ns and age < (n + 1) * day_ns,
+                    // GNU counts the second the limit falls in.
+                    .lt => age < n + std.time.ns_per_s,
+                    .gt => age >= n + day_ns,
+                    .eq => age >= n and age < n + day_ns,
                 };
             },
             .used => |num| {
                 const s = st.stat() orelse return false;
                 const delta = Time.of(s, .access).nanos() - Time.of(s, .change).nanos();
                 if (delta < 0) return false;
-                const n: i128 = num.n;
+                const n = nanosOf(num.n, day_ns);
                 return switch (num.cmp) {
-                    .lt => delta < n * day_ns,
-                    .gt => delta > n * day_ns,
-                    .eq => delta > @max((n - 1) * day_ns, 0) and delta <= n * day_ns,
+                    .lt => delta < n,
+                    .gt => delta > n,
+                    .eq => delta >= n - day_ns and delta < n,
                 };
             },
             .same_file => |id| {
@@ -1931,10 +2025,21 @@ const State = struct {
         var child = subprog.spawn(st.env, .{
             .argv = full,
             .cwd = if (dir) |fd| .{ .dir = .{ .handle = fd } } else .inherit,
-            .stdin = if (quiet_stdin) .ignore else .inherit,
+            // GNU closes it, so that the command cannot take the answers.
+            .stdin = if (quiet_stdin) .close else .inherit,
         }) catch |e| return st.execFailed(argv[0], e);
         const term = child.wait(st.env.io) catch return false;
+        if (term == .signal) st.signalled(argv[0], @intFromEnum(term.signal));
         return term == .exited and term.exited == 0;
+    }
+
+    fn signalled(st: *State, program: []const u8, signal: u32) void {
+        const gpa = st.env.gpa;
+        const name = quoteMsg(gpa, program, st.utf8) catch return;
+        defer gpa.free(name);
+        const text = std.fmt.allocPrint(gpa, "{s} terminated by signal {d}", .{ name, signal }) catch return;
+        defer gpa.free(text);
+        st.observer.emit(.{ .warning = text });
     }
 
     fn execFailed(st: *State, program: []const u8, e: anyerror) bool {
@@ -1954,7 +2059,7 @@ const State = struct {
         if (dir != null and dir.? == sys.invalid_handle) return false;
         if (exec.batched) {
             const a = exec.batch_arena.allocator();
-            const name = if (exec.in_dir) try std.fmt.allocPrint(a, "./{s}", .{baseOf(st.path.items)}) else try a.dupe(u8, st.path.items);
+            const name = if (exec.in_dir) try inDirName(a, st.path.items) else try a.dupe(u8, st.path.items);
             if (dir) |fd| if (exec.batch.items.len == 0) {
                 // The walk will have left the directory when the batch runs.
                 var err: sys.E = .SUCCESS;
@@ -1973,7 +2078,7 @@ const State = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const name = if (exec.in_dir) try std.fmt.allocPrint(a, "./{s}", .{baseOf(st.path.items)}) else st.path.items;
+        const name = if (exec.in_dir) try inDirName(a, st.path.items) else st.path.items;
         const argv = try a.alloc([]const u8, exec.argv.len);
         for (exec.argv, argv) |template, *arg| {
             arg.* = if (std.mem.indexOf(u8, template, "{}") == null) template else try std.mem.replaceOwned(u8, a, template, "{}", name);
@@ -2116,6 +2221,7 @@ const State = struct {
     fn printf(st: *State, out: *Output, pieces: []const Piece) Allocator.Error!void {
         const gpa = st.env.gpa;
         const found = st.stat();
+        if (st.cur.broken) return;
         for (pieces) |piece| switch (piece) {
             .text => |t| try out.buf.appendSlice(gpa, t),
             .flush => st.flush(out),
@@ -2128,15 +2234,26 @@ const State = struct {
                     var buf: [32]u8 = undefined;
                     const prefix: []const u8 = if (d.alternate and d.ch == 'm') "0" else "";
                     const text = if (d.ch == 'd')
-                        std.fmt.bufPrint(&buf, "{d}", .{st.cur.depth}) catch unreachable
+                        std.fmt.bufPrint(&buf, "{s}{d}", .{ signOf(d), @as(u64, @intCast(st.cur.depth)) }) catch unreachable
                     else if (found) |s| blk: {
                         const bits = s.mode & 0o7777;
                         break :blk std.fmt.bufPrint(&buf, "{s}{o}", .{ prefix, bits }) catch unreachable;
                     } else prefix;
-                    try st.pad(out, number, text, fill);
+                    // Zeros go between the sign and the digits.
+                    var from: usize = 0;
+                    if (fill == '0' and d.ch == 'd' and signOf(d).len > 0) {
+                        try out.buf.append(gpa, text[0]);
+                        from = 1;
+                        number.width -|= 1;
+                    }
+                    try st.pad(out, number, text[from..], fill);
                     continue;
                 }
-                try st.pad(out, d, try st.value(out, d, found), ' ');
+                var text = try st.value(out, d, found);
+                var signed: [40]u8 = undefined;
+                if (d.ch == 'S' and text.len > 0)
+                    text = std.fmt.bufPrint(&signed, "{s}{s}", .{ signOf(d), text }) catch text;
+                try st.pad(out, d, text, ' ');
             },
         };
     }
@@ -2191,7 +2308,7 @@ const State = struct {
                 if (own.isLink()) {
                     var err: sys.E = .SUCCESS;
                     letter = if (st.examine(true, &err)) |target| typeLetter(target.mode) else switch (err) {
-                        .NOENT => 'N',
+                        .NOENT, .NOTDIR => 'N',
                         .LOOP => 'L',
                         else => '?',
                     };
@@ -2283,6 +2400,10 @@ const State = struct {
     }
 };
 
+fn signOf(d: Directive) []const u8 {
+    return if (d.plus) "+" else if (d.space) " " else "";
+}
+
 /// %S: allocated bytes over size, to six significant digits.
 fn appendSparseness(gpa: Allocator, list: *std.ArrayList(u8), s: FileStat) Allocator.Error!void {
     if (s.size == 0) return list.append(gpa, '1');
@@ -2320,4 +2441,7 @@ test "baseOf and dirnameOf follow find for trailing slashes" {
     try std.testing.expectEqualStrings("b", baseOf("a/b"));
     try std.testing.expectEqualStrings("a", dirnameOf("a/b"));
     try std.testing.expectEqualStrings(".", dirnameOf("b"));
+    try std.testing.expectEqualStrings(".", dirnameOf("b//"));
+    try std.testing.expectEqualStrings("", dirnameOf("/b"));
+    try std.testing.expectEqualStrings("a", dirnameOf("a/"));
 }

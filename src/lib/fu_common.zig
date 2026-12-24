@@ -93,6 +93,20 @@ pub fn compileRegex(
     anchored: bool,
     failure: *RegexFailure,
 ) error{ OutOfMemory, BadRegex }!*regex.Regex {
+    return compileRegexIn(gpa, pat, syntax, icase, anchored, false, failure);
+}
+
+/// `compileRegex`, and with `utf8` set the pattern and the subjects are read
+/// as UTF-8 characters rather than bytes.
+pub fn compileRegexIn(
+    gpa: std.mem.Allocator,
+    pat: []const u8,
+    syntax: RegexSyntax,
+    icase: bool,
+    anchored: bool,
+    utf8: bool,
+    failure: *RegexFailure,
+) error{ OutOfMemory, BadRegex }!*regex.Regex {
     var conv: []const u8 = pat;
     var ere = false;
     var lenient = false;
@@ -121,7 +135,7 @@ pub fn compileRegex(
             ere = true;
         },
     }
-    const body = posixre.translateOpts(gpa, conv, ere, .{ .icase = icase, .lenient_brace = lenient }) catch {
+    const body = posixre.translateOpts(gpa, conv, ere, .{ .icase = icase, .lenient_brace = lenient, .utf8 = utf8 }) catch {
         failure.text = posixre.diagnoseMode(conv, ere);
         return error.BadRegex;
     };

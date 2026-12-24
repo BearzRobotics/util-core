@@ -175,6 +175,7 @@ pub fn main(ctx: cli.Context) u8 {
     var expr = find.compile(env, args[i..], .{
         .follow = follow,
         .no_starts = starts.items.len == 0,
+        .starts = starts.items,
         .utf8 = ui.utf8,
         .files0_from = true,
     }, observer, &diag) catch |e| switch (e) {

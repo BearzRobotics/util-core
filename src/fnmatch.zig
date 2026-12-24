@@ -3,19 +3,44 @@
 //! negation and POSIX classes, backslash quoting, and FNM_PERIOD. C locale.
 
 const std = @import("std");
+const unicode = @import("unicode.zig");
 
-pub const Flags = struct { period: bool = false, casefold: bool = false };
+/// With `utf8`, a name also matches when it does so read as UTF-8 characters;
+/// byte by byte is tried as well, as GNU find's `-name` does.
+pub const Flags = struct { period: bool = false, casefold: bool = false, utf8: bool = false };
 
-fn other(c: u8) u8 {
-    return if (std.ascii.isUpper(c)) std.ascii.toLower(c) else if (std.ascii.isLower(c)) std.ascii.toUpper(c) else c;
+const Char = struct { c: u21, len: usize };
+
+/// The character at `s[i]`: a byte, or with `utf8` (which `matchIn` gets only
+/// for valid text) a code point.
+fn charAt(s: []const u8, i: usize, utf8: bool) Char {
+    if (!utf8 or s[i] < 0x80) return .{ .c = s[i], .len = 1 };
+    const d = unicode.decode(s, i);
+    return .{ .c = @intCast(d.cp), .len = d.len };
 }
 
-fn ceq(a: u8, b: u8, cf: bool) bool {
-    return a == b or (cf and other(a) == b);
+/// The other case of `c`; only ASCII has one when bytes are matched.
+fn other(c: u21, utf8: bool) u21 {
+    if (c >= 0x80 and !utf8) return c;
+    const lower = unicode.toLower(c);
+    return @intCast(if (lower != c) lower else unicode.toUpper(c));
 }
 
-fn classMatch(name: []const u8, c: u8) ?bool {
+fn ceq(a: u21, b: u21, flags: Flags) bool {
+    return a == b or (flags.casefold and other(a, flags.utf8) == b);
+}
+
+fn classMatch(name: []const u8, wide: u21, utf8: bool) ?bool {
     const eql = std.mem.eql;
+    if (wide >= 0x80 and utf8) {
+        const class = unicode.classFromName(name) orelse return null;
+        for (unicode.classRanges(class)) |r| {
+            if (r[0] <= wide and wide <= r[1]) return true;
+        }
+        return false;
+    }
+    // No byte above ASCII is in a class; 0x80 is in none either.
+    const c: u8 = if (wide < 0x80) @intCast(wide) else 0x80;
     if (eql(u8, name, "alpha")) return std.ascii.isAlphabetic(c);
     if (eql(u8, name, "digit")) return std.ascii.isDigit(c);
     if (eql(u8, name, "alnum")) return std.ascii.isAlphanumeric(c);
@@ -42,7 +67,8 @@ fn never(pattern: []const u8) Bracket {
 /// Parse the bracket expression starting at pattern[start] == '['. Returns
 /// whether `c` matches and the index after the closing ']', or null when the
 /// expression is not terminated (the '[' is then literal).
-fn bracket(pattern: []const u8, start: usize, c: u8, cf: bool) ?Bracket {
+fn bracket(pattern: []const u8, start: usize, c: u21, flags: Flags) ?Bracket {
+    const cf = flags.casefold;
     var i = start + 1;
     var negate = false;
     if (i < pattern.len and (pattern[i] == '!' or pattern[i] == '^')) {
@@ -53,7 +79,7 @@ fn bracket(pattern: []const u8, start: usize, c: u8, cf: bool) ?Bracket {
     var first = true;
     while (true) {
         if (i >= pattern.len) return null;
-        var lo = pattern[i];
+        var lo: u21 = pattern[i];
         if (lo == ']' and !first) {
             i += 1;
             break;
@@ -61,7 +87,7 @@ fn bracket(pattern: []const u8, start: usize, c: u8, cf: bool) ?Bracket {
         first = false;
         if (lo == '[' and i + 1 < pattern.len and pattern[i + 1] == ':') {
             if (std.mem.indexOfPos(u8, pattern, i + 2, ":]")) |e| {
-                if (classMatch(pattern[i + 2 .. e], c)) |m| {
+                if (classMatch(pattern[i + 2 .. e], c, flags.utf8)) |m| {
                     if (m) matched = true;
                     i = e + 2;
                     continue;
@@ -73,7 +99,7 @@ fn bracket(pattern: []const u8, start: usize, c: u8, cf: bool) ?Bracket {
         // only looks for the end of the bracket and gives up.
         if (lo == '[' and i + 1 < pattern.len and pattern[i + 1] == '=') {
             if (i + 4 < pattern.len and pattern[i + 3] == '=' and pattern[i + 4] == ']') {
-                if (ceq(pattern[i + 2], c, cf)) matched = true;
+                if (ceq(pattern[i + 2], c, flags)) matched = true;
                 i += 5;
                 continue;
             }
@@ -91,52 +117,55 @@ fn bracket(pattern: []const u8, start: usize, c: u8, cf: bool) ?Bracket {
             lo = pattern[i + 2];
             i += 5;
         } else {
-            if (lo == '\\' and i + 1 < pattern.len) {
-                i += 1;
-                lo = pattern[i];
-            }
-            i += 1;
+            if (lo == '\\' and i + 1 < pattern.len) i += 1;
+            const ch = charAt(pattern, i, flags.utf8);
+            lo = ch.c;
+            i += ch.len;
         }
         if (i + 1 < pattern.len and pattern[i] == '-' and pattern[i + 1] != ']') {
-            var hi = pattern[i + 1];
+            var hi: u21 = pattern[i + 1];
             if (hi == '[' and i + 2 < pattern.len and pattern[i + 2] == '.') {
                 const end = std.mem.indexOfPos(u8, pattern, i + 3, ".]") orelse return never(pattern);
                 if (end != i + 4) return never(pattern);
                 hi = pattern[i + 3];
                 i += 6;
             } else {
-                i += 2;
-                if (hi == '\\' and i < pattern.len) {
-                    hi = pattern[i];
-                    i += 1;
-                }
+                i += 1;
+                if (hi == '\\' and i + 1 < pattern.len) i += 1;
+                const ch = charAt(pattern, i, flags.utf8);
+                hi = ch.c;
+                i += ch.len;
             }
-            if ((lo <= c and c <= hi) or (cf and lo <= other(c) and other(c) <= hi)) matched = true;
-        } else if (ceq(lo, c, cf)) matched = true;
+            if ((lo <= c and c <= hi) or (cf and lo <= other(c, flags.utf8) and other(c, flags.utf8) <= hi)) matched = true;
+        } else if (ceq(lo, c, flags)) matched = true;
     }
     return .{ .matched = matched != negate, .next = i };
 }
 
-/// Match one pattern element other than '*' (each stands for exactly one byte)
-/// against text[ti]. Returns the index of the next element, or null.
+/// Match one pattern element other than '*' (each stands for exactly one
+/// character) against text[ti]. Returns the index of the next element, or
+/// null.
 fn element(pattern: []const u8, pi: usize, text: []const u8, ti: usize, flags: Flags) ?usize {
     if (ti >= text.len) return null;
-    const c = text[ti];
+    const c = charAt(text, ti, flags.utf8).c;
     // FNM_PERIOD: a leading period is matched only by a period.
     const hidden = flags.period and ti == 0 and c == '.';
     switch (pattern[pi]) {
         '?' => return if (hidden) null else pi + 1,
         '[' => {
-            const b = bracket(pattern, pi, c, flags.casefold) orelse return if (c == '[') pi + 1 else null;
+            const b = bracket(pattern, pi, c, flags) orelse return if (c == '[') pi + 1 else null;
             return if (!hidden and b.matched) b.next else null;
         },
         '\\' => {
             // One that ends the pattern matches nothing, as in glibc.
             if (pi + 1 >= pattern.len) return null;
-            const at = pi + 1;
-            return if (ceq(pattern[at], c, flags.casefold)) at + 1 else null;
+            const literal = charAt(pattern, pi + 1, flags.utf8);
+            return if (ceq(literal.c, c, flags)) pi + 1 + literal.len else null;
         },
-        else => |literal| return if (ceq(literal, c, flags.casefold)) pi + 1 else null,
+        else => {
+            const literal = charAt(pattern, pi, flags.utf8);
+            return if (ceq(literal.c, c, flags)) pi + literal.len else null;
+        },
     }
 }
 
@@ -144,6 +173,14 @@ fn element(pattern: []const u8, pi: usize, text: []const u8, ti: usize, flags: F
 /// every other element takes exactly one byte, so whatever an earlier '*' could
 /// take over is also within reach of the later one.
 pub fn match(pattern: []const u8, text: []const u8, flags: Flags) bool {
+    var bytes = flags;
+    bytes.utf8 = false;
+    if (matchIn(pattern, text, bytes)) return true;
+    return flags.utf8 and std.unicode.utf8ValidateSlice(pattern) and std.unicode.utf8ValidateSlice(text) and
+        matchIn(pattern, text, flags);
+}
+
+fn matchIn(pattern: []const u8, text: []const u8, flags: Flags) bool {
     var pi: usize = 0;
     var ti: usize = 0;
     // Where to resume: the element after the last '*', and the first byte of
@@ -160,14 +197,14 @@ pub fn match(pattern: []const u8, text: []const u8, flags: Flags) bool {
             }
             if (element(pattern, pi, text, ti, flags)) |next| {
                 pi = next;
-                ti += 1;
+                ti += charAt(text, ti, flags.utf8).len;
                 continue;
             }
         }
-        // A mismatch: let the last '*' take one more byte and start over there.
+        // A mismatch: let the last '*' take one more character and start over there.
         const s = &(star orelse return false);
         if (s.ti >= text.len) return false;
-        s.ti += 1;
+        s.ti += charAt(text, s.ti, flags.utf8).len;
         pi = s.pi;
         ti = s.ti;
     }
@@ -181,6 +218,11 @@ test "fnmatch" {
     try t.expect(match(".*", ".a", .{ .period = true }));
     try t.expect(match("[[:digit:]]x", "5x", .{}));
     try t.expect(!match("[!a]", "a", .{}));
+    try t.expect(!match("?", "\u{e9}", .{}));
+    try t.expect(match("?", "\u{e9}", .{ .utf8 = true }));
+    try t.expect(match("??", "\u{e9}", .{ .utf8 = true }));
+    try t.expect(match("\u{c9}", "\u{e9}", .{ .utf8 = true, .casefold = true }));
+    try t.expect(!match("\u{c9}", "\u{e9}", .{ .casefold = true }));
 }
 
 test "fnmatch with many stars" {

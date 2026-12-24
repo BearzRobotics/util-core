@@ -771,4 +771,38 @@ if [ -f "$Z/e/b" ]; then PASS=$((PASS + 1)); echo "PASS empty list deletes nothi
 else FAIL=$((FAIL + 1)); echo "FAIL empty list deletes nothing"; fi
 rm -rf "$Z"
 
+# Differences found by the audit of issue #6.
+printf "\n[ issue 6 ]\n"
+Z="$(mktemp -d)"; cd "$Z" || exit 1
+mkdir -p lp sub/deep t/d; printf 'a\n' > f; : > sub/a.txt; : > 'é'; : > 'É'; : > empty
+ln -s l2 lp/l1; ln -s l1 lp/l2; ln -s f/x nd; touch -h -t 202001020304 f
+for a in "-L lp" "lp -follow -name 'l?'" "-L lp/l1" "-H lp/l1" "lp -printf '%p %y %Y\n'" \
+    "-L nd" "-L . -name nd" "-L . -name nd -type l" "-L . -name nd -type f" "nd -printf '%Y\n'" \
+    "f -printf '%+d|% d|% 010d|%+-5d|% S|%+m|%+s\n'" \
+    "sub/ -maxdepth 0 -printf '%h\n'" "sub// -printf '%h|%p\n'" "/tmp -maxdepth 0 -printf '%h|\n'" "./ -maxdepth 0 -printf '%h\n'" \
+    "f -perm -o+X" "f sub -perm -a+X" ". -perm /u+X" ". -perm u+X" \
+    "/ -maxdepth 0 -execdir echo '{}' ';'" "// -maxdepth 0 -execdir echo '{}' +" \
+    "f -mtime +1.5" "f -mtime -0.5" "f -mtime +-1" "f -mtime ' 1.5'" "f -mmin +0.5" "f -atime -1e3" "f -mtime +inf" "f -mtime nan" "f -mtime 1x" \
+    "f -used 0.5" "f -used 1" "f -used 0" \
+    "f -size 9999999999999999999" "f -size 99999999999999999999" "f -mtime -99999999999999999999" "f -links 99999999999999999999" "f -maxdepth 99999999999999999999" \
+    "-maxdepth 0 -printf '%{\n'" "-maxdepth 0 -printf '%[\n'" "-maxdepth 0 -printf '%-(x'" "-maxdepth 0 -printf 'a%A'" "-maxdepth 0 -printf '%T'" \
+    ". -path ./sub/" ". -iwholename x/" "sub/ -path sub/" \
+    "f -exec sh -c 'kill -9 \$\$' ';'" "f -exec sh -c 'kill -TERM \$\$' '{}' +" \
+    ". -print ," ". -print -a" ". -quit -o" \
+    ". -maxdepth 0 f" "-name é x" ". '(' f" ". -print nosuch"; do
+    eval "fd \"6: \$(printf %s \"\$a\" | tr '\\\\\"\$\`' '.....')\" $a"
+done
+CMP_STDIN="$Z/yes" ; printf 'y\n' > "$Z/yes"
+run_cmp "6: -ok command has no standard input" f -ok readlink /proc/self/fd/0 ';'
+CMP_STDIN=/dev/null
+if make_locales; then
+    for a in "nosuché" ". -name '?'" ". -name '??'" ". -name '[é]'" ". -iname 'é'" ". -name '[!a][!a]'" ". -regex './.'" ". -regex './[é]'" ". -iregex './é'"; do
+        eval "g=\$(LC_ALL=C.UTF-8 gnu $a 2>&1; echo \$?)"; eval "o=\$(LC_ALL=C.UTF-8 ours $a 2>&1; echo \$?)"
+        o=$(printf '%s\n' "$o" | sed 's#^find:#/usr/bin/find:#')
+        if [ "$g" = "$o" ]; then PASS=$((PASS + 1)); echo "PASS 6: C.UTF-8 $a"; else FAIL=$((FAIL + 1)); echo "FAIL 6: C.UTF-8 $a: $g / $o"; fi
+    done
+    drop_locales
+fi
+cd /; rm -rf "$Z"
+
 print_summary
