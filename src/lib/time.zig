@@ -55,6 +55,9 @@ pub const Capture = struct {
 };
 
 pub const RunOptions = struct {
+    /// Ignore SIGINT and SIGQUIT while waiting, as GNU time does, so that they
+    /// end the command and its cost is still reported.
+    ignore_interrupts: bool = false,
     stdin: StdIo = .inherit,
     stdout: StdIo = .inherit,
     stderr: StdIo = .inherit,
@@ -104,7 +107,16 @@ pub fn run(env: Env, argv: []const []const u8, opts: RunOptions) std.process.Spa
         err_file.close(env.io);
         child.stderr = null;
     }
+    // Only now, so that the command keeps the actions it inherited.
+    var saved: [2]?sys.Disposition = .{ null, null };
+    if (opts.ignore_interrupts) for (&saved, [_]u8{ sys.signo.INT, sys.signo.QUIT }) |*old, sig| {
+        old.* = sys.signalState(sig).disp;
+        if (old.* != null) _ = sys.setSignal(sig, .ignore);
+    };
     const w = sys.waitUsage(child.id.?);
+    for (saved, [_]u8{ sys.signo.INT, sys.signo.QUIT }) |old, sig| {
+        if (old) |d| _ = sys.setSignal(sig, d);
+    }
     const t1 = nowNs(env.io);
     var m: Measurement = .{
         .wall_ns = @intCast(@max(t1 - t0, 0)),
@@ -160,7 +172,7 @@ fn seconds(ns: u64) f64 {
 /// backslash escapes `\n`, `\t` and `\\`. An unknown conversion or escape
 /// prints `?` and the character, as GNU does. No trailing newline is written;
 /// the result says whether the caller should add one (GNU does not after a
-/// format that ends in a lone `%` or `\`).
+/// format that ends in a lone `%`).
 pub fn writeFormat(w: *Io.Writer, fmt: []const u8, info: Info) Io.Writer.Error!bool {
     const m = info.m;
     const u = m.usage;
@@ -170,8 +182,10 @@ pub fn writeFormat(w: *Io.Writer, fmt: []const u8, info: Info) Io.Writer.Error!b
         if (c == '\\') {
             i += 1;
             if (i >= fmt.len) {
+                // GNU reads on past the format here; its output still
+                // ends with a newline.
                 try w.writeAll("?\\");
-                return false;
+                return true;
             }
             switch (fmt[i]) {
                 'n' => try w.writeByte('\n'),

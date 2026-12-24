@@ -34,7 +34,7 @@ Compared with hyperfine 2.0.0 on `sleep 0.01` and `sleep 0.02` (30 runs): means 
 
 ## Known deviations and gaps
 
-- SIGINT and SIGQUIT are not ignored while waiting, so Ctrl-C reaches both time and the command.
+- A format ending in a lone `\` prints `?\` and a newline; GNU reads past the format and prints what follows it in memory.
 - `%X %D %K %p %t` are 0; Linux does not report them.
 - Perf counters are enabled around spawn and wait in time itself (inherited by the command), not from the child's exec, so a little start-up work is counted.
 - Benchmark runs are not shuffled; counters are measured from the command's exec (group leader with `enable_on_exec`, as crap does).

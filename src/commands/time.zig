@@ -259,7 +259,7 @@ fn runOne(ctx: cli.Context, env: time.Env, command: []const []const u8, fmt: []c
             return 125;
         };
     }
-    var m: time.Measurement = time.run(env, command, .{}) catch |e| blk: {
+    var m: time.Measurement = time.run(env, command, .{ .ignore_interrupts = true }) catch |e| blk: {
         cli.warn(ctx, "cannot run {s}: {s}", .{ command[0], spawnText(e) });
         // GNU still prints the summary, with the shell's 127 / 126 status.
         break :blk .{ .result = .{ .exited = if (e == error.FileNotFound) 127 else 126 } };
