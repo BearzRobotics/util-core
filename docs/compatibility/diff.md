@@ -32,7 +32,6 @@ GNU diffutils 3.12 (`/usr/bin/diff --version` on the development machine). Consu
 - `-l` uses the built-in page formatter, not a `pr` found on the path.
 - File names are ordered bytewise (C locale), not by locale collation.
 - Non-C locales are not modelled (character width, collation, the context-diff date format of a non-C `LC_TIME`).
-- Files that are not regular (FIFOs, sockets, devices) inside a directory comparison are treated as identical when both sides have the same type.
 - Time stamps in headers use the TZ rules of `tz.zig`; a non-regular standard input uses the current time, as GNU.
 - Not run on Windows or macOS (the code uses `std.Io` only; no raw descriptors).
 

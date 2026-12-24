@@ -11,11 +11,26 @@ const json = @import("../json.zig");
 const tz = @import("../tz.zig");
 const fnmatch = @import("../fnmatch.zig");
 const diffsbs = @import("diffsbs.zig");
+const quotearg = @import("../quotearg.zig");
+const cli = @import("../cli.zig");
 
 const Options = diff.Options;
 const Env = diff.Env;
 const Observer = diff.Observer;
 const FileTime = diff.FileTime;
+
+/// A name as GNU diff writes it in a `diff A B` line or a header: a C string
+/// when it holds a blank, a double quote, a control character or (outside a
+/// UTF-8 locale) a byte above ASCII; else as it is.
+pub fn headerName(out: *std.ArrayList(u8), gpa: std.mem.Allocator, name: []const u8, utf8: bool) !void {
+    var needed = false;
+    for (name) |c| {
+        if (c <= ' ' or c == '"' or c == 0x7f) needed = true;
+        if (c >= 0x80 and (!utf8 or !std.unicode.utf8ValidateSlice(name))) needed = true;
+    }
+    if (!needed) return out.appendSlice(gpa, name);
+    try quotearg.quoteIn(out, gpa, name, .c, null, utf8);
+}
 
 /// Largest input read into memory; larger files are refused (bounded memory).
 pub const max_input: u64 = 1 << 30;
@@ -61,8 +76,45 @@ const Driver = struct {
     status: u8 = 0,
     dir_mode: bool = false,
     json_first: bool = true,
+    utf8: bool,
+    /// Holds the quoted names of the messages being written.
+    quoted: std.heap.ArenaAllocator,
     /// The directories now being compared, outermost first, each side's own.
     open_dirs: std.ArrayList([2]?sys.FileStat) = .empty,
+
+    /// A name in a message: quoted as for a shell when it needs to be.
+    fn shellName(d: *Driver, name: []const u8, style: quotearg.Style) Io.Writer.Error![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        quotearg.quoteIn(&out, d.quoted.allocator(), name, style, null, d.utf8) catch return error.WriteFailed;
+        return out.items;
+    }
+
+    /// The names of a message; a --label is shown as it was given.
+    fn messageNames(d: *Driver, dn: [2][]const u8) Io.Writer.Error![2][]const u8 {
+        var out: [2][]const u8 = dn;
+        for (&out, d.options.labels) |*n, label| if (label == null) {
+            n.* = try d.shellName(n.*, .shell_escape);
+        };
+        return out;
+    }
+
+    /// A name in the locale's own quotes.
+    fn localeName(d: *Driver, name: []const u8) Io.Writer.Error![]const u8 {
+        const q = try d.shellName(name, .locale);
+        if (!d.utf8) return q;
+        const inner = std.mem.replaceOwned(u8, d.quoted.allocator(), q[1 .. q.len - 1], "\\'", "'") catch return error.WriteFailed;
+        return std.fmt.allocPrint(d.quoted.allocator(), "\u{2018}{s}\u{2019}", .{inner}) catch error.WriteFailed;
+    }
+
+    fn headerNames(d: *Driver, dn: [2][]const u8) ![2][]const u8 {
+        var out: [2][]const u8 = undefined;
+        for (&out, dn) |*o, n| {
+            var buf: std.ArrayList(u8) = .empty;
+            try headerName(&buf, d.quoted.allocator(), n, d.utf8);
+            o.* = buf.items;
+        }
+        return out;
+    }
 
     fn raise(d: *Driver, st: u8) void {
         if (st > d.status) d.status = st;
@@ -180,14 +232,20 @@ const Driver = struct {
         if (d.options.json) {
             try d.jsonHead("diff", dn);
             try d.w.writeAll(",\"equal\":true,\"binary\":false,\"hunks\":[]}");
-        } else try d.w.print("Files {s} and {s} are identical\n", .{ dn[0], dn[1] });
+        } else {
+            const m = try d.messageNames(dn);
+            try d.w.print("Files {s} and {s} are identical\n", .{ m[0], m[1] });
+        }
     }
 
     noinline fn typeMismatch(d: *Driver, dn: [2][]const u8, infos: [2]Info) Io.Writer.Error!void {
         if (d.options.json) {
             try d.jsonHead("type_mismatch", dn);
             try d.w.print(",\"old_type\":\"{s}\",\"new_type\":\"{s}\"}}", .{ kindName(infos[0]), kindName(infos[1]) });
-        } else try d.w.print("File {s} is a {s} while file {s} is a {s}\n", .{ dn[0], kindName(infos[0]), dn[1], kindName(infos[1]) });
+        } else {
+            const m = try d.messageNames(dn);
+            try d.w.print("File {s} is a {s} while file {s} is a {s}\n", .{ m[0], kindName(infos[0]), m[1], kindName(infos[1]) });
+        }
     }
 
     fn lessName(d: *Driver, a: []const u8, b: []const u8) bool {
@@ -332,10 +390,7 @@ const Driver = struct {
             return;
         }
         if (infos[0].kind == .sym_link and infos[1].kind == .sym_link) return d.compareLinks(real, dn);
-        if (nested and infos[0].exists and infos[1].exists and infos[0].kind != .file) {
-            if (o.report_identical or o.json) try d.identical(dn);
-            return;
-        }
+        if (nested and infos[0].exists and infos[1].exists and infos[0].kind != .file) return d.compareSpecial(real, disp, dn, infos);
         // The very same file is identical without reading it.
         if (diffsbs.noDiffMeansNoOutput(o) and infos[0].exists and infos[1].exists and infos[0].kind == .file and infos[0].inode != 0 and infos[0].inode == infos[1].inode and
             infos[0].size == infos[1].size and infos[0].mtime.sec == infos[1].mtime.sec and infos[0].mtime.nsec == infos[1].mtime.nsec and
@@ -354,7 +409,7 @@ const Driver = struct {
         if (d.options.json) {
             try d.jsonHead("common_subdirectory", dn);
             try d.w.writeAll("}");
-        } else try d.w.print("Common subdirectories: {s} and {s}\n", .{ disp[0], disp[1] });
+        } else try d.w.print("Common subdirectories: {s} and {s}\n", .{ try d.shellName(disp[0], .shell_escape), try d.shellName(disp[1], .shell_escape) });
     }
 
     /// `-l`: format the finished output of one file with the page formatter,
@@ -396,9 +451,45 @@ const Driver = struct {
             if (o.json) {
                 try d.jsonHead("symlinks_differ", dn);
                 try d.w.writeAll("}");
-            } else try d.w.print("Symbolic links '{s}' -> '{s}' and '{s}' -> '{s}' differ\n", .{ dn[0], b0[0..n0], dn[1], b1[0..n1] });
+            } else {
+                try d.w.print("Symbolic links {s} -> {s} and {s} -> {s} differ\n", .{
+                    try d.localeName(dn[0]), try d.localeName(b0[0..n0]), try d.localeName(dn[1]), try d.localeName(b1[0..n1]),
+                });
+            }
             d.raise(1);
         }
+    }
+
+    /// Special files met inside directories are not read: two devices are
+    /// equal by their numbers, anything else only when both names lead to
+    /// one file.
+    noinline fn compareSpecial(d: *Driver, real: [2][]const u8, disp: [2][]const u8, dn: [2][]const u8, infos: [2]Info) anyerror!void {
+        const device = infos[0].kind == .character_device or infos[0].kind == .block_device;
+        var ids: [2]sys.FileStat = undefined;
+        for (&ids, real) |*id, path| {
+            var e: std.os.linux.E = .SUCCESS;
+            id.* = sys.fileStat(path, !d.options.no_dereference, &e) orelse {
+                // Nothing to tell them apart by on this system.
+                if (d.options.report_identical or d.options.json) try d.identical(dn);
+                return;
+            };
+        }
+        const same = if (device)
+            ids[0].rdev_major == ids[1].rdev_major and ids[0].rdev_minor == ids[1].rdev_minor
+        else
+            sys.isSameFile(ids[0], ids[1]);
+        if (same) {
+            if (d.options.report_identical or d.options.json) try d.identical(dn);
+            return;
+        }
+        d.raise(1);
+        if (!device or d.options.json) return d.typeMismatch(dn, infos);
+        // As GNU, the files' own names, whatever --label says.
+        const m = [2][]const u8{ try d.localeName(disp[0]), try d.localeName(disp[1]) };
+        try d.w.print("{s} special files {s} ({d}, {d}) and {s} ({d}, {d}) differ\n", .{
+            if (infos[0].kind == .block_device) "Block" else "Character",
+            m[0], ids[0].rdev_major, ids[0].rdev_minor, m[1], ids[1].rdev_major, ids[1].rdev_minor,
+        });
     }
 
     noinline fn onlyIn(d: *Driver, first: bool, dir: []const u8, name: []const u8) !void {
@@ -409,7 +500,7 @@ const Driver = struct {
             try d.w.writeAll(",\"name\":");
             try json.writeString(d.w, name);
             try d.w.writeAll("}");
-        } else try d.w.print("Only in {s}: {s}\n", .{ dir, name });
+        } else try d.w.print("Only in {s}: {s}\n", .{ try d.shellName(dir, .shell_escape), try d.shellName(name, .shell_escape) });
     }
 
     fn compareDirs(d: *Driver, nested: bool, real: [2][]const u8, disp: [2][]const u8, only: ?usize) anyerror!void {
@@ -478,7 +569,8 @@ const Driver = struct {
                 if (o.report_identical) try d.identical(dn);
             } else {
                 d.raise(1);
-                try d.w.print("Files {s} and {s} differ\n", .{ dn[0], dn[1] });
+                const m = try d.messageNames(dn);
+                try d.w.print("Files {s} and {s} differ\n", .{ m[0], m[1] });
             }
             return;
         }
@@ -503,9 +595,12 @@ const Driver = struct {
             if (o.json) {
                 try d.jsonHead("diff", dn);
                 try d.w.writeAll(",\"equal\":false,\"binary\":true,\"hunks\":[]}");
-            } else if (o.brief) {
-                try d.w.print("Files {s} and {s} differ\n", .{ dn[0], dn[1] });
-            } else try d.w.print("Binary files {s} and {s} differ\n", .{ dn[0], dn[1] });
+            } else {
+                const m = try d.messageNames(dn);
+                if (o.brief) {
+                    try d.w.print("Files {s} and {s} differ\n", .{ m[0], m[1] });
+                } else try d.w.print("Binary files {s} and {s} differ\n", .{ m[0], m[1] });
+            }
             d.raise(1);
             return;
         }
@@ -520,7 +615,8 @@ const Driver = struct {
             o.style != .ifdef and o.style != .side_by_side)
         {
             d.raise(1);
-            try d.w.print("Files {s} and {s} differ\n", .{ dn[0], dn[1] });
+            const m = try d.messageNames(dn);
+            try d.w.print("Files {s} and {s} differ\n", .{ m[0], m[1] });
             return;
         }
         var bufs: [2][]const u8 = .{ data[0], data[1] };
@@ -555,7 +651,10 @@ const Driver = struct {
             if (o.json) {
                 try d.jsonHead("diff", dn);
                 try d.w.writeAll(",\"equal\":false,\"binary\":false,\"hunks\":[]}");
-            } else try d.w.print("Files {s} and {s} differ\n", .{ dn[0], dn[1] });
+            } else {
+                const m = try d.messageNames(dn);
+                try d.w.print("Files {s} and {s} differ\n", .{ m[0], m[1] });
+            }
             return;
         }
         if (o.json) {
@@ -567,11 +666,9 @@ const Driver = struct {
             try d.w.writeAll("}");
             return;
         }
-        var header: ?[]u8 = null;
-        defer if (header) |h| gpa.free(h);
-        if (nested or d.dir_mode) {
-            header = try std.fmt.allocPrint(gpa, "diff{s} {s} {s}", .{ o.switch_string, dn[0], dn[1] });
-        }
+        const hn = try d.headerNames(dn);
+        const header = try std.fmt.allocPrint(gpa, "diff{s} {s} {s}", .{ o.switch_string, hn[0], hn[1] });
+        defer gpa.free(header);
         var page: Io.Writer.Allocating = .init(gpa);
         defer page.deinit();
         var pr: diff.Printer = .{
@@ -580,20 +677,15 @@ const Driver = struct {
             .options = o,
             .c = &cmp,
             .m = &d.matchers,
-            .names = dn,
+            .names = hn,
             .times = .{ infos[0].mtime, infos[1].mtime },
             .zone = &d.zone,
-            .header = if (o.paginate) null else header,
+            .header = if (o.paginate or !(nested or d.dir_mode)) null else header,
         };
         try pr.script();
-        if (o.paginate and pr.begun) try d.paginate(page.written(), header orelse try diffName(gpa, o, dn, &header));
+        if (o.paginate and pr.begun) try d.paginate(page.written(), header);
     }
 };
-
-fn diffName(gpa: std.mem.Allocator, o: diff.Options, dn: [2][]const u8, slot: *?[]u8) ![]const u8 {
-    slot.* = try std.fmt.allocPrint(gpa, "diff{s} {s} {s}", .{ o.switch_string, dn[0], dn[1] });
-    return slot.*.?;
-}
 
 pub fn run(env: Env, options: Options, name0: []const u8, name1: []const u8, w: *Io.Writer, observer: Observer) !u8 {
     const gpa = env.gpa;
@@ -604,7 +696,10 @@ pub fn run(env: Env, options: Options, name0: []const u8, name1: []const u8, w: 
         .observer = observer,
         .zone = tz.load(gpa, env.io, env.getenv("TZ")),
         .matchers = try diff.Matchers.init(gpa, options),
+        .utf8 = cli.utf8Locale(env.environ, false),
+        .quoted = .init(gpa),
     };
+    defer d.quoted.deinit();
     defer d.zone.deinit();
     defer d.matchers.deinit();
     defer d.open_dirs.deinit(env.gpa);

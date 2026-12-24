@@ -67,7 +67,7 @@ Output style
 : Pass each file's output through the page formatter, titled `diff OPTIONS FILE1 FILE2`, as GNU does with `pr -h`. The formatter is this project's own `pr` library, run in the same process; the page header carries the current time.
 
 --color[=WHEN]; --palette=PALETTE
-: Colour the output (`never`, `always`, `auto`; `yes`/`force`, `no`/`none`, `tty`/`if-tty` are synonyms). Plain `--color` means `auto`, which colours only when standard output is a terminal. Default colours: added green, removed red, headers bold, hunk headers cyan; the palette uses the `ad`, `de`, `hd` and `ln` capabilities. Not combinable with --json.
+: Colour the output (`never`, `always`, `auto`; `yes`/`force`, `no`/`none`, `tty`/`if-tty` are synonyms). Plain `--color` means `auto`, which colours only when standard output is a terminal. Default colours: added green, removed red, headers bold, hunk headers cyan. PALETTE is in the `LS_COLORS` syntax and takes `ad` (added), `de` (deleted), `hd` (header), `ln` (hunk line numbers), `lc` and `rc` (what goes before and after a colour's parameters, default ESC `[` and `m`), `rs` (the parameters that end a colour, default `0`) and `ec` (accepted, unused). It is read only when the output is coloured; a bad palette is reported and the output is then not coloured. Not combinable with --json.
 
 Comparison
 
@@ -129,7 +129,7 @@ Files are read whole into memory; a file larger than 1 GiB is refused with an er
 
 Standard output
 
-The report in the chosen style, or the JSON text. With directories, one block per difference: `Only in d1: name`, `Common subdirectories: d1/sub and d2/sub` (not with -r), `File X is a regular file while file Y is a directory`, `Binary files X and Y differ`, and with -r each differing file is preceded by the line `diff -r X Y` (the options you gave, then the names) as GNU does.
+The report in the chosen style, or the JSON text. With directories, one block per difference: `Only in d1: name`, `Common subdirectories: d1/sub and d2/sub` (not with -r), `File X is a regular file while file Y is a directory`, `Binary files X and Y differ`, and with -r each differing file is preceded by the line `diff -r X Y` (the options you gave, then the names) as GNU does. In `diff` lines and `---`/`+++`/`***` headers a name with a blank, a double quote, a control character or (outside a UTF-8 locale) a non-ASCII byte is written as a C string; in other messages it is quoted as for a shell when needed; a `--label` is shown as given. Inside directories, two device files are equal when their device numbers are (else `Character special files 'X' (M, N) and 'Y' (M, N) differ`), and a FIFO or socket equals only itself (`File X is a fifo while file Y is a fifo`). With `--no-dereference` a symbolic link and a file of another kind differ.
 
 Standard error
 

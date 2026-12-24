@@ -9,6 +9,7 @@ const Io = std.Io;
 const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
 const diff = @import("../lib/diff.zig");
+const quotearg = @import("../quotearg.zig");
 
 const help_text = @embedFile("../help/diff.txt");
 
@@ -69,18 +70,10 @@ fn parseCount(text: []const u8) ?usize {
     return v;
 }
 
+/// An option word of the command line as a `diff` line repeats it.
 fn shellWord(gpa: std.mem.Allocator, out: *std.ArrayList(u8), w: []const u8) !void {
-    var safe = w.len > 0;
-    for (w) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_+,./:@%^", c) != null)) safe = false;
-    }
     try out.append(gpa, ' ');
-    if (safe) return out.appendSlice(gpa, w);
-    try out.append(gpa, '\'');
-    for (w) |c| {
-        if (c == '\'') try out.appendSlice(gpa, "'\\''") else try out.append(gpa, c);
-    }
-    try out.append(gpa, '\'');
+    try quotearg.quote(out, gpa, w, .shell_escape, null);
 }
 
 pub fn main(ctx: cli.Context) u8 {
@@ -516,10 +509,25 @@ fn cli_readChunk(io: Io, f: Io.File, buf: []u8) !usize {
 fn report(context: ?*anyopaque, ev: diff.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .file_error => |e| cli.warn(ctx.*, "{s}: {s}", .{ e.name, cli.errText(e.err) }),
-        .no_newline => |n| cli.writeStderrNoNl(ctx.*, "{s}: {s}: No newline at end of file\n\n", .{ ctx.name, n }),
+        .file_error => |e| {
+            const n = messageName(ctx.*, e.name);
+            defer ctx.gpa.free(n);
+            cli.warn(ctx.*, "{s}: {s}", .{ n, cli.errText(e.err) });
+        },
+        .no_newline => |name| {
+            const n = messageName(ctx.*, name);
+            defer ctx.gpa.free(n);
+            cli.writeStderrNoNl(ctx.*, "{s}: {s}: No newline at end of file\n\n", .{ ctx.name, n });
+        },
         .fatal => |t| cli.warn(ctx.*, "{s}", .{t}),
     }
+}
+
+/// The name quoted as GNU quotes it in a diagnostic; empty when memory is out.
+fn messageName(ctx: cli.Context, name: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    quotearg.quoteIn(&out, ctx.gpa, name, .shell_escape, null, cli.utf8Locale(ctx.environ, false)) catch {};
+    return out.toOwnedSlice(ctx.gpa) catch "";
 }
 
 fn oom(ctx: cli.Context) u8 {
