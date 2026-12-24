@@ -218,7 +218,11 @@ fn listError(ctx: cli.Context, list: []const u8, e: anyerror) error{Reported} {
 
 fn report(context: ?*anyopaque, ev: wc.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(ev.name), cli.errText(ev.err) });
+    // Without operands GNU calls the input by what it is.
+    const unnamed = std.mem.eql(u8, ev.name, "-") and for (ctx.args) |a| {
+        if (std.mem.eql(u8, a, "-")) break false;
+    } else true;
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, if (unnamed) "standard input" else ev.name), cli.errText(ev.err) });
 }
 
 fn help(ctx: cli.Context) u8 {
@@ -236,11 +240,13 @@ fn help(ctx: cli.Context) u8 {
         "                           standard input\n" ++
         "      --total=WHEN       when to print a line with total counts: auto,\n" ++
         "                           always, only or never\n" ++
+        "      --help             display this help and exit\n" ++
+        "      --version          output version information and exit\n" ++
         "      --json             print one JSON object per input (not in GNU)\n" ++
         "      --json-in          take the files from JSON on standard input (not in GNU)\n")) 0 else 1;
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
