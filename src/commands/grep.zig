@@ -141,6 +141,8 @@ pub fn main(ctx: cli.Context) u8 {
     var matcher_set = false;
     var keys: std.ArrayList(u8) = .empty;
     var have_keys = false;
+    // Which lines of `keys` came from -f, to say where a bad one is.
+    var from_files: std.ArrayList(struct { first: usize, count: usize, name: []const u8 }) = .empty;
     var digit_val: i64 = 0;
     var last_digit_idx: usize = std.math.maxInt(usize);
     var default_ctx: i64 = -1;
@@ -257,8 +259,10 @@ pub fn main(ctx: cli.Context) u8 {
                     if (fd != std.Io.File.stdin().handle) _ = sys.closeFd(fd);
                     have_keys = true;
                     if (data.items.len > 0) {
+                        const first = std.mem.count(u8, keys.items, "\n");
                         keys.appendSlice(gpa, data.items) catch return oom(ctx);
                         if (data.items[data.items.len - 1] != '\n') keys.append(gpa, '\n') catch return oom(ctx);
+                        from_files.append(arena, .{ .first = first, .count = std.mem.count(u8, keys.items, "\n") - first, .name = name }) catch return oom(ctx);
                         const t = if (data.items[data.items.len - 1] == '\n') data.items[0 .. data.items.len - 1] else data.items;
                         terms.append(arena, .{ .keys = arena.dupe(u8, t) catch return oom(ctx) }) catch return oom(ctx);
                     }
@@ -519,6 +523,14 @@ pub fn main(ctx: cli.Context) u8 {
     var matcher = compiled catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
         error.BadPattern => {
+            if (!use_bool and (diag.kind == .syntax or diag.kind == .bare_class)) for (from_files.items) |f| {
+                if (diag.line < f.first or diag.line - f.first >= f.count) continue;
+                cli.warn(ctx, "{s}:{d}: {s}", .{ f.name, diag.line - f.first + 1, if (diag.kind == .syntax)
+                    posixre.diagnoseGrep(diag.pattern, diag.extended)
+                else
+                    "character class syntax is [[:space:]], not [:space:]" });
+                return 2;
+            };
             cli.warn(ctx, "{s}", .{switch (diag.kind) {
                 .syntax => posixre.diagnoseGrep(diag.pattern, diag.extended),
                 .bare_class => "character class syntax is [[:space:]], not [:space:]",

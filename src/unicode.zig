@@ -87,6 +87,29 @@ pub fn toLower(cp: u32) u32 {
     return lookup(&tables.to_lower, cp) orelse cp;
 }
 
+/// Letters whose upper case lowers to some other letter: the second small
+/// sigma, the long s, the dotless i and the like.
+pub const lone_lower = [_]u32{ 0xb5, 0x131, 0x17f, 0x1c5, 0x1c8, 0x1cb, 0x1f2, 0x345, 0x3c2, 0x3d0, 0x3d1, 0x3d5, 0x3d6, 0x3f0, 0x3f1, 0x3f5, 0x1e9b, 0x1fbe };
+
+/// The characters that match `cp` when case is ignored, as GNU grep and sed
+/// have it: those with the same upper case. `cp` comes first.
+pub fn caseSet(cp: u32, out: *[lone_lower.len + 3]u32) []const u32 {
+    const up = toUpper(cp);
+    out[0] = cp;
+    var n: usize = 1;
+    for ([_]u32{ up, toLower(up) } ++ lone_lower) |other| {
+        if (toUpper(other) != up or std.mem.indexOfScalar(u32, out[0..n], other) != null) continue;
+        out[n] = other;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+/// Whether ignoring case gives the ASCII letter `c` a partner outside ASCII.
+pub fn hasWideCase(c: u8) bool {
+    return c == 'i' or c == 'I' or c == 's' or c == 'S';
+}
+
 pub const Range = [2]u32;
 
 pub const Class = enum { alpha, alnum, upper, lower, punct, space, blank, print, graph, cntrl, digit, xdigit };

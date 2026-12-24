@@ -484,4 +484,33 @@ for pattern in '{,}a' '{2}c|{2}a' '^*a' '{' '{a' '{}' '|[]a]\>\]' '\b+a' '$*' '+
     g5 -E -n -e "$pattern"
 done
 
+# -l/-L over -c, directories, context after a binary file, -T, -f line numbers.
+printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > "$TEST_TMP/f"
+printf 'a\0b\n' > "$TEST_TMP/bin"
+printf 'ok\na[\n' > "$TEST_TMP/pbad"
+mkdir "$TEST_TMP/gd"
+(cd "$TEST_TMP" && echo x > gw)
+for args in '-c -l a f gw' '-c -L a f gw' '-l -c zzz f' '-l -Z -c a f gw' '-c a gd f' '-L a gd f' '-c -v a gd' \
+    '-c --include=x a gd f' '-A1 a bin f' '-1 a bin f' '-A1 -I a f bin f' '-T -n a f' '-T -nb a f gw' '-f pbad f' \
+    '-e ok -e a[ f' '-E -f pbad f'; do
+    g=$(cd "$TEST_TMP" && LC_ALL=C /usr/bin/grep $args 2>&1; echo "status $?")
+    u=$(cd "$TEST_TMP" && LC_ALL=C "$BIN_DIR/grep" $args 2>&1; echo "status $?")
+    if [ "$(printf %s "$g" | sed 's/^[^ :]*grep: /grep: /')" = "$(printf %s "$u" | sed 's/^[^ :]*grep: /grep: /')" ]; then
+        PASS=$((PASS + 1)); echo "PASS audit: $args"
+    else FAIL=$((FAIL + 1)); echo "FAIL audit: $args: $u"; fi
+done
+for opts in -n -b -nb -nH; do
+    CMP_STDIN="$TEST_TMP/f" run_cmp "audit: -T $opts on a pipe or file" -T $opts an
+done
+# Ignoring case goes by the capital letter.
+printf 'ς ſ ı İ K Å ẞ µ ϴ Σ S I k å ß μ θ\n' > "$TEST_TMP/u"
+for pattern in s i k σ Σ ς ſ ı å ß ẞ µ '[s]' '[iſ]' '[[:lower:]]' '[^ς]' '[α-ω]'; do
+    for how in -e -Ee; do
+        g=$(LC_ALL=C.UTF-8 /usr/bin/grep -o -i $how "$pattern" "$TEST_TMP/u"; echo "status $?")
+        u=$(LC_ALL=C.UTF-8 "$BIN_DIR/grep" -o -i $how "$pattern" "$TEST_TMP/u"; echo "status $?")
+        if [ "$g" = "$u" ]; then PASS=$((PASS + 1)); echo "PASS audit: -i $how $pattern"
+        else FAIL=$((FAIL + 1)); echo "FAIL audit: -i $how $pattern: $u"; fi
+    done
+done
+
 cd /; print_summary

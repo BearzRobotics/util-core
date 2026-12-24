@@ -343,7 +343,7 @@ pub fn analyze(gpa: std.mem.Allocator, raw_body: []const u8, o: Opts) std.mem.Al
     if (std.mem.startsWith(u8, body, "\\A")) {
         body = body[2..];
         a_start = true;
-    }else if (std.mem.startsWith(u8, body, "^")) {
+    } else if (std.mem.startsWith(u8, body, "^")) {
         body = body[1..];
         a_start = true;
     }
@@ -480,13 +480,14 @@ fn flush(gpa: std.mem.Allocator, run: *std.ArrayList(u8), best: *std.ArrayList(u
 
 /// A byte that may appear in the required literal. Case-insensitive matching
 /// of non-ASCII bytes, and of the ASCII letters with Unicode case partners
-/// (k, s) in UTF-8 mode, is left to the regex.
+/// (i, k, s) in UTF-8 mode, is left to the regex.
 fn literalOk(b: u8, o: Opts) bool {
     if (b == o.eol) return false;
     if (o.icase) {
         if (b >= 0x80) return false;
         if (o.utf8 and std.ascii.isAlphabetic(b) and std.ascii.toLower(b) == 'k') return false;
         if (o.utf8 and std.ascii.isAlphabetic(b) and std.ascii.toLower(b) == 's') return false;
+        if (o.utf8 and std.ascii.isAlphabetic(b) and std.ascii.toLower(b) == 'i') return false;
     }
     return true;
 }

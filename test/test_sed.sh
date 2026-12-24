@@ -868,4 +868,11 @@ for target in /dev/full -; do
     else FAIL=$((FAIL + 1)); echo "FAIL audit: write error $target: $u"; fi
 done
 
+for script in 's/s/X/Ig' 's/[s]/X/Ig' 's/σ/X/Ig' 's/[[:lower:]]/X/Ig' 's/[^ς]/X/Ig'; do
+    g=$(echo 'ς ſ ı İ ẞ Σ S' | LC_ALL=C.UTF-8 /usr/bin/sed "$script")
+    u=$(echo 'ς ſ ı İ ẞ Σ S' | LC_ALL=C.UTF-8 "$BIN_DIR/sed" "$script")
+    if [ "$g" = "$u" ]; then PASS=$((PASS + 1)); echo "PASS audit: $script"
+    else FAIL=$((FAIL + 1)); echo "FAIL audit: $script: $u"; fi
+done
+
 cd /; print_summary

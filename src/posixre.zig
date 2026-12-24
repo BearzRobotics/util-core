@@ -468,7 +468,7 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                 at_start = false;
             },
             else => {
-                if (opts.utf8 and c >= 0x80) {
+                if (opts.utf8 and (c >= 0x80 or (opts.icase and unicode.hasWideCase(c)))) {
                     const d = unicode.decode(pat, i - 1);
                     if (d.valid) {
                         try utf8Literal(gpa, &out, d.cp, opts.icase);
@@ -584,27 +584,12 @@ fn wrapStacked(gpa: std.mem.Allocator, src: []const u8) Error![]u8 {
 
 pub fn utf8Literal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), cp: u32, icase: bool) !void {
     var buf: [4]u8 = undefined;
-    const up = unicode.toUpper(cp);
-    const lo = unicode.toLower(cp);
+    var set: [unicode.lone_lower.len + 3]u32 = undefined;
+    const all = unicode.caseSet(cp, &set);
     try out.appendSlice(gpa, "(?:");
-    const variants = [_]u32{ cp, up, lo };
-    var seen: [3]u32 = .{ cp, cp, cp };
-    var n: usize = 1;
-    for (variants[0..1]) |v| {
+    for (if (icase) all else all[0..1], 0..) |v, n| {
+        if (n > 0) try out.append(gpa, '|');
         for (unicode.encode(v, &buf)) |b| try out.appendSlice(gpa, &hexEsc(b));
-    }
-    if (icase) {
-        for (variants[1..]) |v| {
-            var dup = false;
-            for (seen[0..n]) |x| if (x == v) {
-                dup = true;
-            };
-            if (dup) continue;
-            seen[n] = v;
-            n += 1;
-            try out.append(gpa, '|');
-            for (unicode.encode(v, &buf)) |b| try out.appendSlice(gpa, &hexEsc(b));
-        }
     }
     try out.append(gpa, ')');
 }
@@ -655,10 +640,22 @@ fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8,
         i += 1;
     }
     var first = true;
+    var has_class = false;
     while (i < pat.len) {
         var c = pat[i];
         if (c == ']' and !first) {
-            if (opts.icase) try addCaseVariants(gpa, &set);
+            if (opts.icase) {
+                // A capital whose small letter is in a class belongs to it too.
+                if (has_class) for ([_]u32{ 0x130, 0x3f4, 0x1e9e, 0x2126, 0x212a, 0x212b }) |capital| {
+                    const small = unicode.toLower(capital);
+                    for (set.ranges.items) |r| {
+                        if (small < r[0] or small > r[1]) continue;
+                        try set.add(gpa, capital, capital);
+                        break;
+                    }
+                };
+                try addCaseVariants(gpa, &set);
+            }
             if (negate and opts.newline_stops) try set.add(gpa, '\n', '\n');
             try emitSet(gpa, out, &set, negate);
             return i + 1;
@@ -672,6 +669,7 @@ fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8,
             if (kind == ':') {
                 const cl = unicode.classFromName(name) orelse return error.BadPattern;
                 try set.addAll(gpa, unicode.classRanges(cl));
+                has_class = true;
                 continue;
             }
             if (name.len == 0) return error.BadPattern;
@@ -716,8 +714,20 @@ fn addCaseVariants(gpa: std.mem.Allocator, set: *unicode.Set) !void {
         while (cp <= r[1]) : (cp += 1) {
             const u = unicode.toUpper(cp);
             const l = unicode.toLower(cp);
-            if (u != cp) try set.add(gpa, u, u);
+            if (u != cp) {
+                try set.add(gpa, u, u);
+                const small = unicode.toLower(u);
+                if (small != cp) try set.add(gpa, small, small);
+            }
             if (l != cp) try set.add(gpa, l, l);
+        }
+    }
+    for (unicode.lone_lower) |lone| {
+        const up = unicode.toUpper(lone);
+        for (set.ranges.items) |r| {
+            if (up < r[0] or up > r[1]) continue;
+            try set.add(gpa, lone, lone);
+            break;
         }
     }
 }
@@ -765,7 +775,7 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
             i = close + 2;
             continue;
         }
-        if (c == '-' ) {
+        if (c == '-') {
             try out.append(gpa, '-');
             i += 1;
             continue;
@@ -1163,7 +1173,6 @@ fn bracketProblem(pat: []const u8, start: usize) struct { message: ?[]const u8 =
     return .{ .message = unmatched };
 }
 
-
 /// True when a bracket expression holds a range with a non-ASCII endpoint.
 fn nonAsciiRange(pat: []const u8) bool {
     var i: usize = 0;
@@ -1511,7 +1520,6 @@ pub fn minimalBasic(gpa: std.mem.Allocator, pat: []const u8) []const u8 {
     }
     return out.items;
 }
-
 
 test "leftmost-longest agrees with trying every end" {
     const gpa = std.testing.allocator;
