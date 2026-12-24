@@ -135,8 +135,11 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: fold.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev.stage) {
-        .open => cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err.?) }),
-        .read => cli.warn(ctx.*, "{s}: read error", .{ev.name}),
+        .open => cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err.?) }),
+        .read => if (ev.err) |e| (if (e == error.IsDir)
+            cli.warn(ctx.*, "{f}: read error", .{cli.quoteName(ctx.*, ev.name)})
+        else
+            cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(e) })) else cli.warn(ctx.*, "{f}: read error", .{cli.quoteName(ctx.*, ev.name)}),
     }
 }
 
@@ -154,7 +157,8 @@ fn parseWidth(ctx: cli.Context, text: []const u8) ?usize {
         cli.warn(ctx, "invalid number of columns: '{s}'", .{text});
         return null;
     }
-    if (v == 0) {
+    // GNU keeps the last few values for its own use.
+    if (v == 0 or v > std.math.maxInt(usize) - 9) {
         cli.warn(ctx, "invalid number of columns: '{s}': Numerical result out of range", .{text});
         return null;
     }
@@ -162,7 +166,7 @@ fn parseWidth(ctx: cli.Context, text: []const u8) ?usize {
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
