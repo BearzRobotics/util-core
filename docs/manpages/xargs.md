@@ -43,7 +43,7 @@ An "item" is one argument built from the input. A "line" in -L/-I is one input l
 Reading and splitting
 
 -0, --null, -d, --delimiter=DELIM
-: Items end with NUL or the given character; no quote or backslash processing, and no logical-EOF processing. The last of -0 and -d wins. `-d` takes a single character or a backslash escape (`\n`, `\t`, `\0`, ...); a longer string is `Invalid input delimiter specification ab: the delimiter must be either a single character or an escape sequence starting with \`. With `-0`, a trailing item without NUL is still used.
+: Items end with NUL or the given character; no quote or backslash processing, and no logical-EOF processing. The last of -0 and -d wins. `-d` takes a single character or a backslash escape (`\n`, `\t`, `\0`, `\x41`, ...). A digit escape that is above 255 or has characters after it, and an unknown escape, are reported as such; a longer string is `Invalid input delimiter specification ab: the delimiter must be either a single character or an escape sequence starting with \`. With `-0`, a trailing item without NUL is still used.
 
 -a, --arg-file=FILE
 : Read items from FILE instead of standard input. The commands then get xargs' standard input (without -a theirs is /dev/null). FILE `-` is standard input. A missing file is `xargs: Cannot open input file 'FILE': REASON`, status 1.
@@ -71,7 +71,7 @@ Batching and limits
 Interactivity and tracing
 
 -p, --interactive, -t, --verbose, -o, --open-tty
-: `-p` prints each command and asks on /dev/tty whether to run it; `-t` prints each command to standard error before running it; `-o` gives the child the terminal (/dev/tty) as standard input instead of /dev/null or xargs' stdin. -p and -o need a controlling terminal: otherwise `xargs: failed to open /dev/tty for reading: No such device or address` (status 1).
+: `-p` prints each command and asks on /dev/tty whether to run it; `-t` prints each command to standard error before running it; `-o` gives the child the terminal (/dev/tty) as standard input instead of /dev/null or xargs' stdin. -p and -o need a controlling terminal: otherwise -p says `xargs: failed to open /dev/tty for reading: No such device or address` (status 1) and -o says `xargs: '/dev/tty': No such device or address` (status 125).
 
 --help, --version
 : Print help or version to standard output and exit 0.
@@ -328,6 +328,7 @@ Have each command write to its own file, or use `-n` with a wrapper that prints 
 # DIFFERENCES FROM GNU
 
 - An error reading the input ends xargs with a message and status 1; the whole items read before it still run, a cut-off one does not.
+- With `-o` and no controlling terminal GNU xargs goes on to fail an internal assertion; here the message and status 125 are all.
 
 # SEE ALSO
 
