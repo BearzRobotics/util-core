@@ -195,4 +195,13 @@ for a in "bs=4 seek=1" "bs=4 oseek=1" "bs=4 seek=1 conv=notrunc" "bs=4 seek=1B o
     else FAIL=$((FAIL + 1)); echo "FAIL to a pipe: $a"; printf '     GNU : %s\n     OURS: %s\n' "$exp" "$act"; fi
 done
 
+printf "\n[ Issue #8: the rate of an empty copy ]\n"
+: > "$TMPDIR/empty8"
+out=$(LC_ALL=C "$BIN_DIR/dd" if="$TMPDIR/empty8" 2>&1 | tail -n 1 | sed 's/, [0-9.e+-]* s,/, T s,/')
+if [ "$out" = "0 bytes copied, T s, 0.0 kB/s" ]; then
+    PASS=$((PASS + 1)); echo "PASS empty copy reports 0.0 kB/s"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL empty copy reports 0.0 kB/s: $out"
+fi
+
 cd /; print_summary

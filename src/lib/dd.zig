@@ -305,7 +305,7 @@ pub const Job = struct {
         while (rate >= 1000 and unit + 1 < units.len) : (unit += 1) rate /= 1000;
         const text = try fmt_float.formatAlloc(gpa, .{
             .conv = 'f',
-            .precision = if (rate == 0 or rate >= 100) 0 else 1,
+            .precision = if (rate >= 100) 0 else 1,
         }, rate);
         defer gpa.free(text);
         try w.print("{s} {s}/s", .{ text, units[unit] });
