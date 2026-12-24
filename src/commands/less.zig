@@ -14,6 +14,7 @@ const getopt = @import("../getopt.zig");
 const pager_ui = @import("../pager_ui.zig");
 const pager = @import("../lib/pager.zig");
 const sys = @import("../sys.zig");
+const lesshost = @import("../lesshost.zig");
 
 const help_text = @embedFile("../help/less.txt");
 
@@ -108,11 +109,9 @@ const longs = [_]getopt.Long{
     .{ .name = "match-shift", .arg = .required, .id = 1102 },
     .{ .name = "search-options", .arg = .required, .id = 1102 },
     .{ .name = "status-col-width", .arg = .required, .id = 1102 },
-    .{ .name = "lesskey-content", .arg = .required, .id = 1102 },
-    .{ .name = "lesskey-src", .arg = .required, .id = 'k' },
+    .{ .name = "lesskey-content", .arg = .required, .id = 1109 },
+    .{ .name = "lesskey-src", .arg = .required, .id = 1108 },
 };
-
-const Input = struct { name: []const u8, file: Io.File, owned: bool };
 
 const Settings = struct {
     opts: pager_ui.Options = .{},
@@ -125,6 +124,9 @@ const Settings = struct {
     use_color: bool = false,
     /// Rows to leave when -z is negative.
     window_short: usize = 0,
+    host: *lesshost.Host,
+    /// -t.
+    tag: ?[]const u8 = null,
 };
 
 /// Apply one option. Null to go on, or the exit status.
@@ -137,9 +139,15 @@ fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8)
         'F' => set.quit_if_one = true,
         'f' => set.force = true,
         // Key files are not read; one that cannot be is still reported.
-        'k' => if (Io.Dir.cwd().openFile(ctx.io, value.?, .{})) |f| {
-            f.close(ctx.io);
-        } else |_| cli.writeStderr(ctx, "Cannot use lesskey file \"{f}\"", .{cli.Visible{ .name = value.? }}),
+        'k' => if (set.host.allowed(.lesskey)) {
+            // A compiled file, of the old lesskey program; not read.
+            if (Io.Dir.cwd().openFile(ctx.io, value.?, .{})) |f| {
+                f.close(ctx.io);
+            } else |_| cli.writeStderr(ctx, "Cannot use lesskey file \"{f}\"", .{cli.Visible{ .name = value.? }});
+        },
+        1108 => set.host.keysFrom(value.?, null),
+        1109 => set.host.keysFrom(null, value.?),
+        'L' => set.host.no_lessopen = true,
         1107 => set.use_color = true,
         // Colours cannot be chosen; a choice less would refuse still is.
         'D' => if (value.?.len > 0) switch (value.?[0]) {
@@ -160,7 +168,9 @@ fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8)
         'm' => o.prompt = .medium,
         'M' => o.prompt = .long,
         'N' => o.numbers = true,
-        'o', 'O' => {
+        'o', 'O' => if (!set.host.allowed(.logfile)) {
+            cli.writeStderr(ctx, "log file support is not available", .{});
+        } else {
             set.log = value.?;
             set.overwrite_log = id == 'O';
         },
@@ -168,10 +178,8 @@ fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8)
         'r', 'R' => o.raw = true,
         's' => o.squeeze = true,
         'S' => o.chop = true,
-        't', 'T' => {
-            cli.warn(ctx, "tags are not supported", .{});
-            return 1;
-        },
+        't' => set.tag = arena.dupe(u8, value.?) catch return 1,
+        'T' => set.host.tags_file = arena.dupe(u8, value.?) catch return 1,
         'U' => o.show_backspaces = true,
         'V' => return if (cli.printVersion(ctx)) 0 else 1,
         '?' => return if (cli.writeStdout(ctx.io, help_text)) 0 else 1,
@@ -214,7 +222,7 @@ fn badNumber(ctx: cli.Context, letter: u8, value: []const u8) u8 {
 
 /// The LESS variable holds options, with or without their dash, and +commands.
 fn environmentOptions(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8), arena: std.mem.Allocator) void {
-    const text = (ctx.environ orelse return).get("LESS") orelse return;
+    const text = set.host.get("LESS") orelse return;
     var words: std.ArrayList([:0]const u8) = .empty;
     var it = std.mem.tokenizeAny(u8, text, " \t$");
     while (it.next()) |word| {
@@ -239,7 +247,11 @@ pub fn main(ctx: cli.Context) u8 {
     var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var set: Settings = .{};
+    // (Not freed: the pager's key thread may be using it when less leaves.)
+    const host = std.heap.page_allocator.create(lesshost.Host) catch return oom(ctx);
+    host.* = .{ .ctx = ctx, .arena = arena };
+    host.loadKeys();
+    var set: Settings = .{ .host = host };
     var commands: std.ArrayList([]const u8) = .empty;
     environmentOptions(ctx, &set, &commands, arena);
 
@@ -263,6 +275,23 @@ pub fn main(ctx: cli.Context) u8 {
     const tty_out = Io.File.stdout().isTty(ctx.io) catch false;
     var names = files.items;
     const stdin_only = [_][]const u8{"-"};
+    // -t: the file of the tag comes first. Off a terminal tags are not used.
+    var tag: ?[]const u8 = null;
+    if (set.tag) |name| if (tty_out and host.allowed(.tags)) {
+        const found = host.findTag(name) catch |e| {
+            cli.writeStderr(ctx, "{s}", .{switch (e) {
+                error.NoTagsFile => "No tags file",
+                error.NoSuchTag => "No such tag in tags file",
+                error.OutOfMemory => "out of memory",
+            }});
+            return 1;
+        };
+        var with: std.ArrayList([]const u8) = .empty;
+        with.append(arena, found[0].file) catch return oom(ctx);
+        for (files.items) |f| if (!std.mem.eql(u8, f, found[0].file)) with.append(arena, f) catch return oom(ctx);
+        names = with.items;
+        tag = name;
+    };
     if (names.len == 0) {
         if (Io.File.stdin().isTty(ctx.io) catch false) {
             cli.writeStderr(ctx, "Missing filename (\"less --help\" for help)", .{});
@@ -270,19 +299,23 @@ pub fn main(ctx: cli.Context) u8 {
         }
         names = @constCast(&stdin_only);
     }
-    if (!tty_out) return passThrough(ctx, names, set.force);
+    if (!tty_out) return passThrough(ctx, host, names, set.force);
 
     // Open every input first, so a missing file is reported before the screen
     // is taken over.
-    var inputs: std.ArrayList(Input) = .empty;
+    const inputs = &host.sources;
     defer {
-        for (inputs.items) |i| if (i.owned) i.file.close(ctx.io);
-        inputs.deinit(ctx.gpa);
+        for (inputs.items) |*i| host.done(i);
+        host.close();
     }
     var status: u8 = 0;
     for (names) |name| {
+        if (host.preprocess(name)) |source| {
+            inputs.append(arena, source) catch return oom(ctx);
+            continue;
+        }
         if (std.mem.eql(u8, name, "-")) {
-            inputs.append(ctx.gpa, .{ .name = "stdin", .file = Io.File.stdin(), .owned = false }) catch return oom(ctx);
+            inputs.append(arena, .{ .name = name, .file = Io.File.stdin() }) catch return oom(ctx);
             continue;
         }
         const f = Io.Dir.cwd().openFile(ctx.io, name, .{}) catch |e| {
@@ -290,7 +323,7 @@ pub fn main(ctx: cli.Context) u8 {
             status = 1;
             continue;
         };
-        inputs.append(ctx.gpa, .{ .name = name, .file = f, .owned = true }) catch return oom(ctx);
+        inputs.append(arena, .{ .name = name, .file = f, .owned = true }) catch return oom(ctx);
     }
     if (inputs.items.len == 0) return 1;
 
@@ -298,7 +331,7 @@ pub fn main(ctx: cli.Context) u8 {
     var log: ?Io.File = null;
     defer if (log) |f| f.close(ctx.io);
     if (set.log) |path| {
-        if (inputs.items[0].owned) {
+        if (!inputs.items[0].isStdin()) {
             // Only a pipe is logged.
         } else if (Io.Dir.cwd().createFile(ctx.io, path, .{ .exclusive = !set.overwrite_log })) |f| {
             log = f;
@@ -315,41 +348,53 @@ pub fn main(ctx: cli.Context) u8 {
         if (std.mem.eql(u8, c, "F")) follow = true else later.append(arena, c) catch return oom(ctx);
     }
 
-    const ui = if (tty_out) pager_ui.Ui.start(ctx.gpa, ctx.io, opts, inputs.items[0].name, quit_if_one) else null;
-    if (ui == null) return copyAll(ctx, inputs.items, status, !opts.raw, log);
+    opts.host_commands = true;
+    const first_name = shownName(inputs.items[0]);
+    const ui = if (tty_out) pager_ui.Ui.start(ctx.gpa, ctx.io, opts, first_name, quit_if_one) else null;
+    if (ui == null) return copyAll(ctx, host, inputs.items, status, !opts.raw, log);
     defer ui.?.deinit();
+    ui.?.host = host.hook();
+    ui.?.bindings = host.bindings();
+    if (tag) |name| ui.?.start_request = .{ .tag = name };
     if (follow) ui.?.run("F");
 
     var unread: ?struct { name: []const u8, err: anyerror } = null;
     var buf: [65536]u8 = undefined;
-    feed: for (inputs.items) |in| {
-        if (inputs.items.len > 1) ui.?.beginFile(in.name);
-        while (true) {
-            const n = cli.readChunk(ctx.io, in.file, &buf) catch |e| {
+    feed: for (inputs.items) |*in| {
+        if (inputs.items.len > 1) ui.?.beginFile(shownName(in.*));
+        if (in.head.len > 0) ui.?.feed(in.head) catch break :feed;
+        if (in.file) |file| while (true) {
+            const n = cli.readChunk(ctx.io, file, &buf) catch |e| {
                 // (Said after the pager has gone: it has the screen.)
                 if (unread == null) unread = .{ .name = in.name, .err = e };
                 status = 1;
                 break;
             };
             if (n == 0) break;
-            if (log) |f| if (!in.owned) f.writeStreamingAll(ctx.io, buf[0..n]) catch {};
+            if (log) |f| if (in.isStdin()) f.writeStreamingAll(ctx.io, buf[0..n]) catch {};
             ui.?.feed(buf[0..n]) catch break :feed;
-        }
+        };
     }
     // A file can still grow (a log being written): F then reads what is
     // added to the last one.
-    const last = inputs.items[inputs.items.len - 1].file;
-    const regular = if (last.stat(ctx.io)) |st| st.kind == .file else |_| false;
-    const by_name: ?[]const u8 = if (set.follow_name and regular and inputs.items[inputs.items.len - 1].owned) inputs.items[inputs.items.len - 1].name else null;
-    _ = ui.?.finishWith(quit_if_one, if (regular) last else null, by_name, later.items);
+    const final = &inputs.items[inputs.items.len - 1];
+    const regular = if (final.replacement != null or final.file == null) false else if (final.file.?.stat(ctx.io)) |st| st.kind == .file else |_| false;
+    const by_name: ?[]const u8 = if (set.follow_name and regular and !final.isStdin()) final.name else null;
+    // Preprocessors that have written everything are done with.
+    for (inputs.items) |*in| if (in.child != null) host.done(in);
+    _ = ui.?.finishWith(quit_if_one, if (regular) final.file.? else null, by_name, later.items);
     if (unread) |u| cli.warn(ctx, "{f}: {s}", .{ cli.Visible{ .name = u.name }, cli.errText(u.err) });
     return status;
+}
+
+fn shownName(source: lesshost.Source) []const u8 {
+    return if (source.isStdin()) "stdin" else source.name;
 }
 
 /// Standard output is not a terminal: copy the inputs as GNU less does. What
 /// cannot be shown is said in the output, in its place, and the status stays
 /// 0, also when the output cannot be written. No log file is kept.
-fn passThrough(ctx: cli.Context, names: []const []const u8, force: bool) u8 {
+fn passThrough(ctx: cli.Context, host: *lesshost.Host, names: []const []const u8, force: bool) u8 {
     var obuf: [8192]u8 = undefined;
     var out = Io.File.stdout().writerStreaming(ctx.io, &obuf);
     const w = &out.interface;
@@ -362,6 +407,20 @@ fn passThrough(ctx: cli.Context, names: []const []const u8, force: bool) u8 {
         } else false;
         if (again) continue;
         const stdin = std.mem.eql(u8, name, "-");
+        if (host.preprocess(name)) |found| {
+            var source = found;
+            defer host.postprocess(source);
+            defer host.done(&source);
+            w.writeAll(source.head) catch return status;
+            if (source.file) |f| while (true) {
+                const n = cli.readChunk(ctx.io, f, &buf) catch break;
+                if (n == 0) break;
+                w.writeAll(buf[0..n]) catch return status;
+                w.flush() catch return status;
+            };
+            w.flush() catch return status;
+            continue;
+        }
         const f = if (stdin) Io.File.stdin() else open: {
             const st = Io.Dir.cwd().statFile(ctx.io, name, .{}) catch |e| {
                 w.print("{s}: {s}\n", .{ name, cli.errText(e) }) catch return status;
@@ -400,22 +459,26 @@ fn passThrough(ctx: cli.Context, names: []const []const u8, force: bool) u8 {
 /// No terminal to page on, though the output is one: behave like cat. With
 /// `visible` (-R was not given) control characters are shown as the pager
 /// shows them.
-fn copyAll(ctx: cli.Context, inputs: []const Input, status_in: u8, visible: bool, log: ?Io.File) u8 {
+fn copyAll(ctx: cli.Context, host: *lesshost.Host, inputs: []lesshost.Source, status_in: u8, visible: bool, log: ?Io.File) u8 {
     var status = status_in;
     var obuf: [8192]u8 = undefined;
     var out = Io.File.stdout().writerStreaming(ctx.io, &obuf);
     var buf: [65536]u8 = undefined;
-    for (inputs) |in| {
+    for (inputs) |*in| {
+        defer host.done(in);
+        writeCopy(ctx.gpa, &out.interface, in.head, visible) catch
+            return copyFailed(out.err, status);
+        const file = in.file orelse continue;
         // The start of a character that the last read cut off.
         var held: usize = 0;
         while (true) {
-            const n = cli.readChunk(ctx.io, in.file, buf[held..]) catch |e| {
+            const n = cli.readChunk(ctx.io, file, buf[held..]) catch |e| {
                 cli.warn(ctx, "{f}: {s}", .{ cli.Visible{ .name = in.name }, cli.errText(e) });
                 status = 1;
                 break;
             };
             if (n == 0) break;
-            if (log) |f| if (!in.owned) f.writeStreamingAll(ctx.io, buf[held..][0..n]) catch {};
+            if (log) |f| if (in.isStdin()) f.writeStreamingAll(ctx.io, buf[held..][0..n]) catch {};
             const have = held + n;
             held = if (visible) pager.partialTail(buf[0..have]) else 0;
             writeCopy(ctx.gpa, &out.interface, buf[0 .. have - held], visible) catch

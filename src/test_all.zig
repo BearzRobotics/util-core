@@ -20,6 +20,7 @@ test {
     _ = @import("fsusage.zig");
     _ = @import("diskusage.zig");
     _ = @import("wordcount.zig");
+    _ = @import("lesskey.zig");
     _ = @import("lib/arch.zig");
     _ = @import("lib/b2sum.zig");
     _ = @import("lib/base32.zig");

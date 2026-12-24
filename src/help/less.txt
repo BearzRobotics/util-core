@@ -41,7 +41,12 @@ standard output is not a terminal, less copies its input like cat.
   -V, --version               output version information and exit
   -?, --help                  display this help and exit
   -f, --force                 off a terminal, open what is not a regular file
-  -b -B -c -C -d -D -h -k -K -L -n -P -q -Q -u -y --use-color
+  -L, --no-lessopen           do not use LESSOPEN
+  -t, --tag=TAG               start at TAG of the tags file
+  -T, --tag-file=FILE         the tags file (default: tags)
+      --lesskey-src=FILE      read key bindings from this lesskey file
+      --lesskey-content=TEXT  lesskey lines, separated by ';'
+  -b -B -c -C -d -D -h -k -K -n -P -q -Q -u -y --use-color
                               accepted for compatibility, no effect
 
 The LESS variable holds options and +commands to apply first. A +COMMAND is
@@ -64,6 +69,11 @@ Keys (a number typed first gives a count or a line):
   mX, 'X, ''                  set a mark, go to it, go back
   :n, :p, :x, :f              next, previous, first file; position
   -S, -N, -i, -I              toggle that option
+  &PATTERN                    show only matching lines (empty: all again)
+  v                           edit the file ($VISUAL, $EDITOR, vi)
+  !COMMAND, #COMMAND          run a shell command (#: with prompt codes)
+  |X COMMAND                  give the text from mark X to a command
+  :t TAG, t, T                go to a tag, the next, the previous one
   F                           follow: show new data as it arrives
   ^X, ^C (while following)    stop following
   =, ^G                       show the position
@@ -71,5 +81,6 @@ Keys (a number typed first gives a count or a line):
   h                           one-line help
   q, Q, ZZ, :q, ^C            quit
 
-Not implemented: tags (-t), editing (v), filtering (&), shell commands (!, |),
-lesskey files and input preprocessors (LESSOPEN).
+LESSOPEN and LESSCLOSE name an input preprocessor, and lesskey files bind
+keys and set variables, as for GNU less. LESSSECURE turns off the features
+that run programs or open other files; LESSSECURE_ALLOW names exceptions.
