@@ -87,7 +87,7 @@ pub fn main(ctx: cli.Context) u8 {
     const created = mktemp.create(env, a, plan) catch return 1;
     switch (created) {
         .failed => |e| {
-            if (!quiet) cli.warn(ctx, "failed to create {s} via template {f}: {s}", .{ if (make_dir) "directory" else "file", cli.quoteA(plan.full), cli.errText(e) });
+            if (!quiet) cli.warn(ctx, "failed to create {s} via template {f}: {s}", .{ if (make_dir) "directory" else "file", cli.quoteC(plan.full), cli.errText(e) });
             return 1;
         },
         .name => |name| {

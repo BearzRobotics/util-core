@@ -132,5 +132,12 @@ if [ -c /dev/full ]; then
     done
 fi
 
+printf "\n[ Issue #8: template quoting ]\n"
+for t in "nope/a'bXXX" "nope/n
+lXXX" "nope/éXXX"; do
+    run_tree "failed $t" ':' "$t"
+    run_tree "-d failed $t" ':' -d "$t"
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]
