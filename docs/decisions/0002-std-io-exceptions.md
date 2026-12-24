@@ -33,6 +33,7 @@ the command prints a one-line diagnostic. See `docs/portability.md`.
 | `ignoreSignal`, `defaultSignal`, `inheritSigpipe` | every entry point (SIGPIPE), `tee` (SIGINT, SIGPIPE) | `sigaction` | no signal API; Zig's runtime catches SIGPIPE, which would turn `cmd \| head` into a write-error message and lose an inherited "ignore" in the programs a command runs |
 | `umask` | `mkdir` | read the process umask (Linux: `umask(2)` set-and-restore; elsewhere 022) | no query API |
 | `terminalColumns` | `cat` (bat-style view) | `ioctl(TIOCGWINSZ)` on standard output | `Io.File.isTty` only answers yes or no |
+| `readReady` | `tail -f` on FIFOs and character devices | `poll` for input without blocking (false on Windows) | a read would block the other followed files |
 | `processAlive` | `tail --pid` | `kill(pid, 0)`; EPERM counts as alive | no signal or process-probe API |
 | `openAppend` | `tee -a` | `openat` with `O_APPEND` | `Io.Dir.createFile` has no append mode; a seek to the end is not atomic with concurrent writers |
 | `identity`, `supplementaryGroups` | `id`, `groups`, `whoami` | `getuid`/`geteuid`/`getgid`/`getegid`, `getgroups` | no process-identity API |

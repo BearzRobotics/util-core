@@ -83,6 +83,8 @@ const Followed = struct {
     dev: u64 = 0,
     ino: u64 = 0,
     ignored: bool = false,
+    /// A FIFO or device: it has no size, so it is read as data arrives.
+    stream: bool = false,
 };
 
 pub fn run(env: Env, cfg: Options, inputs: []const Input, writer: *Io.Writer, observer: Observer) error{ OutOfMemory, WriteFailed }!Result {
@@ -100,6 +102,7 @@ pub fn run(env: Env, cfg: Options, inputs: []const Input, writer: *Io.Writer, ob
     defer for (followed.items) |f| if (f.file) |fl| if (f.owned) fl.close(env.io);
 
     var buf: [64 * 1024]u8 = undefined;
+    var ignored_pipe = false;
     for (inputs) |in| {
         const name = in.name orelse "-";
         const opened = in.open(env.io) catch |e| {
@@ -121,7 +124,8 @@ pub fn run(env: Env, cfg: Options, inputs: []const Input, writer: *Io.Writer, ob
         var keep = false;
         defer if (!keep) opened.close(env.io);
         if (show_header) printHeader(&out, name, &first);
-        const is_regular = if (file.stat(env.io)) |st| st.kind == .file else |_| false;
+        const kind: ?Io.File.Kind = if (file.stat(env.io)) |st| st.kind else |_| null;
+        const is_regular = kind == .file;
         const end = tail(env, &out, file, cfg, is_regular and in.source == .path, &buf) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             out.flush();
@@ -129,8 +133,12 @@ pub fn run(env: Env, cfg: Options, inputs: []const Input, writer: *Io.Writer, ob
             status = 1;
             continue;
         };
-        if (cfg.follow and is_regular) {
-            const resume_at = switch (in.source) {
+        // As GNU does, -f is ignored for a pipe on standard input; other
+        // FIFOs and devices are followed.
+        const stream = kind == .character_device or kind == .named_pipe or kind == .unix_domain_socket;
+        if (cfg.follow and stream and in.source == .file and kind != .character_device) ignored_pipe = true;
+        if (cfg.follow and (is_regular or (stream and (in.source == .path or kind == .character_device)))) {
+            const resume_at = if (stream) 0 else switch (in.source) {
                 .path => end,
                 // An open descriptor need not have started at offset 0, so the
                 // number of bytes read from it says nothing about where it is.
@@ -143,6 +151,7 @@ pub fn run(env: Env, cfg: Options, inputs: []const Input, writer: *Io.Writer, ob
                 .owned = opened.owned,
                 .path = name,
                 .pos = resume_at,
+                .stream = stream,
                 .dev = if (fst) |f| (@as(u64, f.dev_major) << 32) | f.dev_minor else 0,
                 .ino = if (fst) |f| f.ino else 0,
             });
@@ -150,6 +159,7 @@ pub fn run(env: Env, cfg: Options, inputs: []const Input, writer: *Io.Writer, ob
         }
     }
     try out.finish();
+    if (cfg.follow and followed.items.len == 0 and ignored_pipe and status == 0) return .{};
     if (cfg.follow and followed.items.len == 0) {
         if (!cfg.retry or !cfg.follow_name) {
             observer.emit(.{ .name = "", .kind = .no_files_remaining });
@@ -325,6 +335,15 @@ const Follower = struct {
     exit_status: u8,
     activity: bool = false,
 
+    /// Name the file when the output changes files.
+    fn header(follower: *Follower, f: *const Followed, idx: usize) void {
+        if (!follower.headers or follower.last_printed == idx) return;
+        follower.out.write("\n==> ");
+        follower.out.write(if (std.mem.eql(u8, f.path, "-")) "standard input" else f.path);
+        follower.out.write(" <==\n");
+        follower.last_printed = idx;
+    }
+
     /// Copy what has been added to the open file `f` since the last call. This
     /// is also the last thing done with a descriptor before it is closed: after
     /// a rotation, the lines written just before it exist only there.
@@ -333,6 +352,21 @@ const Follower = struct {
         const out = follower.out;
         const buf = follower.buf;
         const fl = f.file orelse return;
+        if (f.stream) {
+            while (!out.failed and sys.readReady(fl.handle)) {
+                const n = common.readChunk(env.io, fl, buf) catch |e| {
+                    out.flush();
+                    follower.observer.emit(.{ .name = f.path, .kind = .read_failed, .err = e });
+                    follower.exit_status = 1;
+                    break;
+                };
+                if (n == 0) break;
+                follower.header(f, idx);
+                out.write(buf[0..n]);
+                follower.activity = true;
+            }
+            return;
+        }
         const size = fl.length(env.io) catch return;
         if (size < f.pos) {
             out.flush();
@@ -347,12 +381,7 @@ const Follower = struct {
                 break;
             };
             if (n == 0) break;
-            if (follower.headers and follower.last_printed != idx) {
-                out.write("\n==> ");
-                out.write(f.path);
-                out.write(" <==\n");
-                follower.last_printed = idx;
-            }
+            follower.header(f, idx);
             out.write(buf[0..n]);
             f.pos += n;
             follower.activity = true;
