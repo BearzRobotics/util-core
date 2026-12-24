@@ -44,6 +44,8 @@ pub const Options = struct {
 pub const Event = union(enum) {
     /// A line of a batch (`-f`) is not a date.
     invalid_date: []const u8,
+    /// The seconds of a time whose year is beyond struct tm (from `showLines`).
+    time_out_of_range: i64,
 };
 
 pub const Error = error{ OutOfMemory, WriteFailed, FormatFailed };
@@ -124,12 +126,22 @@ pub const Date = struct {
         return .{ .sec = t, .nsec = 0 };
     }
 
+    /// Whether `when` can be broken down; `show` fails for one that cannot.
+    pub fn inRange(d: *const Date, when: Timespec) bool {
+        return tzmod.fitsStructTm(&tzmod.localtime(&d.zone, when.sec));
+    }
+
     /// Write one date: the formatted line (`options.format` plus a newline)
     /// or the JSON object. `format` must already be `normalizeFormat`ted.
     pub fn show(d: *Date, writer: *Io.Writer, when: Timespec) Error!void {
         const gpa = d.env.gpa;
         var tm = tzmod.localtime(&d.zone, when.sec);
         tm.locale = d.options.locale;
+        // A year struct tm cannot hold: GNU prints an empty line and an error.
+        if (!tzmod.fitsStructTm(&tm)) {
+            if (!d.options.json) try writer.writeByte('\n');
+            return error.FormatFailed;
+        }
         if (d.options.json) {
             var aw: Io.Writer.Allocating = .init(gpa);
             defer aw.deinit();
@@ -157,7 +169,10 @@ pub const Date = struct {
             pos = if (e) |x| x + 1 else data.len;
             if (d.parse(line)) |when| {
                 d.show(writer, when) catch |err| switch (err) {
-                    error.FormatFailed => ok = false,
+                    error.FormatFailed => {
+                        ok = false;
+                        if (!d.inRange(when)) observer.emit(.{ .time_out_of_range = when.sec });
+                    },
                     else => |other| return other,
                 };
             } else {

@@ -148,7 +148,7 @@ One line per date on standard output. The formatted text is built per date and w
 # ENVIRONMENT
 
 TZ
-: Zone for input and output. Unset: the system zone from /etc/localtime. Empty: UTC. A name such as `Asia/Tokyo` is read from /usr/share/zoneinfo (TZif versions 1 to 4, including the POSIX rule footer), or a POSIX string such as `EST5EDT`. An unknown name behaves as UTC. **-u** overrides TZ. A `TZ="..."` prefix in a **-d** string overrides it for that string.
+: Zone for input and output. Unset: the system zone from /etc/localtime. Empty: the zone Universal (UTC). A name such as `Asia/Tokyo` is read from /usr/share/zoneinfo (TZif versions 1 to 4, including the POSIX rule footer), or a POSIX string such as `EST5EDT`. An unusable value keeps what can be read, as in glibc: `Bad/Zone` is UTC under the name `Bad`; with fewer than three letters the name is empty. **-u** overrides TZ. A `TZ="..."` prefix in a **-d** string overrides it for that string.
 
 LC_ALL, LC_TIME, LANG
 : Select month/day names, AM/PM and default layouts (in that order of precedence). `-R` always uses English names.
@@ -267,7 +267,7 @@ date: cannot set date: Operation not permitted
 # TROUBLESHOOTING
 
 "Wrong hour or zone abbreviation."
-: Check `echo $TZ` and `ls -l /etc/localtime`; run with `TZ=UTC date` to compare. An unknown TZ name silently gives UTC.
+: Check `echo $TZ` and `ls -l /etc/localtime`; run with `TZ=UTC date` to compare. An unknown TZ name silently gives UTC, under the leading letters of the name.
 
 "date -d '12:00 -2 hours' fails."
 : `-2` is read as a zone. Write `2 hours ago` or `12:00 UTC -2 hours`.
@@ -295,7 +295,8 @@ See docs/compatibility/date.md for details.
 
 - `--debug` is accepted and ignored (GNU prints the parse trace to standard error).
 - Leap seconds are not modelled.
-- `--help` omits the "GNU coreutils online help" footer.
+- Date strings that still differ from GNU: a relative step that lands in the whole day a zone skipped (Pacific/Apia, `2011-12-31 12:00 yesterday`) gives the day after GNU's; enormous minute counts near a clock change can differ by the hour.
+- A TZ rule string with a zone name over 12 characters is cut to 12; one with an unfinished `M` date (`ABC1DEF,M3`) has no daylight time here.
 
 # SEE ALSO
 

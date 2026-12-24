@@ -53,9 +53,14 @@ const BatchReport = struct {
         self.out.flush() catch {};
         switch (ev) {
             .invalid_date => |line| cli.warn(self.ctx, "invalid date {f}", .{cli.quoteC(line)}),
+            .time_out_of_range => |sec| outOfRange(self.ctx, sec),
         }
     }
 };
+
+fn outOfRange(ctx: cli.Context, sec: i64) void {
+    cli.warn(ctx, "time '{d}' is out of range", .{sec});
+}
 
 /// A failed write to standard output, as `cli.finish` reports it.
 fn writeFailed(stdout: *Io.File.Writer) u8 {
@@ -207,7 +212,9 @@ pub fn main(ctx: cli.Context) u8 {
     var ok = true;
     if (batch_file) |bf| {
         const file = cli.openInput(ctx.io, bf) catch |e| {
-            cli.warn(ctx, "{f}: {s}", .{ cli.quote(bf), cli.errText(e) });
+            // GNU opens a directory and fails to read it.
+            const what = if (e == error.IsDir) "read error: " else "";
+            cli.warn(ctx, "{f}: {s}{s}", .{ cli.quote(bf), what, cli.errText(e) });
             return 1;
         };
         defer cli.closeInput(ctx.io, file);
@@ -269,7 +276,13 @@ pub fn main(ctx: cli.Context) u8 {
         }
     }
     d.show(&stdout.interface, when) catch |e| switch (e) {
-        error.FormatFailed => ok = false,
+        error.FormatFailed => {
+            ok = false;
+            if (!d.inRange(when)) {
+                stdout.interface.flush() catch return writeFailed(&stdout);
+                outOfRange(ctx, when.sec);
+            }
+        },
         error.OutOfMemory => return dateOom(ctx),
         error.WriteFailed => return writeFailed(&stdout),
     };
