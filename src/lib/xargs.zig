@@ -14,9 +14,11 @@
 //! have been waited for, exactly as the executable exits.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const programpath = @import("../programpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
+const fu = @import("fu_common.zig");
 const sys = @import("../sys.zig");
 const quotearg = @import("../quotearg.zig");
 const subprog = @import("subprog.zig");
@@ -39,7 +41,8 @@ pub const Event = union(enum) {
     child_signaled: struct { name: []const u8, signal: u32 },
     wait_failed: []const u8,
     /// The command could not be started; the run aborts with 127 (not found)
-    /// or 126.
+    /// or 126. With `open_tty` and no terminal, `name` is "/dev/tty" and the
+    /// status is 125.
     spawn_failed: struct { name: []const u8, err: anyerror },
     /// -I with an empty replacement string and an argument that is not empty:
     /// the string is found at the same place forever, so the command grows
@@ -146,26 +149,64 @@ fn readStackLimit(env: Env) usize {
 /// The byte for a `-d` argument: one character or an escape sequence starting
 /// with a backslash; null when it is neither.
 pub fn parseDelimiter(s: []const u8) ?u8 {
-    if (s.len == 1) return s[0];
-    if (s.len >= 2 and s[0] == '\\') {
-        if (s.len == 2) switch (s[1]) {
-            'a' => return 7,
-            'b' => return 8,
-            'f' => return 12,
-            'n' => return '\n',
-            'r' => return '\r',
-            't' => return '\t',
-            'v' => return 11,
-            '\\' => return '\\',
-            '0' => return 0,
-            else => {},
-        };
-        if (s[1] == 'x' and s.len > 2) {
-            if (std.fmt.parseInt(u8, s[2..], 16)) |v| return v else |_| {}
-        }
-        if (std.fmt.parseInt(u8, s[1..], 8)) |v| return v else |_| {}
+    return switch (checkDelimiter(s)) {
+        .byte => |b| b,
+        else => null,
+    };
+}
+
+pub const Delimiter = union(enum) {
+    byte: u8,
+    /// Neither one character nor starting with a backslash.
+    invalid,
+    /// A backslash followed by nothing that is understood.
+    bad_escape,
+    /// An octal or hexadecimal value above 255 (`max` is 255 in that base).
+    too_big: struct { max: []const u8 },
+    /// Characters after the digits of an octal or hexadecimal escape.
+    trailing: []const u8,
+};
+
+/// As `parseDelimiter`, saying why an argument is not accepted. The rules are
+/// those of GNU xargs, as observed: what follows a letter escape is ignored,
+/// and digits are read as `strtoul` reads them.
+pub fn checkDelimiter(s: []const u8) Delimiter {
+    if (s.len == 1) return .{ .byte = s[0] };
+    if (s.len < 2 or s[0] != '\\') return .invalid;
+    var base: u8 = 8;
+    var rest = s[1..];
+    switch (s[1]) {
+        'a' => return .{ .byte = 7 },
+        'b' => return .{ .byte = 8 },
+        'f' => return .{ .byte = 12 },
+        'n' => return .{ .byte = '\n' },
+        'r' => return .{ .byte = '\r' },
+        't' => return .{ .byte = '\t' },
+        'v' => return .{ .byte = 11 },
+        '\\' => return .{ .byte = '\\' },
+        'x' => {
+            base = 16;
+            rest = s[2..];
+        },
+        '0'...'9' => {},
+        else => return .bad_escape,
     }
-    return null;
+    var i: usize = 0;
+    while (i < rest.len and std.ascii.isWhitespace(rest[i])) i += 1;
+    const negative = i < rest.len and rest[i] == '-';
+    if (i < rest.len and (rest[i] == '+' or rest[i] == '-')) i += 1;
+    if (base == 16 and i + 2 < rest.len and rest[i] == '0' and (rest[i + 1] | 0x20) == 'x' and std.ascii.isHex(rest[i + 2])) i += 2;
+    const digits = i;
+    var value: u64 = 0;
+    while (i < rest.len) : (i += 1) {
+        const d = std.fmt.charToDigit(rest[i], base) catch break;
+        value = value *| base +| d;
+    }
+    // Without a digit nothing was read at all.
+    const tail = if (i == digits) rest else rest[i..];
+    if (value > 255 or (negative and value != 0)) return .{ .too_big = .{ .max = if (base == 16) "ff" else "377" } };
+    if (tail.len > 0) return .{ .trailing = tail };
+    return .{ .byte = @intCast(value) };
 }
 
 const Running = struct { child: std.process.Child, slot: usize };
@@ -316,9 +357,10 @@ fn runCommand(x: *X) Stop!void {
     if (x.opt.confirm != null or x.opt.verbose) {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(gpa);
+        const utf8 = fu.localeIsUtf8(x.env);
         for (argv.items, 0..) |a, i| {
             if (i > 0) try line.append(gpa, ' ');
-            try quotearg.quote(&line, gpa, a, .shell_escape, null);
+            try quotearg.quoteIn(&line, gpa, a, .shell_escape, null, utf8);
         }
         if (x.opt.confirm) |c| {
             switch (c.func(c.context, line.items)) {
@@ -340,7 +382,8 @@ fn runCommand(x: *X) Stop!void {
     defer if (env_copy) |*m| m.deinit();
     // The lowest slot number no running command has, as GNU xargs.
     var slot: usize = 0;
-    if (x.opt.slot_var) |sv| {
+    // A name no environment can hold is left alone (the executable refuses it).
+    if (x.opt.slot_var) |sv| if (sv.len > 0 and std.mem.indexOfScalar(u8, sv, '=') == null) {
         while (slotInUse(x, slot)) slot += 1;
         if (x.env.environ) |m| {
             env_copy = m.clone(gpa) catch null;
@@ -349,19 +392,28 @@ fn runCommand(x: *X) Stop!void {
                 ec.put(sv, std.fmt.bufPrint(&nb, "{d}", .{slot}) catch "0") catch {};
             }
         }
-    }
+    };
     x.ran_any = true;
     var stdin_opt: std.process.SpawnOptions.StdIo = if (x.opt.inherit_stdin) .inherit else .ignore;
     var tty_file: ?Io.File = null;
     defer if (tty_file) |f| f.close(x.env.io);
     if (x.opt.open_tty) {
-        tty_file = Io.Dir.cwd().openFile(x.env.io, "/dev/tty", .{}) catch null;
-        if (tty_file) |f| stdin_opt = .{ .file = f };
+        if (Io.Dir.cwd().openFile(x.env.io, "/dev/tty", .{})) |f| {
+            tty_file = f;
+            stdin_opt = .{ .file = f };
+        } else |e| if (builtin.os.tag != .windows) {
+            // GNU ends the run with 125 here.
+            x.observer.emit(.{ .spawn_failed = .{ .name = "/dev/tty", .err = e } });
+            try finishAll(x);
+            return x.abort(125);
+        }
     }
     // On Windows the program is found through PATH here, so that one in the
     // current directory is not run for a bare name.
     const name = argv.items[0];
-    const program: ?[]const u8 = programpath.resolve(x.env, gpa, name) catch |e| switch (e) {
+    // An empty name is no file: not found, rather than what a PATH search
+    // would make of the directories themselves.
+    const program: ?[]const u8 = if (name.len == 0) null else programpath.resolve(x.env, gpa, name) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.FileNotFound => null,
     };
@@ -457,7 +509,8 @@ fn addItem(x: *X, item: []u8) Stop!void {
                 x.observer.emit(.argument_line_too_long);
                 return x.abort(1);
             }
-            if (x.opt.exit_if_too_long and (x.opt.max_args != 0 or x.opt.max_lines != 0)) {
+            // -L implies -x.
+            if (x.opt.max_lines != 0 or (x.opt.exit_if_too_long and x.opt.max_args != 0)) {
                 x.observer.emit(.argument_list_too_long);
                 try finishAll(x);
                 return x.abort(1);
@@ -496,21 +549,30 @@ fn nextByte(x: *X, r: *Io.Reader) ?u8 {
     };
 }
 
-/// Add a byte to the item being read. An item as long as a whole command line
-/// can never be passed on, so reading stops there instead of collecting an
-/// endless one. As GNU xargs, run the items already waiting first, except
-/// where a command must be complete (-I, -L, -x).
+/// Add a byte to the item being read. An item that cannot fit a command line
+/// even by itself is never passed on, so reading stops there instead of
+/// collecting an endless one. As GNU xargs, run the items already waiting
+/// first, except where a command must be complete (-I, -L, -x).
 fn appendByte(x: *X, tok: *std.ArrayList(u8), c: u8) Stop!void {
-    if (tok.items.len + 1 >= x.max_chars) {
+    // What the item shares a line with. With -I the items are not appended,
+    // and GNU counts the command's name once a command has run.
+    const base = if (x.opt.replace == null)
+        initialBytes(x)
+    else if (x.ran_any) x.initial[0].len + 1 else 0;
+    if (base + tok.items.len + 2 > x.max_chars) {
         const partial_ok = x.opt.replace == null and x.opt.max_lines == 0 and !x.opt.exit_if_too_long;
         if (partial_ok and x.items.items.len > 0) try runCommand(x);
-        // When the command itself does not fit, that is what is wrong.
-        const command_too_big = x.opt.replace == null and initialBytes(x) > x.max_chars;
-        x.observer.emit(if (command_too_big) .cannot_fit_single_argument else .argument_line_too_long);
+        x.observer.emit(.argument_line_too_long);
         try finishAll(x);
         return x.abort(1);
     }
     try tok.append(x.env.gpa, c);
+}
+
+/// The items waiting when a quote is not closed still run, unless the command
+/// had to be complete (-L, -x).
+fn runBeforeUnmatched(x: *X) Stop!void {
+    if (x.items.items.len > 0 and x.opt.max_lines == 0 and !x.opt.exit_if_too_long) try runCommand(x);
 }
 
 fn unmatchedQuote(x: *X, quote: u8) Stop {
@@ -558,7 +620,7 @@ fn processInput(x: *X, rd: *Io.Reader) Stop!void {
                 break;
             }
             if (quote != 0) {
-                if (x.items.items.len > 0 and x.opt.max_lines == 0) try runCommand(x);
+                try runBeforeUnmatched(x);
                 return unmatchedQuote(x, quote);
             }
             if (in_token) {
@@ -582,7 +644,7 @@ fn processInput(x: *X, rd: *Io.Reader) Stop!void {
         }
         if (quote != 0) {
             if (c == '\n') {
-                if (x.items.items.len > 0 and x.opt.max_lines == 0) try runCommand(x);
+                try runBeforeUnmatched(x);
                 return unmatchedQuote(x, quote);
             }
             if (c == quote) quote = 0 else try appendByte(x, &tok, c);
@@ -651,6 +713,11 @@ fn finishToken(x: *X, tok: *std.ArrayList(u8), count_line: bool) Stop!void {
 }
 
 fn runAll(x: *X, input: *Io.Reader) Stop!void {
+    // The command and its own arguments must fit, whatever the input holds.
+    if (x.opt.replace == null and initialBytes(x) > x.max_chars) {
+        x.observer.emit(.cannot_fit_single_argument);
+        return x.abort(1);
+    }
     try processInput(x, input);
     if (x.items.items.len > 0 or (!x.opt.no_run_if_empty and !x.ran_any and x.opt.replace == null)) {
         try runCommand(x);
@@ -686,6 +753,9 @@ pub fn run(env: Env, options: Options, input: *Io.Reader, observer: Observer) er
 }
 
 test "parseDelimiter" {
+    try std.testing.expectEqual(@as(?u8, '\\'), parseDelimiter("\\\\a"));
+    try std.testing.expectEqual(@as(?u8, 4), parseDelimiter("\\x 4"));
+    try std.testing.expectEqual(@as(?u8, null), parseDelimiter("\\+7"));
     try std.testing.expectEqual(@as(?u8, ','), parseDelimiter(","));
     try std.testing.expectEqual(@as(?u8, '\n'), parseDelimiter("\\n"));
     try std.testing.expectEqual(@as(?u8, 0x41), parseDelimiter("\\x41"));

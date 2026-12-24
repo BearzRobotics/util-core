@@ -110,7 +110,7 @@ directory ("find . -delete"): a shell can drop an empty one before find starts.
 : Follow a symbolic link only when it is a starting point named on the command line, and only to decide how to treat that starting point. Below it nothing is followed. `find -H lnk -type l` prints nothing when lnk is a link to a file, while `find lnk -type l` prints `lnk`.
 
 -L
-: Follow every symbolic link. Links to directories are descended into; a link to a missing target is reported as a broken link (type `l`). Loops are detected and reported as `File system loop detected; X is part of the same file system loop as Y.`, status 1. The old predicate `-follow` is like `-L` but is positional and may appear after the starting points.
+: Follow every symbolic link. Links to directories are descended into; a link to a missing target is reported as a broken link (type `l`). Loops are detected and reported as `File system loop detected; X is part of the same file system loop as Y.`, status 1. A link that cannot be followed for another reason than a missing target (a loop of links, a directory that may not be searched) is reported, status 1. The old predicate `-follow` is like `-L` but is positional and may appear after the starting points.
 
 -D opts, -O level
 : Accepted for compatibility. `-D help` prints the list of debug flags; unknown flags give `Ignoring unrecognised debug flag NAME`. The flags do nothing. `-O` needs a decimal digit (`-O3`); the level has no effect.
@@ -137,7 +137,7 @@ directory ("find . -delete"): a shell can drop an empty one before find starts.
 In a numeric test N means exactly N, `+N` more than N, `-N` fewer than N.
 
 -name GLOB, -iname GLOB
-: Match the last component (base name) against a shell glob (`*`, `?`, `[...]`); `-iname` ignores case. A leading `.` is matched by `*`, unlike the shell. The glob is a pattern, so quote it to stop the shell expanding it first. Matching is byte-wise (C locale), not multibyte-aware.
+: Match the last component (base name) against a shell glob (`*`, `?`, `[...]`); `-iname` ignores case. A leading `.` is matched by `*`, unlike the shell. The glob is a pattern, so quote it to stop the shell expanding it first. In a UTF-8 locale `?` and a bracket expression also take a whole character and `-iname` ignores the case of letters outside ASCII; `-path`, `-lname` and `-regex` read characters the same way.
 
 -path GLOB, -wholename, -ipath, -iwholename
 : Match the whole path as printed, including the starting point. `*` matches `/` too. `-path './d'` matches only the start point exactly as written.
@@ -167,7 +167,7 @@ In a numeric test N means exactly N, `+N` more than N, `-N` fewer than N.
 : Number of hard links; inode number; same device and inode as FILE (follows links only with `-L`).
 
 -atime N, -ctime N, -mtime N, -amin N, -cmin N, -mmin N, -used N
-: Last access, status change or modification time. The `*time` tests count 24-hour periods, rounded down: `-mtime 0` is "less than 24 hours ago", `-mtime +1` is "at least 48 hours ago", `-mtime 1` is "between 24 and 48 hours ago". The `*min` tests count minutes and round up. `-used N` is days between last status change and last access. `-daystart` moves the origin to local midnight.
+: Last access, status change or modification time. The `*time` tests count 24-hour periods, rounded down: `-mtime 0` is "less than 24 hours ago", `-mtime +1` is "at least 48 hours ago", `-mtime 1` is "between 24 and 48 hours ago". The `*min` tests count minutes and round up. `-used N` is days between last status change and last access. N may be a fraction (`-mtime -1.5`, `-mmin +0.5`). `-daystart` moves the origin to local midnight.
 
 -newer FILE, -anewer FILE, -cnewer FILE, -newerXY REF
 : Modified (access, status change) more recently than FILE's modification time. `-newerXY`: X is the time of the file being tested (`a`, `c`, `m`), Y the time of REF (`a`, `c`, `m`), or `t` meaning REF is a date string: `-newermt '2026-01-01 12:00'`. `B` (birth time) is rejected as GNU does.
@@ -190,7 +190,7 @@ In a numeric test N means exactly N, `+N` more than N, `-N` fewer than N.
 : Write the path and a newline, or a NUL. Use **-print0** with `xargs -0`, `sort -z`, `cpio -0` and `while IFS= read -rd ''` so names with spaces and newlines are safe. On a terminal unprintable bytes of a name show as `?`; in a pipe or file the bytes are exact.
 
 -printf FORMAT, -fprintf FILE FORMAT, -fprint FILE, -fprint0 FILE
-: Format directives as GNU: `%p` path, `%f` base name, `%h` directory, `%P` path without starting point, `%s` size, `%b` blocks, `%m` octal mode, `%M` symbolic mode, `%u %g` names, `%U %G` ids, `%y %Y` type (`%Y` of link target), `%l` link target, `%d` depth, `%i` inode, `%n` links, `%F` file system type, `%T@`, `%TY-%Tm-%Td`, `%A`, `%C` times; escapes `\n \t \0 \\`, `%%`. `-printf` adds no newline by itself. An unknown directive is a warning (`unrecognized format directive`) and is copied literally. The `-f` forms write to FILE instead of standard output, creating or truncating it when the search starts.
+: Format directives as GNU: `%p` path, `%f` base name, `%h` directory, `%P` path without starting point, `%s` size, `%b` blocks, `%m` octal mode, `%M` symbolic mode, `%u %g` names, `%U %G` ids, `%y %Y` type (`%Y` of link target), `%l` link target, `%d` depth, `%i` inode, `%n` links, `%F` file system type, `%T@`, `%TY-%Tm-%Td`, `%A`, `%C` times; escapes `\n \t \0 \\`, `%%`. `-printf` adds no newline by itself. The flags `+` and space apply to `%d` and `%S`. An unknown directive is a warning (`unrecognized format directive`) and is copied literally; `%{`, `%[` and `%(` are reserved and are errors. The `-f` forms write to FILE instead of standard output, creating or truncating it when the search starts.
 
 -ls, -fls FILE
 : `ls -dils` style listing (inode, blocks, mode, links, owner, group, size, mtime, name, `-> target`); names are quoted.
@@ -199,13 +199,13 @@ In a numeric test N means exactly N, `+N` more than N, `-N` fewer than N.
 : Not in GNU. One JSON object per file, one per line; counts as an action.
 
 -exec CMD ARGS ; / -exec CMD ARGS {} +
-: Run CMD, replacing `{}` with the path (`;` form: one run per file; true if CMD exits 0). The `+` form appends as many paths as fit (about 100 KB per command line) to the end, running again as needed; its result is always true, but a non-zero exit of any run makes find's own status 1. `{}` must be the last argument before `+`. Quote `;` as `\;`.
+: Run CMD, replacing `{}` with the path (`;` form: one run per file; true if CMD exits 0). The `+` form appends as many paths as fit (up to 128 KiB per command line) to the end, running again as needed; its result is always true, but a non-zero exit of any run makes find's own status 1. `{}` must be the last argument before `+`. Quote `;` as `\;`.
 
 -execdir CMD ARGS ; / -execdir CMD ARGS {} +
 : Like **-exec** but runs CMD in the directory that holds the file, with `./name` as `{}`. Safer against races. Refused (`The current directory is included in the PATH environment variable, which is insecure in combination with the -execdir action of find.`) if PATH has an empty entry or a relative directory.
 
 -ok CMD ;, -okdir CMD ;
-: Prompt `< CMD ... FILE > ?` on standard error and read a line from standard input; run only if the line starts with `y` or `Y`. Standard input is the answer source, so it cannot be a pipe of file names. Not allowed with `-files0-from -`.
+: Prompt `< CMD ... FILE > ?` on standard error and read a line from standard input; run only if the line starts with `y` or `Y`. Standard input is the answer source, so it cannot be a pipe of file names; the command itself is run with its standard input closed, as in GNU. Not allowed with `-files0-from -`.
 
 -delete
 : Remove the file or empty directory (`rmdir`). Implies **-depth**. It is true if the removal succeeded; failure prints `cannot delete NAME: REASON` and status 1. See CAVEATS.
@@ -232,7 +232,7 @@ EXPRESSION
 : Tests, actions, options and operators. Arguments that are shell metacharacters (`(`, `)`, `;`, `!`, `*`) must be quoted or backslashed.
 
 -files0-from FILE
-: Replace the starting points with the NUL-separated names in FILE (`-` for standard input). Empty FILE means nothing to search (not the current directory). An empty name in the list is `FILE:N: invalid zero-length file name` and gives status 1 after the rest are searched. It cannot be combined with operands (`extra operand NAME` / `file operands cannot be combined with -files0-from`). The whole list is read before the search begins.
+: Replace the starting points with the NUL-separated names in FILE (`-` for standard input). Empty FILE means nothing to search (not the current directory). An empty name in the list is `FILE:N: invalid zero-length file name` and gives status 1 after the rest are searched. It cannot be combined with operands (`extra operand NAME` / `file operands cannot be combined with -files0-from`). The list is read as the search goes, so **-quit** stops reading it.
 
 # INPUT
 
@@ -380,7 +380,7 @@ Slow on network file systems or huge trees
 
 # CAVEATS
 
-- `-delete` is irreversible and has no confirmation. It uses `unlink` or `rmdir` on the entry found; with `-L` the entry is the link name, not its target.
+- `-delete` is irreversible and has no confirmation. It uses `unlink` or `rmdir` on the entry found; with `-L` or `-H` a link to a directory is refused (`cannot delete 'X': Not a directory`) and stays, as do the directories above it, though the files found through it are deleted.
 - The expression is evaluated left to right with short-circuit; a test that comes after `-delete`, `-exec` or `-ok` does not protect the files already handled.
 - Names with newlines are printed unchanged by `-print` when not on a terminal; use `-print0`.
 - The result of `-exec ... {} +` is always true.
@@ -397,7 +397,7 @@ Status 1 is returned for every kind of error; the search carries on after file-l
 
 # ENVIRONMENT
 
-none (locale variables are ignored; behaviour is that of the C locale)
+LC_ALL, LC_CTYPE, LANG: a UTF-8 charset makes names and patterns be read as characters and messages quote names with typographic marks; messages are in English. PATH: finds the programs of `-exec`; `-execdir` refuses relative entries. TZ: times shown and `-daystart`.
 
 # STANDARD STREAMS
 
@@ -414,10 +414,8 @@ See docs/compatibility/find.md for details.
 # LIMITATIONS
 
 - User and group names come from `/etc/passwd` and `/etc/group`, then from the name service cache daemon (nscd, nsncd or unscd) if one is running; no NSS module is loaded. GNU asks the C library, which knows more sources. With no such daemon, for accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `-user NAME` and `-group NAME` do not know them, `-nouser` and `-nogroup` take them for missing, and `-ls` and `-printf` give numbers.
-- Only the C locale and UTF-8 quoting of file names in messages are handled; there is no multibyte-aware matching in -name.
-- `-regex` accepts Emacs, POSIX basic and extended syntax by translating them to the regex-zig Perl dialect; leftmost-longest alternation is not emulated (the whole path must match, so results are the same except for rare cases with back-references).
+- `-regex` accepts Emacs, POSIX basic and extended syntax by translating them to the regex-zig Perl dialect.
 - -context (SELinux), -D tracing output and the optimiser (-O) are not implemented.
-- `-exec` batching limits are fixed (about 100 KB) instead of being computed from ARG_MAX.
 - `-fstype` reads /proc/self/mountinfo; file systems not listed there report `unknown`.
 
 # SEE ALSO

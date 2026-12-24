@@ -9,7 +9,7 @@ export TZ=UTC
 printf 'a b c\nd e\n\nf\n' > in1; printf 'a\nb\nc\nd\ne\n' > in2; printf "it's \"quoted\" 'x y' \"p q\"\n" > in3
 printf 'a\0b c\0\0d\0' > in4; printf 'one\ntwo  \nthree\\\nfour\n' > in5; printf '  lead and trail  \n' > in6
 printf 'a b\nEND c\nd\n' > in7; printf 'x\\ y \\\\z \\"q\n' > in8; printf 'a\tb\tc\n' > in9; printf 'a,b,c' > in10
-printf 'unterminated "quote\n' > in11; printf "unterminated 'quote\n" > in12; : > empty; printf '\n\n\n' > blank
+printf '1\n2\n' > two_items; printf 'unterminated "quote\n' > in11; printf "unterminated 'quote\n" > in12; : > empty; printf '\n\n\n' > blank
 printf 'a b \nc\n' > in13; printf 'a\n\n\nb\n' > in14; seq 1 25 > in15; printf 'x\0' > in16
 printf '%s\n' "$(printf 'z%.0s' $(seq 1 3000))" "$(printf 'y%.0s' $(seq 1 3000))" > in17
 
@@ -258,5 +258,49 @@ for s in 4 24 25 26 29 30 54 55; do
 done
 printf 'abc\n' > "$TEST_TMP/short-item"
 CMP_STDIN="$TEST_TMP/short-item" run_cmp "-I -s smaller than the command" -s 4 -I{} echo '{}{}'
+
+# -d escapes, -E beside -0/-d, --process-slot-var, an empty command (#6).
+for d in '\q' '\x' '\x4g' '\x100' '\x-1' '\ 7' '\+7' '\400' '\99' '\1_0' '\\a' '\nx' '\x 4' '\08'; do
+    run_x "-d '$d'" two_items -d "$d" printf '<%s>'
+done
+run_x "-0 -E warns" two_items -0 -E END echo
+run_x "-d -E warns" two_items --eof=X -d: echo
+run_x "-0 -E empty" two_items -E '' -0 echo
+run_x "--process-slot-var with =" two_items --process-slot-var=A=B echo
+run_x "--process-slot-var empty" two_items --process-slot-var= echo
+run_x "--process-slot-var = before -n0" two_items --process-slot-var== -n0 echo
+run_x "empty command name" two_items ''
+# The prompt and the message follow each other with nothing between.
+out=$(printf 'x\n' | setsid -w "$BIN_DIR/xargs" -p true 2>&1; echo "status $?")
+case $out in
+"true x"*xargs:" failed to open /dev/tty"*"status 1")
+    case $out in "true x "*) FAIL=$((FAIL + 1)); echo "FAIL -p without a terminal: $out" ;; *) PASS=$((PASS + 1)); echo "PASS -p without a terminal" ;; esac ;;
+*) FAIL=$((FAIL + 1)); echo "FAIL -p without a terminal: $out" ;;
+esac
+if command -v setsid >/dev/null 2>&1; then
+    out=$(printf 'x\n' | setsid -w "$BIN_DIR/xargs" -o echo 2>&1; echo "status $?")
+    case $out in
+    *"'/dev/tty': No such device or address"*"status 125") PASS=$((PASS + 1)); echo "PASS -o without a terminal" ;;
+    *) FAIL=$((FAIL + 1)); echo "FAIL -o without a terminal: $out" ;;
+    esac
+fi
+if make_locales; then
+    printf '\303\251 \303\251x \302\200 a\303b\n' > utf
+    g=$(LC_ALL=C.UTF-8 gnu -t true < utf 2>&1); o=$(LC_ALL=C.UTF-8 ours -t true < utf 2>&1)
+    if [ "$g" = "$o" ]; then PASS=$((PASS + 1)); echo "PASS -t in a UTF-8 locale"; else FAIL=$((FAIL + 1)); echo "FAIL -t in a UTF-8 locale: $g / $o"; fi
+    drop_locales
+fi
+
+# -s, -x and -L where an item or the command does not fit.
+lim() { d="$1"; printf "$2" > "$TEST_TMP/lim.in"; shift 2; CMP_STDIN="$TEST_TMP/lim.in" run_cmp "$d" "$@"; }
+lim "-s smaller than the command, no input" '' -s 4
+lim "-s smaller than the command -r -L1" '' -s 1 -r -L1
+lim "-x, an item that cannot fit" 'aa\naaaaaa\n' -s 20 -x echo xxxxxxxxxx
+lim "-n -x, an item that cannot fit" 'aa\naaaaaa\n' -s 20 -n5 -x echo xxxxxxxxxx
+lim "an item that cannot fit" 'aa\naaaaaa\n' -s 20 echo xxxxxxxxxx
+lim "-L implies -x" 'aaa aaaa \n' -s 12 -L1 true y
+lim "-x, unmatched quote" 'aaaaaaaa\n"aaa\n' -x -s 24 echo
+lim "-I counts the command after the first" 'a\naaaaaaaaaa\n' -s 15 -I{} echo
+lim "-I first item alone" 'aaaaaaaaaa\n' -s 11 -I{} echo
 
 cd /; print_summary

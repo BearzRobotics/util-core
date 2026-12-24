@@ -86,7 +86,7 @@ then lists every file, and anyone can read it.
 : Extra options for the walk, as for `find(1)`: `-xdev` / `-mount` (stay on one file system), `-depth`, `-maxdepth N`, `-mindepth N`, `-noleaf` and others that do not change what is selected. An unknown option gives `find: unknown predicate `-bogus'` and the run continues. A bad number gives `find: Expected a positive decimal integer argument to -maxdepth, but got 'x'`. Environment: FINDOPTIONS.
 
 --output=FILE
-: Database to write. The file is replaced atomically (see CONCURRENCY AND ATOMICITY) and created readable by everyone (mode 0644 observed). Environment: LOCATE_DB. A database in a directory that does not exist or cannot be written gives `updatedb: DIR/FILE.n: No such file or directory` / `Permission denied` followed by `Failed to generate DIR/FILE.n` (status 1; the old database is untouched).
+: Database to write. The file is replaced atomically (see CONCURRENCY AND ATOMICITY) and created readable by everyone (mode 0644 observed). Environment: LOCATE_DB. A database in a directory that does not exist or cannot be written gives `updatedb: DIR/FILE.n: No such file or directory` / `Permission denied` followed by `Failed to generate DIR/FILE.n` (status 2; the old database is untouched). `--output` with no file name is reported, no database is written and the status is 0, as GNU's.
 
 --dbformat=FORMAT
 : `LOCATE02` (default, GNU findutils) or `slocate`. Anything else: `Unsupported locate database format X: Supported formats are:` / `LOCATE02, slocate` (status 1). locate warns that an slocate database is read with `-e` forced on.
@@ -229,6 +229,7 @@ All names are collected and sorted in memory, and the whole database is built in
 |---|---|
 | 0 | Success. |
 | 1 | An error occurred (or, for check-style modes, a check failed). |
+| 2 | updatedb only: the new database could not be created. |
 
 
 # ENVIRONMENT

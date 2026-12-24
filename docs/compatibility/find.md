@@ -27,10 +27,10 @@ GNU findutils 4.10.0 (`/usr/bin/find --version` on the development machine). Con
 - Entries are visited in readdir order (fts without a comparison function); `-depth` visits directories after their contents.
 - If the expression has no action other than -prune or -quit, `-print` is added.
 - As GNU find, the walk works relative to the open directories: tests, `-delete` and the directory listing use the entry in the directory that was listed, and a directory replaced by a symbolic link during the walk is not followed under `-P` (it is reported, as is one replaced by another directory). Paths longer than PATH_MAX are walked. Unlike GNU, the walk stops with `File name too long` below 10000 levels (4000 in a debug build) or 64 KiB of path.
-- `-exec ... +` batches arguments (about 100 KB per command line) and runs the rest at the end; `-execdir` runs in the file's directory with a `./name` argument. That directory is the one the walk has open (for a start point, its parent as it was when the walk of that start point began), so renaming things in the tree cannot send the command elsewhere. A batched `-execdir ... +` runs when the walk moves to another directory, as in GNU find.
+- `-exec ... +` batches arguments (up to 128 KiB per command line, as GNU find; less where the system's limit is lower) and runs the rest at the end; `-execdir` runs in the file's directory with a `./name` argument. That directory is the one the walk has open (for a start point, its parent as it was when the walk of that start point began), so renaming things in the tree cannot send the command elsewhere. A batched `-execdir ... +` runs when the walk moves to another directory, as in GNU find.
 - As GNU does, `-execdir` and `-okdir` are refused, before anything is searched, when PATH has an empty element, `.` or any other relative directory, since the program would be looked up inside the searched tree. An unset PATH is accepted. On Windows the system would also look for a bare program name in the directory the command runs in; there find (and xargs) look the name up in the absolute PATH entries themselves, with PATHEXT, and start it by its full path. A name that PATH does not have is reported as not found (checked under wine, not on Windows itself).
 - On a terminal, `-print`, `-fprint`, `-printf` and `-fprintf` show unprintable characters of path names and link targets as `?`, as GNU find does; other destinations and `-print0` are byte-exact. The set of printable characters in UTF-8 locales comes from util-core's Unicode tables, which can be older than the system's, so a recently assigned character may show as `?`. (`-json`, an extension, is JSON-escaped only.) The library does this only when `RunOptions.terminals` is set.
-- Symbolic-link loops under -L are reported like GNU (`File system loop detected`).
+- Symbolic-link loops under -L are reported like GNU (`File system loop detected`), as are links that cannot be followed (a loop of links is left out; below a non-directory the link itself is tested; after another failure only the name is known). `-delete` of a link followed to a directory is refused (`Not a directory`), as GNU does.
 - The minute tests (-amin/-cmin/-mmin/-used) round up and the day tests round down, as GNU's pred_timewindow does.
 
 ## Extensions
@@ -40,18 +40,16 @@ GNU findutils 4.10.0 (`/usr/bin/find --version` on the development machine). Con
 
 ## Known deviations and gaps
 
-- `-files0-from` reads the whole list before searching (GNU reads it as it goes), so a report of an empty name comes before the output.
 - On Windows only, `-delete` without a starting directory is refused (status 1, nothing is searched or deleted), where GNU takes the current directory: PowerShell drops an empty argument to a program named `find.exe`, which would turn `find $dir -delete` into that. `find . -delete` works. `-exec` and the other actions are not refused.
 - User and group names come from `/etc/passwd` and `/etc/group`, then from the name service cache daemon (nscd, nsncd or unscd) if one is running; no NSS module is loaded. GNU asks the C library, which knows more sources. With no such daemon, for accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `-user NAME` and `-group NAME` do not know them, `-nouser` and `-nogroup` take them for missing, and `-ls` and `-printf` give numbers.
-- Only the C locale and UTF-8 quoting of file names in messages are handled; there is no multibyte-aware matching in -name.
-- `-regex` accepts Emacs, POSIX basic and extended syntax by translating them to the regex-zig Perl dialect; leftmost-longest alternation is not emulated (the whole path must match, so results are the same except for rare cases with back-references).
+- The locale decides only between bytes and UTF-8: in a UTF-8 locale names are matched as characters (`-name`, `-path`, `-lname`, `-regex`) and quoted as such in messages; other multibyte character sets are not handled.
+- `-regex` accepts Emacs, POSIX basic and extended syntax by translating them to the regex-zig Perl dialect; leftmost-longest alternation is not emulated, which makes no difference here since the whole path must match.
 - -context (SELinux), -D tracing output and the optimiser (-O) are not implemented.
-- `-exec` batching limits are fixed (about 100 KB) instead of being computed from ARG_MAX.
 - `-fstype` reads /proc/self/mountinfo; file systems not listed there report `unknown`.
 
 ## Tests
 
-`sh test/test_find.sh`: about 2,000 differential cases against GNU find 4.10 on a fixture tree with symlinks, loops, fifos, odd names, old timestamps and unreadable directories (tests, -printf directives, -exec/-ok with scripted answers, -delete and file-system changes compared with run_tree, error messages and exit statuses).
+`sh test/test_find.sh`: about 2,200 differential cases against GNU find 4.10 on a fixture tree with symlinks, loops, fifos, odd names, old timestamps and unreadable directories (tests, -printf directives, -exec/-ok with scripted answers, -delete and file-system changes compared with run_tree, error messages and exit statuses).
 
 `sh test/test_find_json.sh`: 37 checks of `-json`: the files matched and their order against GNU `find -print` for about 25 expressions (`-type`, `-name`, `-iname`, `-maxdepth`, `-mindepth`, `-depth`, `-prune`, `-size`, `-newer`, `-perm`, `-empty`, `-links`, `-path`, `-xtype`, `-not`, `-o`, several roots, `-L`, `-H`, `-P`), and size, mode, type, link count, inode, owner, link target and mtime for every file against GNU `find -printf`, with and without `-L`.
 

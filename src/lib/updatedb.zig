@@ -196,7 +196,8 @@ fn replace(env: Env, a: Allocator, output: []const u8, staging: []const u8, data
     }
     if (fd == sys.invalid_handle) {
         observer.emit(.{ .create_failed = .{ .tmp = staging, .text = sys.errnoText(err) } });
-        return 1;
+        // The script's status when its shell cannot create the file.
+        return 2;
     }
     var failure = sys.writeAllFd(fd, data);
     if (failure == null) failure = sys.fchmodFd(fd, 0o644);

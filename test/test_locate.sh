@@ -162,4 +162,18 @@ else
     SKIP=$((SKIP + 1)); echo "SKIP terminal output (needs script(1))"
 fi
 CMP_LOCALE=C.UTF-8 loc 'not a terminal keeps every byte' locate -d "$W/term/db" d/
+# Issue #6 (M12, E17), and names read as characters in UTF-8 locales.
+for a in -1 -0 ' 5' +5 -5 1x '' 999999999999999999999; do
+    loc "--max-database-age '$a'" locate -d "$W/db_old" --max-database-age "$a" one
+done
+loc 'no pattern' locate -d "$W/db1"
+if make_locales; then
+    mkdir -p "$W/u"; : > "$W/u/$(printf '\303\251')"; : > "$W/u/$(printf '\303\211')"; : > "$W/u/ab"
+    "$FU/updatedb" --localpaths="$W/u" --output="$W/db_u" --prunepaths=/nonexistent
+    e=$(printf '\303\251')
+    for a in "'*/?'" "'*/??'" "-i $e" "'*/[$e]'" "-i '*/$e'" "-r './.\$'" "-r '/[$e]\$'" "-ir '/$e\$'" "--regextype=posix-extended -r '/.{2}\$'" "-b '?'"; do
+        eval "CMP_LOCALE=C.UTF-8 loc \"C.UTF-8 $(printf %s "$a" | tr '\\\"$`' .....)\" locate -d \"$W/db_u\" $a"
+    done
+    drop_locales
+fi
 cd /; print_summary

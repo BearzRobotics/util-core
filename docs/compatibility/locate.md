@@ -33,7 +33,7 @@ None. The executable is GNU locate 4.10 behaviour. In the library (`util_core.lo
 
 ## Known deviations and gaps
 
-- The old (bigram) database format is not supported.
+- The old (bigram) database format is not supported: the file is named and skipped. GNU updatedb 4.10 no longer writes it, and GNU locate 4.10 fails an assertion or repeats names on test databases in that format.
 
 ## Tests
 

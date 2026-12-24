@@ -36,7 +36,7 @@ Each PATTERN is tested against every stored path. There are three kinds, chosen 
 - A pattern with any of those characters is a shell glob (`fnmatch`) that must match the whole name (the whole path, or with **-b** the last component). `*` and `?` also match `/`, and a leading dot is not special. `locate '*.md'` therefore finds all names ending in `.md`.
 - With **-r** every pattern is a regular expression, and it may match anywhere in the name (unanchored; use `^` and `$`). The syntax is Emacs by default; see **--regextype**.
 
-By default a name is printed if ANY pattern matches; with **-A** ALL patterns must match. Matching is case sensitive unless **-i** is given. Only the C locale is understood: matching is by bytes.
+By default a name is printed if ANY pattern matches; with **-A** ALL patterns must match. Matching is case sensitive unless **-i** is given. In a UTF-8 locale a pattern and a name are also matched character by character, so that `?` and a bracket expression take a whole character, `-i` ignores the case of letters outside ASCII and a regular expression counts characters; otherwise matching is by bytes.
 
 `-b` (basename) tests only the last path component, and a glob without metacharacters is matched as `*PATTERN*`, so `locate -b notes` finds `/x/notes.md`. Use **-w** (the default) for patterns that contain `/`.
 
@@ -73,7 +73,7 @@ By default a name is printed if ANY pattern matches; with **-A** ALL patterns mu
 : Accepted for compatibility with other locate implementations; they select how the database is read in those programs and have no effect here.
 
 --max-database-age D
-: Warning threshold for old databases.
+: Warning threshold for old databases, in days. As in GNU locate a negative number is accepted and never warns.
 
 --json[=array|lines]
 : Print the matching names as JSON objects `{"path": name}` (with `path_bytes`, in hex, when the name is not valid UTF-8) instead of text. FORM is `array` (the default: one array) or `lines` (one object per line, written as the names are found). The options that choose which names match (`-b`, `-i`, `-r`, `-A`, `-e`, `-E`, `-l`, `-d`) apply. With `-c` the output is one object `{"count": n}`. Names are never replaced by `?` as on a terminal. It cannot be combined with `-0` or `-S`. Not in GNU locate.

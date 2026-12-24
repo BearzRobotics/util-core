@@ -89,7 +89,6 @@ ud 'root only prune all' --localpaths="/" --prunepaths="/ /" --prunefs=""
 ud 'long db many entries' --localpaths="$W/tree/m" $P
 ud 'deep paths' --localpaths="$W/tree/deepdir" $P
 ud 'bad option' --bogus --localpaths="$W/tree/c"
-ud 'bad option 2' --output --localpaths="$W/tree/c"
 ud 'bad option 3' -x --localpaths="$W/tree/c"
 version_ours 'version'
 exp=$("$FU/updatedb" --help | sed "s#$FU/##g" | without_gnu_footer)
@@ -105,7 +104,22 @@ ud 'order of options' $P --localpaths="$W/tree/c" --prunepaths="$W/tree/c/four.s
 ud 'option twice' --localpaths="$W/tree/a" --localpaths="$W/tree/c" $P
 ud 'option with space value' "--localpaths=$W/tree/sp ace" $P
 
-# A database that cannot be created: status 1 and the script's message, which
+# --output with no file name: GNU exits 0 without a database, after its rm, chmod
+# and mv complain; we say what is wrong. (#6 M14)
+for a in --output --output=; do
+    out=$(cd "$W" && "$BIN_DIR/updatedb" --localpaths="$W/tree/c" $P $a 2>&1; echo "status $?")
+    case $out in
+    "updatedb: --output needs a file name"*"status 0")
+        if [ -e "$W/--output" ]; then FAIL=$((FAIL + 1)); echo "FAIL $a made a file"; else PASS=$((PASS + 1)); echo "PASS $a says so"; fi ;;
+    *) FAIL=$((FAIL + 1)); echo "FAIL $a: $out" ;;
+    esac
+done
+case $("$BIN_DIR/updatedb" --localpaths="$W/tree/c" $P --changecwd="$W/nosuch" --output="$W/cwd.db" 2>&1) in
+*"cannot change directory to"*) PASS=$((PASS + 1)); echo "PASS unusable --changecwd is reported" ;;
+*) FAIL=$((FAIL + 1)); echo "FAIL unusable --changecwd is reported" ;;
+esac
+
+# A database that cannot be created: GNU's status and the script's message, which
 # is compared with GNU's last line (the first line, and the status, come from
 # the shell that runs the script). Not through ud, whose own --output would
 # replace the one under test.
@@ -114,7 +128,7 @@ cannot_create() {
     d="$1"; out="$2"; reason="$3"
     "$FU/updatedb" --localpaths="$W/tree/c" $P --output="$out" > "$W/g.out" 2> "$W/g.err"; gx=$?
     "$BIN_DIR/updatedb" --localpaths="$W/tree/c" $P --output="$out" > "$W/o.out" 2> "$W/o.err"; ox=$?
-    if [ "$gx" != 0 ] && [ "$ox" = 1 ] && [ ! -s "$W/o.out" ] &&
+    if [ "$gx" != 0 ] && [ "$ox" = "$gx" ] && [ ! -s "$W/o.out" ] &&
        [ "$(head -n 1 "$W/o.err" | sed 's/^[^:]*: //')" = "$out.n: $reason" ] &&
        [ "$(sed 1d "$W/o.err")" = "$(tail -n 1 "$W/g.err")" ]; then
         PASS=$((PASS + 1)); printf "PASS %s\n" "$d"
