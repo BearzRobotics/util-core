@@ -263,6 +263,16 @@ for loc in C C.UTF-8; do
 done
 cd "$W/t"; rm -rf "$N"
 
+# Start operands that are links, files or missing, one and several.
+N=$(mktemp -d); ( cd "$N"; mkdir a b; : > a/f; printf 12345 > g; ln -s g lg; ln -s a la; ln -s g lf; ln -s nowhere dang )
+cd "$N"; CMP_LOCALE=C
+for o in "" -s -p "--du" "--du -s" "-H ." -F "-C -F" -J -X "-J -s" "-J --du" "-J -l" "-f"; do
+    for s in "a b" "a nope b" "nope nope" la "la a" g lg lf dang "dang a" "a/" "g a"; do
+        td "tree $o $s" $o $s
+    done
+done
+cd "$W/t"; rm -rf "$N"
+
 # A missing option value is said without the whole usage (issue 7, E16).
 for o in -L -P -I -o -T -H --filelimit --sort --charset --timefmt --compress --scheme --gitfile; do
     exp=$(LC_ALL=C gnu $o 2>&1; echo "status $?"); act=$(LC_ALL=C ours $o 2>&1; echo "status $?")

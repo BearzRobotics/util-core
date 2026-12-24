@@ -621,7 +621,7 @@ See docs/compatibility/tree.md for details.
 - Not implemented: `-R` and `--selinux`; each is said on standard error.
 - `--hyperlink` encodes `%` and non-ASCII bytes correctly (tree 2.3.1 leaves `%` and writes `%FFFFFFC3`), and below a followed link names the path through the link, where tree substitutes the link's text.
 - `--condense` with `--filelimit` applies the limit to the last directory of the line; tree 2.3.1 then reports `error opening dir`.
-- The multi-root JSON/XML output reproduces tree's separators only for the cases covered by the tests; a symbolic link to the start directory in -J output lacks tree's empty `contents` array.
+- The multi-root JSON/XML output reproduces tree's separators only for the cases covered by the tests.
 - --charset names other than UTF-8 and ASCII only change the last connector (`&middot;--`) like tree does.
 
 # SEE ALSO

@@ -151,6 +151,8 @@ pub const Entry = struct {
     at: ?*dirat.Level = null,
     /// From a .info file.
     comment: ?[]const u8 = null,
+    /// A start operand.
+    is_start: bool = false,
 };
 
 /// Open the directory `e` as `level`, from the directory it was listed in and
@@ -593,7 +595,7 @@ fn typeCode(t: *T, e: *const Entry) []const u8 {
     const m = e.lst.mode;
     switch (m & 0o170000) {
         0o120000 => {
-            if (e.st == null and c.or_.len > 0) return c.or_;
+            if (e.st == null and c.or_.len > 0 and !e.is_start) return c.or_;
             return c.ln;
         },
         0o040000 => {
@@ -1020,6 +1022,8 @@ fn putConnector(t: *T, last: bool) void {
 }
 
 fn classifyChar(e: *const Entry) u8 {
+    // A start operand that is a link is marked as one.
+    if (e.lst.isLink() and e.is_start) return '@';
     if (e.lst.isLink()) {
         const s = e.st orelse return 0;
         const tm = s.mode;
@@ -1138,7 +1142,7 @@ fn putHtmlName(t: *T, e: *const Entry, shown: []const u8, root: bool) void {
             put(t, "/");
             if (!root) putUrl(t, belowStart(t, e.path));
         } else putUrl(t, e.path);
-        if (e.is_dir and !(root and (drop or t.o.from != .filesystem))) put(t, "/");
+        if (e.is_dir and !(root and (drop or t.o.from != .filesystem or e.lst.isLink()))) put(t, "/");
         put(t, "\"");
     }
     put(t, ">");
@@ -1766,7 +1770,10 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
     }
     if (t.o.mode == .json) markup(&t, "[\n");
     if (t.o.html != null) htmlHead(&t);
-    for (roots, 0..) |root, ri| {
+    for (roots, 0..) |operand, ri| {
+        // With -f, tree takes the slashes off the end of a start operand.
+        var root: []const u8 = operand;
+        while (t.o.full_path and root.len > 1 and root[root.len - 1] == '/') root = root[0 .. root.len - 1];
         var err: LX.E = .SUCCESS;
         startNotes(&t, root);
         var real_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1794,7 +1801,8 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                 .json => {
                     markup(&t, "    {\"type\":\"unknown\",\"name\":\"");
                     jsonEsc(&t, root);
-                    markup(&t, "\",\"contents\":[{\"error\": \"error opening dir\"}\n    ]}\n");
+                    markup(&t, "\"");
+                    if (ri + 1 == roots.len) markup(&t, ",\"contents\":[{\"error\": \"error opening dir\"}\n    ]}\n") else markup(&t, ",\"contents\":[{\"error\": \"error opening dir\"},\n    ]},\n");
                 },
                 .xml => {
                     markup(&t, "    <unknown name=\"");
@@ -1807,13 +1815,14 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
         var st: ?sys.FileStat = lst;
         if (lst.isLink()) st = sys.fileStat(root, true, &err);
         const is_dir = t.o.from != .filesystem or (if (st) |s| s.isDir() else false);
-        var e = Entry{ .name = root, .path = root, .lst = if (st) |s| s else lst, .st = st, .is_dir = is_dir };
-        const dev: u64 = (@as(u64, e.lst.dev_major) << 32) | e.lst.dev_minor;
+        var e = Entry{ .name = root, .path = root, .lst = lst, .st = st, .is_dir = is_dir, .is_start = true };
+        const led = st orelse lst;
+        const dev: u64 = (@as(u64, led.dev_major) << 32) | led.dev_minor;
         if (is_dir) t.visited.append(t.gpa, .{ .dev = (@as(u64, lst.dev_major) << 32) | lst.dev_minor, .ino = lst.ino }) catch {};
         if (t.o.du and is_dir) {
             e.du = duOf(&t, &e, -1, false);
             t.total_du += e.du;
-        }
+        } else if (t.o.du) t.total_du += lst.size;
         var root_unreadable = !is_dir;
         if (is_dir and !canOpen(&t, &e)) {
             root_unreadable = true;
@@ -1864,7 +1873,9 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                 const last = ri + 1 == roots.len;
                 var has_children = false;
                 if (descend) has_children = anyListed(&t, &e);
-                const tn = typeName(&e);
+                // A start operand that is a link is called one, although
+                // what it leads to is what is listed.
+                const tn = if (lst.isLink()) "link" else typeName(&e);
                 if (json) {
                     put(&t, "{\"type\":\"");
                     put(&t, tn);
