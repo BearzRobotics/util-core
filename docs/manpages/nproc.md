@@ -138,7 +138,7 @@ nproc: invalid option -- 'a'
 
 # DIFFERENCES FROM GNU
 
-Same options. GNU also reads OMP_NUM_THREADS and OMP_THREAD_LIMIT.
+Same options, and OMP_NUM_THREADS and OMP_THREAD_LIMIT are honoured as GNU does.
 
 # COMPATIBILITY
 
