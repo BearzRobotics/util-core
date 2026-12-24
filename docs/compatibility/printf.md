@@ -15,22 +15,23 @@ GNU coreutils 9.7 (`/usr/bin/printf --version` on the development machine, insta
 
 ## Supported behaviour
 
-- Conversions `d i u o x X c s b q e E f F g G a A %` with flags, width, precision and `*`; length modifiers are skipped; `%N$` is accepted and ignored as glibc does. The format is reused while arguments remain.
+- Conversions `d i u o x X c s b q e E f F g G a A %` with flags, width, precision and `*`; length modifiers are skipped (`%b` and `%q` take none). Numbered conversions `%N$`, `*N$` and `.*N$` select arguments (POSIX.1-2024); each use of the format takes as many arguments as the highest number or the unnumbered conversions, whichever is more. The format is reused while arguments remain.
 - Floating point uses x87 `f80` (src/fmt_float.zig formats it exactly), so `%.30f` of 0.1 shows the long-double expansion and `%a` shows `0x8p-3` for 1 and `0xc.ccccccccccccccdp-7` for 0.1 like GNU on x86-64.
-- Escapes: `\\ \" \a \b \e \f \n \r \t \v \c \NNN \xHH \uHHHH \UHHHHHHHH`; in the C locale a valid `\u` name is written back as typed (upper-case hex), `\U` below 0x80 prints the byte. `%b` interprets escapes in the argument (octal as `\0NNN`), `%q` quotes for the shell.
-- Numeric arguments: `0x`/octal prefixes, `'c` character constants (extra characters warn), and GNU's diagnostics (`expected a numeric value`, `value not completely converted`, `Numerical result out of range`); status 1 after any of them.
+- Escapes: `\\ \" \a \b \e \f \n \r \t \v \c \NNN \xHH \uHHHH \UHHHHHHHH`; a name below 0x80 prints the byte, a higher one is written in UTF-8 in a UTF-8 locale and back as an escape (upper-case hex) otherwise, and surrogates (D800 to DFFF) are refused. `%b` interprets escapes in the argument (octal as `\0NNN`), `%q` quotes for the shell.
+- Numeric arguments: `0x`, `0b` and octal prefixes, `'c` character constants (extra characters warn), and GNU's diagnostics (`expected a numeric value`, `value not completely converted`, `Numerical result out of range`); status 1 after any of them.
 - Flag and conversion combinations GNU rejects (`%#d`, `%0s`, `%5%`, `%10b`...) fail with `invalid conversion specification`.
 
 ## Known deviations and gaps
 
 - `--help`/`--version` print util-core text (GNU prints its argv[0] path).
-- Multibyte characters are bytes (C locale).
+- Width and precision count bytes.
+- The glibc `I` flag is accepted for `d i u f F g G` and prints ASCII digits. GNU printf in the C locale prints only the decimal point (or nothing) for `%If` and `%Ig`, a glibc defect we do not copy.
 - `1e400` and other values beyond x87 range are `inf` only past f80, as in GNU.
 - A width or precision of 2147483647 or more cannot be printed, as in C: the conversion is left out and the status is 1. The diagnostic gives the reason (`write error: field width or precision too large`; GNU: `write error`). Running out of memory is reported as `memory exhausted`.
 
 ## Extensions
 
-None. `%q`, `%b`, `\e` and `%N$` (number ignored) are GNU/glibc behaviour, not util-core additions.
+None. `%q`, `%b`, `\e` and `%N$` are GNU/glibc behaviour, not util-core additions.
 
 ## Tests
 

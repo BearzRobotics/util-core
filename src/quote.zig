@@ -62,6 +62,9 @@ pub const Quoted = struct {
     always: bool = false,
     /// A UTF-8 locale: characters from U+00A0 up are printable.
     utf8: bool = false,
+    /// Quote a name for its ':' (diagnostics separate with it). `printf %q`
+    /// does not.
+    colon: bool = true,
 
     const Part = struct { len: usize, escaped: bool };
 
@@ -82,6 +85,9 @@ pub const Quoted = struct {
         var needs = false;
         var has_squote = false;
         var has_other = false; // specials other than the single quote
+        // Whether every character means the same inside "..." as inside '...'
+        // for GNU: only then does a name with a ' go in double quotes.
+        var plain_in_double = true;
         var at: usize = 0;
         while (at < name.len) {
             const i = at;
@@ -92,9 +98,19 @@ pub const Quoted = struct {
                 continue;
             }
             const c = name[i];
+            if (c < 0x80) switch (c) {
+                'a'...'z', 'A'...'Z', '0'...'9', ' ', '%', '\'', '+', ',', '-', '.', '/', ':', '@', ']', '_' => {},
+                '#', '~' => if (i != 0) {
+                    plain_in_double = false;
+                },
+                else => plain_in_double = false,
+            };
             switch (c) {
                 '\'' => has_squote = true,
-                ' ', '!', '"', '$', '&', '(', ')', '*', ';', '<', '=', '>', '?', '[', '^', '`', '|', ':' => has_other = true,
+                ' ', '!', '"', '$', '&', '(', ')', '*', ';', '<', '=', '>', '?', '[', '^', '`', '|' => has_other = true,
+                ':' => if (q.colon) {
+                    has_other = true;
+                },
                 '\\' => if (!backslash_is_separator) {
                     has_other = true;
                 },
@@ -114,7 +130,7 @@ pub const Quoted = struct {
             try w.writeAll(name);
             return w.writeByte('\'');
         }
-        if (!has_ctl and has_squote and !has_other and std.mem.indexOfAny(u8, name, "\"$`\\") == null) {
+        if (!has_ctl and has_squote and plain_in_double) {
             try w.writeByte('"');
             try w.writeAll(name);
             return w.writeByte('"');
@@ -141,7 +157,11 @@ pub const Quoted = struct {
                 };
                 try w.writeByte('\'');
             } else {
-                try w.writeByte('\'');
+                // A ' right after a $'...' run needs no opening quote.
+                if (!first and name[i] == '\'') {
+                    try w.writeAll("\\''");
+                    i += 1;
+                } else try w.writeByte('\'');
                 for (name[i..j]) |c| {
                     if (c == '\'') try w.writeAll("'\\''") else try w.writeByte(c);
                 }

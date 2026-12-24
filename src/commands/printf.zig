@@ -50,7 +50,7 @@ fn report(context: ?*anyopaque, ev: printf.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .missing_hex_digits => cli.warn(ctx.*, "missing hexadecimal number in escape", .{}),
-        .invalid_universal_name => |h| cli.warn(ctx.*, "invalid universal character name \\u{s}", .{h}),
+        .invalid_universal_name => |h| cli.warn(ctx.*, "invalid universal character name \\{c}{s}", .{ @as(u8, if (h.len == 8) 'U' else 'u'), h }),
         .invalid_spec => |t| cli.warn(ctx.*, "{s}: invalid conversion specification", .{t}),
         .not_numeric => |t| cli.warn(ctx.*, "{f}: expected a numeric value", .{cli.quoteC(t)}),
         .partial_number => |t| cli.warn(ctx.*, "{f}: value not completely converted", .{cli.quoteC(t)}),
