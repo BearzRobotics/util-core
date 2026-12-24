@@ -48,6 +48,8 @@ const Source = struct {
     reader: *lines.LineReader,
     name: []const u8,
     done: bool = false,
+    /// -s: why this input could not be opened, reported when its turn comes.
+    unopened: ?anyerror = null,
 };
 
 pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer, observer: Observer) RunError!Result {
@@ -92,6 +94,11 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
             },
             .path => |p| {
                 const opened = in.open(env.io) catch |e| {
+                    // -s reads one input after another, so only this one is lost.
+                    if (options.serial) {
+                        sources[k] = .{ .reader = &readers[k], .name = in.name orelse p, .unopened = e };
+                        continue;
+                    }
                     observer.emit(.{ .name = in.name orelse p, .err = e });
                     return .{ .failed = true };
                 };
@@ -149,6 +156,14 @@ fn pasteParallel(env: Env, out: *stickyout.Out, sources: []Source, delims: []con
 fn pasteSerial(env: Env, out: *stickyout.Out, sources: []Source, delims: []const []const u8, term: u8, observer: Observer, status: *u8) !void {
     _ = env;
     for (sources) |*s| {
+        if (s.unopened) |e| {
+            out.flush();
+            observer.emit(.{ .name = s.name, .err = e });
+            status.* = 1;
+            // As in GNU, a directory opens and reads as nothing: an empty line.
+            if (e == error.IsDir) out.writeByte(term);
+            continue;
+        }
         var k: usize = 0;
         var first = true;
         while (nextLine(s, status, observer)) |t| {
@@ -165,7 +180,8 @@ fn pasteSerial(env: Env, out: *stickyout.Out, sources: []Source, delims: []const
     }
 }
 
-/// Split a -d list into elements: plain bytes, and the escapes \n \t \\ \0.
+/// Split a -d list into elements: plain bytes, and the escapes \b \f \n \r
+/// \t \v \\ \0.
 fn expandDelims(gpa: std.mem.Allocator, text: []const u8, list: *std.ArrayList([]const u8)) !void {
     var i: usize = 0;
     while (i < text.len) : (i += 1) {
@@ -176,7 +192,11 @@ fn expandDelims(gpa: std.mem.Allocator, text: []const u8, list: *std.ArrayList([
         i += 1;
         if (i >= text.len) return error.UnescapedBackslash;
         const e: []const u8 = switch (text[i]) {
+            'b' => "\x08",
+            'f' => "\x0c",
             'n' => "\n",
+            'r' => "\r",
+            'v' => "\x0b",
             't' => "\t",
             '\\' => "\\",
             '0' => "",

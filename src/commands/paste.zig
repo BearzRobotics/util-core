@@ -89,6 +89,13 @@ pub fn main(ctx: cli.Context) u8 {
         };
     }
 
+    // With standard input closed a named file would be opened in its place.
+    var dashes: usize = 0;
+    for (files.items) |path| dashes += @intFromBool(std.mem.eql(u8, path, "-"));
+    if (dashes > 0 and dashes < files.items.len and cli.stdinClosed()) {
+        cli.warn(ctx, "standard input is closed", .{});
+        return 1;
+    }
     var inputs: std.ArrayList(paste.Input) = .empty;
     defer inputs.deinit(ctx.gpa);
     if (files.items.len == 0) {
@@ -125,11 +132,12 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: paste.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    const name = if (std.mem.eql(u8, ev.name, "standard input")) "-" else ev.name;
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, name), cli.errText(ev.err) });
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
