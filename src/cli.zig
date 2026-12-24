@@ -573,10 +573,10 @@ test "colorEnabled: NO_COLOR, TERM, tty and explicit options" {
 test "quote follows GNU quotef" {
     const t = std.testing;
     const cases = [_][2][]const u8{
-        .{ "plain.txt", "plain.txt" },       .{ "a b", "'a b'" },       .{ "a'b", "\"a'b\"" },
-        .{ "", "''" },                       .{ "#x", "'#x'" },         .{ "a#x", "a#x" },
-        .{ "{", "'{'" },                     .{ "{}", "{}" },           .{ "a:b", "'a:b'" },
-        .{ "a\tb", "'a'$'\\t''b'" },        .{ "\xc3\xa9", "''$'\\303\\251'" },
+        .{ "plain.txt", "plain.txt" }, .{ "a b", "'a b'" },                .{ "a'b", "\"a'b\"" },
+        .{ "", "''" },                 .{ "#x", "'#x'" },                  .{ "a#x", "a#x" },
+        .{ "{", "'{'" },               .{ "{}", "{}" },                    .{ "a:b", "'a:b'" },
+        .{ "a\tb", "'a'$'\\t''b'" },   .{ "\xc3\xa9", "''$'\\303\\251'" },
     };
     for (cases) |c| {
         var buf: [64]u8 = undefined;

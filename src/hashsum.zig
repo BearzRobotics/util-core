@@ -325,11 +325,11 @@ fn setLength(ctx: cli.Context, cfg: *Config, v: []const u8) bool {
         return false;
     }
     const bits = numparse.parseInt(u64, v, 10) catch {
-        cli.warn(ctx, "invalid length: {f}", .{ cli.quoteArg(ctx, v) });
+        cli.warn(ctx, "invalid length: {f}", .{cli.quoteArg(ctx, v)});
         return false;
     };
     if (bits % 8 != 0) {
-        cli.warn(ctx, "invalid length: {f}", .{ cli.quoteArg(ctx, v) });
+        cli.warn(ctx, "invalid length: {f}", .{cli.quoteArg(ctx, v)});
         cli.warn(ctx, "length is not a multiple of 8", .{});
         return false;
     }
@@ -338,7 +338,6 @@ fn setLength(ctx: cli.Context, cfg: *Config, v: []const u8) bool {
     cfg.length = if (bits == 0 or bits > 512) 64 else @intCast(bits / 8);
     return true;
 }
-
 
 fn oom(ctx: cli.Context) u8 {
     cli.warn(ctx, "memory exhausted", .{});

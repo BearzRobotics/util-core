@@ -257,10 +257,10 @@ pub fn guard(io: Io) Io {
         unguarded = io.vtable;
         guarded = io.vtable.*;
         inline for (.{
-            "dirCreateDir",          "dirOpenDir",          "dirStatFile", "dirAccess",
-            "dirCreateFile",         "dirCreateFileAtomic", "dirOpenFile", "dirRealPathFile",
-            "dirDeleteFile",         "dirDeleteDir",        "dirReadLink", "dirSetFileOwner",
-            "dirSetFilePermissions", "dirSetTimestamps",   "dirCreateDirPath",    "dirCreateDirPathOpen",
+            "dirCreateDir",          "dirOpenDir",          "dirStatFile",      "dirAccess",
+            "dirCreateFile",         "dirCreateFileAtomic", "dirOpenFile",      "dirRealPathFile",
+            "dirDeleteFile",         "dirDeleteDir",        "dirReadLink",      "dirSetFileOwner",
+            "dirSetFilePermissions", "dirSetTimestamps",    "dirCreateDirPath", "dirCreateDirPathOpen",
             "fileStat",
         }) |name| @field(guarded, name) = @field(Checked, name);
         guarded.dirRename = Checked.dirRename;
@@ -455,7 +455,7 @@ const Checked = struct {
     fn processSpawn(u: ?*anyopaque, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
         return unguarded.processSpawn(u, options) catch |e| {
             // std.Io has no name for ERROR_ELEVATION_REQUIRED (740).
-            if (e == error.Unexpected and @intFromEnum(std.os.windows.GetLastError()) == 740) {
+            if (e == error.Unexpected and @backingInt(std.os.windows.GetLastError()) == 740) {
                 note(unguarded, u, "'{s}' asks for administrator rights; start the command from an elevated prompt, or with sudo or gsudo", .{options.argv[0]});
                 return error.AccessDenied;
             }
@@ -518,11 +518,11 @@ test "verify" {
 test "names Windows would cut short" {
     const t = std.testing;
     for ([_][]const u8{
-        "C:\\x\\name.", "C:\\x\\name ", "C:/x/dir./f", "\\x\\n...", "/tmp/a ", "C:name.", "\\\\server\\share\\n.",
-        "\\\\.\\C:\\x\\n.", "C:\\x\\.. ", "..\\name.", "a\\..\\..\\name.",
+        "C:\\x\\name.",     "C:\\x\\name ", "C:/x/dir./f", "\\x\\n...",        "/tmp/a ", "C:name.", "\\\\server\\share\\n.",
+        "\\\\.\\C:\\x\\n.", "C:\\x\\.. ",   "..\\name.",   "a\\..\\..\\name.",
     }) |path| try t.expect(trimmedName(path) != null);
     for ([_][]const u8{
-        "", ".", "..", "name.", "name ", "dir\\...", "a/../name.", "..\\name", "C:\\x\\name", "C:\\x\\.\\..\\.hidden",
+        "",     ".",                 "..",                  "name.", "name ", "dir\\...", "a/../name.", "..\\name", "C:\\x\\name", "C:\\x\\.\\..\\.hidden",
         "C:\\", "\\\\server\\share", "\\\\?\\C:\\x\\name.",
     }) |path| try t.expectEqual(@as(?[]const u8, null), trimmedName(path));
 }

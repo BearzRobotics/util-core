@@ -684,4 +684,3 @@ fn emitNumber(st: *State, sign: []const u8, prefix: []const u8, digits: []const 
     st.out.write(body_digits);
     if (sp.left) for (0..fill) |_| st.out.writeByte(' ');
 }
-

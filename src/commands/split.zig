@@ -218,7 +218,6 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
 
-
     const input: split.Input = if (std.mem.eql(u8, infile, "-"))
         .{ .name = infile, .source = .{ .file = Io.File.stdin() } }
     else
@@ -249,7 +248,6 @@ pub fn main(ctx: cli.Context) u8 {
     if (result.filter_status != 0) return result.filter_status;
     return if (result.failed) 1 else 0;
 }
-
 
 fn report(context: ?*anyopaque, ev: split.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));

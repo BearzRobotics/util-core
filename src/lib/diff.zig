@@ -315,7 +315,7 @@ pub fn analyze(c: *const Compared, options: Options, m: *Matchers, hunk: []const
             if (!lineTrivial(options, m, c.b.body(i))) trivial = false;
         }
     }
-    const kind: Changes = if (trivial) .unchanged else @enumFromInt(@as(u2, if (show_from > 0) 1 else 0) | @as(u2, if (show_to > 0) 2 else 0));
+    const kind: Changes = if (trivial) .unchanged else @fromBackingInt(@intCast(@as(u2, if (show_from > 0) 1 else 0) | @as(u2, if (show_to > 0) 2 else 0)));
     return .{ .changes = kind, .first0 = @intCast(first.line0), .last0 = l0, .first1 = @intCast(first.line1), .last1 = l1 };
 }
 
@@ -579,12 +579,12 @@ pub const Printer = struct {
         try p.numberRange(',', an.first1, an.last1);
         try p.colorEnd();
         try p.w.writeByte('\n');
-        if (@intFromEnum(an.changes) & 1 != 0) {
+        if (@backingInt(an.changes) & 1 != 0) {
             var i: isize = an.first0;
             while (i <= an.last0) : (i += 1) try p.colorLine(p.options.palette.delete, "<", p.c.a.raw(@intCast(i)));
         }
         if (an.changes == .changed) try p.w.writeAll("---\n");
-        if (@intFromEnum(an.changes) & 2 != 0) {
+        if (@backingInt(an.changes) & 2 != 0) {
             var i: isize = an.first1;
             while (i <= an.last1) : (i += 1) try p.colorLine(p.options.palette.add, ">", p.c.b.raw(@intCast(i)));
         }
@@ -647,7 +647,7 @@ pub const Printer = struct {
         try p.colorEnd();
         try p.w.writeByte('\n');
         const items = hunk;
-        if (@intFromEnum(an.changes) & 1 != 0) {
+        if (@backingInt(an.changes) & 1 != 0) {
             var k: usize = 0;
             var i = b.first0;
             while (i <= b.last0) : (i += 1) {
@@ -664,7 +664,7 @@ pub const Printer = struct {
         try p.w.writeAll(" ----");
         try p.colorEnd();
         try p.w.writeByte('\n');
-        if (@intFromEnum(an.changes) & 2 != 0) {
+        if (@backingInt(an.changes) & 2 != 0) {
             var k: usize = 0;
             var i = b.first1;
             while (i <= b.last1) : (i += 1) {
@@ -807,10 +807,10 @@ pub const Printer = struct {
         if (an.changes == .unchanged) return;
         try p.begin();
         p.wrote_diff = true;
-        if (@intFromEnum(an.changes) & 1 != 0) {
+        if (@backingInt(an.changes) & 1 != 0) {
             try p.w.print("d{d} {d}\n", .{ trans(an.first0), an.last0 - an.first0 + 1 });
         }
-        if (@intFromEnum(an.changes) & 2 != 0) {
+        if (@backingInt(an.changes) & 2 != 0) {
             try p.w.print("a{d} {d}\n", .{ trans(an.last0), an.last1 - an.first1 + 1 });
             var i = an.first1;
             while (i <= an.last1) : (i += 1) try p.printLine("", p.c.b.raw(@intCast(i)));

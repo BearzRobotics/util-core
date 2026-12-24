@@ -131,7 +131,7 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
                 .footer => cfg.footer,
             };
             var numbered = false;
-            if (searchers[@intFromEnum(section)]) |*sr| {
+            if (searchers[@backingInt(section)]) |*sr| {
                 numbered = sr.matchesAnywhere(line.text) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     // A back-reference that asks for too much work.

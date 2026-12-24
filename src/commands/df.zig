@@ -64,12 +64,12 @@ fn decodeOutputArg(s: *S, arg: []const u8) bool {
             cli.warn(ctx, "option --output: field {f} unknown", .{cli.quoteArg(ctx, tok)});
             return false;
         };
-        if (s.output_used[@intFromEnum(f)]) {
+        if (s.output_used[@backingInt(f)]) {
             cli.warn(ctx, "option --output: field {f} used more than once", .{cli.quoteArg(ctx, f.name())});
             return false;
         }
         s.output_fields.append(ctx.gpa, f) catch {};
-        s.output_used[@intFromEnum(f)] = true;
+        s.output_used[@backingInt(f)] = true;
     }
     return true;
 }

@@ -1274,7 +1274,7 @@ const redox_watch = struct {
     var reaped_pid: Pid = 0;
 
     fn handler(sig: c.SIG) callconv(.c) void {
-        const n: usize = @intCast(@intFromEnum(sig));
+        const n: usize = @intCast(@backingInt(sig));
         if (n < caught.len) caught[n].store(true, .release);
     }
 };

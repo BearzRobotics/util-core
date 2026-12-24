@@ -118,7 +118,6 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
 
-
     var opts: shuf.Options = .{
         .source = undefined,
         .repeat = repeat,

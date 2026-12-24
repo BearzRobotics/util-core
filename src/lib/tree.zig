@@ -516,7 +516,6 @@ const Colors = struct {
     ext: std.ArrayList(struct { suffix: []const u8, code: []const u8 }) = .empty,
 };
 
-
 fn put(t: *T, s: []const u8) void {
     t.out.appendSlice(t.gpa, s) catch t.nomem();
 }
@@ -526,7 +525,6 @@ fn putFmt(t: *T, comptime fmt: []const u8, args: anytype) void {
     defer t.gpa.free(s);
     put(t, s);
 }
-
 
 // ----------------------------------------------------------------- names
 
@@ -1937,20 +1935,20 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
             if (!t.o.noreport) {
                 markup(&t, "    <report>\n");
                 if (t.o.du) {
- markup(&t, "        <size>");
- putFmt(&t, "{d}", .{t.total_du});
- markup(&t, "</size>\n");
- }
+                    markup(&t, "        <size>");
+                    putFmt(&t, "{d}", .{t.total_du});
+                    markup(&t, "</size>\n");
+                }
                 {
- markup(&t, "        <directories>");
- putFmt(&t, "{d}", .{t.dirs});
- markup(&t, "</directories>\n");
- }
+                    markup(&t, "        <directories>");
+                    putFmt(&t, "{d}", .{t.dirs});
+                    markup(&t, "</directories>\n");
+                }
                 if (!t.o.dirs_only) {
- markup(&t, "        <files>");
- putFmt(&t, "{d}", .{t.files});
- markup(&t, "</files>\n");
- }
+                    markup(&t, "        <files>");
+                    putFmt(&t, "{d}", .{t.files});
+                    markup(&t, "</files>\n");
+                }
                 markup(&t, "    </report>\n");
             }
             markup(&t, "</tree>\n");

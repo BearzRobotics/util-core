@@ -67,7 +67,7 @@ pub fn main(ctx: cli.Context) u8 {
                 if (opt.arg) |a| {
                     const r = argmatch.match(a, &remove_table);
                     switch (r) {
-                        .ok => |v| o.remove = @enumFromInt(v),
+                        .ok => |v| o.remove = @fromBackingInt(@intCast(v)),
                         else => {
                             argmatch.die(ctx, a, "--remove", &remove_table, r);
                             return 1;

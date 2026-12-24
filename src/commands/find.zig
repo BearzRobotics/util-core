@@ -14,7 +14,6 @@ const LX = std.os.linux;
 const Io = std.Io;
 
 /// find has always used the general-purpose allocator without leak checking.
-
 const help_text = @embedFile("../help/find.txt");
 
 const Ui = struct {

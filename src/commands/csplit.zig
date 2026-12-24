@@ -127,8 +127,7 @@ pub fn main(ctx: cli.Context) u8 {
         file_opt = f;
     } else |e| {
         // GNU opens a directory fine and fails on the first read.
-        if (e == error.IsDir) {
-        } else {
+        if (e == error.IsDir) {} else {
             cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx, ops[0]), cli.errText(e) });
             return 1;
         }

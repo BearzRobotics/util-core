@@ -103,7 +103,6 @@ fn firstLastPage(p: *pr.Options, ctx: cli.Context, pages: []const u8, option: []
     return .ok;
 }
 
-
 pub fn main(ctx: cli.Context) u8 {
     const gpa = ctx.gpa;
     var opts: pr.Options = .{};

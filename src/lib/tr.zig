@@ -528,7 +528,6 @@ fn tokenize(ob: Observer, arena: std.mem.Allocator, text: []const u8) ?[]const T
     return list.items;
 }
 
-
 test "inClass counts" {
     try std.testing.expectEqual(@as(usize, 26), classLen(.lower));
     try std.testing.expectEqual(@as(usize, 10), classLen(.digit));

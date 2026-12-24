@@ -291,7 +291,7 @@ fn reap(x: *X, index: usize) Stop!void {
             if (c != 0) x.exit_status = if (x.exit_status == 124 or x.exit_status == 125) x.exit_status else 123;
         },
         .signal => |s| {
-            x.observer.emit(.{ .child_signaled = .{ .name = name, .signal = @intFromEnum(s) } });
+            x.observer.emit(.{ .child_signaled = .{ .name = name, .signal = @backingInt(s) } });
             try finishAll(x);
             return x.abort(125);
         },

@@ -123,7 +123,7 @@ fn fromArchive(io: Io, arena: Allocator, path: []const u8, name: []const u8, cat
         if (n != name.len + 1 or found[name.len] != 0 or !std.mem.eql(u8, found[0..name.len], name)) continue;
         // A count of uses, then offset and length for each category.
         var record: [8]u8 = undefined;
-        readAt(io, file, &record, @as(u64, record_at) + 4 + @intFromEnum(category) * 8) orelse return null;
+        readAt(io, file, &record, @as(u64, record_at) + 4 + @backingInt(category) * 8) orelse return null;
         const len = word(&record, 1);
         if (len > max_category) return null;
         const data = arena.alloc(u8, len) catch return null;
@@ -165,7 +165,7 @@ const Strings = struct {
     count: u32,
 
     fn init(data: []const u8, category: Category) ?Strings {
-        if (data.len < 8 or word(data, 0) != 0x20031115 ^ @intFromEnum(category)) return null;
+        if (data.len < 8 or word(data, 0) != 0x20031115 ^ @backingInt(category)) return null;
         const count = word(data, 1);
         if (count > (data.len - 8) / 4) return null;
         return .{ .data = data, .count = count };

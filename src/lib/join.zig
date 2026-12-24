@@ -474,4 +474,3 @@ fn printSpecified(st: *State, l1: ?[]const u8, l2: ?[]const u8, fmt_auto: [2]usi
     }
     out.writeByte(cfg.term);
 }
-

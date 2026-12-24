@@ -157,7 +157,7 @@ pub const Parser = struct {
                         p.index += 1;
                         value = args[p.index];
                     } else {
-                        p.warnTry("option requires an argument -- '{c}'", .{ c });
+                        p.warnTry("option requires an argument -- '{c}'", .{c});
                         p.index += 1;
                         p.sub = 0;
                         return .bad;
@@ -222,13 +222,13 @@ pub const Parser = struct {
             return .bad;
         }
         const l = found orelse {
-            p.warnTry("unrecognized option '{s}'", .{ a });
+            p.warnTry("unrecognized option '{s}'", .{a});
             return .bad;
         };
         var value: ?[]const u8 = if (eq) |e| a[e + 1 ..] else null;
         switch (l.arg) {
             .none => if (value != null) {
-                p.warnTry("option '--{s}' doesn't allow an argument", .{ l.name });
+                p.warnTry("option '--{s}' doesn't allow an argument", .{l.name});
                 return .bad;
             },
             .required => if (value == null) {
@@ -236,7 +236,7 @@ pub const Parser = struct {
                     value = args[p.index];
                     p.index += 1;
                 } else {
-                    p.warnTry("option '--{s}' requires an argument", .{ l.name });
+                    p.warnTry("option '--{s}' requires an argument", .{l.name});
                     return .bad;
                 }
             },

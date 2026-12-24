@@ -88,9 +88,9 @@ const Opt = struct {
 };
 
 const when_table = [_]argmatch.Entry{
-    .{ .name = "always", .value = 1 }, .{ .name = "yes", .value = 1 },    .{ .name = "force", .value = 1 },
-    .{ .name = "never", .value = 0 },  .{ .name = "no", .value = 0 },     .{ .name = "none", .value = 0 },
-    .{ .name = "auto", .value = 2 },   .{ .name = "tty", .value = 2 },    .{ .name = "if-tty", .value = 2 },
+    .{ .name = "always", .value = 1 }, .{ .name = "yes", .value = 1 }, .{ .name = "force", .value = 1 },
+    .{ .name = "never", .value = 0 },  .{ .name = "no", .value = 0 },  .{ .name = "none", .value = 0 },
+    .{ .name = "auto", .value = 2 },   .{ .name = "tty", .value = 2 }, .{ .name = "if-tty", .value = 2 },
 };
 
 const format_table = [_]argmatch.Entry{
@@ -101,16 +101,15 @@ const format_table = [_]argmatch.Entry{
 };
 
 const sort_table = [_]argmatch.Entry{
-    .{ .name = "none", .value = 6 },      .{ .name = "size", .value = 3 },    .{ .name = "time", .value = 5 },
-    .{ .name = "version", .value = 4 },   .{ .name = "extension", .value = 1 }, .{ .name = "name", .value = 0 },
+    .{ .name = "none", .value = 6 },    .{ .name = "size", .value = 3 },      .{ .name = "time", .value = 5 },
+    .{ .name = "version", .value = 4 }, .{ .name = "extension", .value = 1 }, .{ .name = "name", .value = 0 },
     .{ .name = "width", .value = 2 },
 };
 
 const time_table = [_]argmatch.Entry{
-    .{ .name = "atime", .value = 2 },        .{ .name = "access", .value = 2 },       .{ .name = "use", .value = 2 },
-    .{ .name = "ctime", .value = 1 },        .{ .name = "status", .value = 1 },
-    .{ .name = "mtime", .value = 0 },        .{ .name = "modification", .value = 0 },
-    .{ .name = "birth", .value = 3 },        .{ .name = "creation", .value = 3 },
+    .{ .name = "atime", .value = 2 },        .{ .name = "access", .value = 2 }, .{ .name = "use", .value = 2 },
+    .{ .name = "ctime", .value = 1 },        .{ .name = "status", .value = 1 }, .{ .name = "mtime", .value = 0 },
+    .{ .name = "modification", .value = 0 }, .{ .name = "birth", .value = 3 },  .{ .name = "creation", .value = 3 },
 };
 
 const indicator_table = [_]argmatch.Entry{
@@ -227,7 +226,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
         .bad => return 2,
         .opt => |o| switch (o.id) {
             'a' => opts.ignore_mode = .minimal,
-            'b' => quoting_style_opt = @intFromEnum(quotearg.Style.escape),
+            'b' => quoting_style_opt = @backingInt(quotearg.Style.escape),
             'c' => {
                 opts.time_type = .ctime;
                 opts.explicit_time = true;
@@ -235,11 +234,11 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
             'd' => opts.immediate_dirs = true,
             'f' => {
                 opts.ignore_mode = .minimal;
-                sort_opt = @intFromEnum(SortType.none);
+                sort_opt = @backingInt(SortType.none);
             },
             Opt.file_type => opts.indicator_style = .file_type,
             'g' => {
-                format_opt = @intFromEnum(Format.long);
+                format_opt = @backingInt(Format.long);
                 opts.print_owner = false;
             },
             'h' => {
@@ -250,26 +249,26 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
             },
             'i' => opts.print_inode = true,
             'k' => kibibytes_specified = true,
-            'l' => format_opt = @intFromEnum(Format.long),
-            'm' => format_opt = @intFromEnum(Format.with_commas),
+            'l' => format_opt = @backingInt(Format.long),
+            'm' => format_opt = @backingInt(Format.with_commas),
             'n' => {
                 opts.numeric_ids = true;
-                format_opt = @intFromEnum(Format.long);
+                format_opt = @backingInt(Format.long);
             },
             'o' => {
-                format_opt = @intFromEnum(Format.long);
+                format_opt = @backingInt(Format.long);
                 opts.print_group = false;
             },
             'p' => opts.indicator_style = .slash,
             'q' => hide_control_chars_opt = 1,
             'r' => opts.sort_reverse = true,
             's' => opts.print_block_size = true,
-            't' => sort_opt = @intFromEnum(SortType.time),
+            't' => sort_opt = @backingInt(SortType.time),
             'u' => {
                 opts.time_type = .atime;
                 opts.explicit_time = true;
             },
-            'v' => sort_opt = @intFromEnum(SortType.version),
+            'v' => sort_opt = @backingInt(SortType.version),
             'w' => {
                 const v = decodeLineLength(o.arg.?) orelse {
                     cli.warn(ctx, "invalid line width: {f}", .{cli.quoteArg(ctx, o.arg.?)});
@@ -277,15 +276,15 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                 };
                 width_opt = @intCast(v);
             },
-            'x' => format_opt = @intFromEnum(Format.horizontal),
+            'x' => format_opt = @backingInt(Format.horizontal),
             'A' => opts.ignore_mode = .dot_and_dotdot,
             'B' => {
                 ignore_list.append(ctx.gpa, "*~") catch {};
                 ignore_list.append(ctx.gpa, ".*~") catch {};
             },
-            'C' => format_opt = @intFromEnum(Format.many_per_line),
+            'C' => format_opt = @backingInt(Format.many_per_line),
             'D' => {
-                format_opt = @intFromEnum(Format.long);
+                format_opt = @backingInt(Format.long);
                 opts.print_hyperlink = false;
                 opts.dired = true;
             },
@@ -298,10 +297,10 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
             Opt.deref_cl_symlink_to_dir => opts.dereference = .command_line_symlink_to_dir,
             'I' => ignore_list.append(ctx.gpa, o.arg.?) catch {},
             'L' => opts.dereference = .always,
-            'N' => quoting_style_opt = @intFromEnum(quotearg.Style.literal),
-            'Q' => quoting_style_opt = @intFromEnum(quotearg.Style.c),
+            'N' => quoting_style_opt = @backingInt(quotearg.Style.literal),
+            'Q' => quoting_style_opt = @backingInt(quotearg.Style.c),
             'R' => opts.recursive = true,
-            'S' => sort_opt = @intFromEnum(SortType.size),
+            'S' => sort_opt = @backingInt(SortType.size),
             'T' => {
                 const arg = o.arg.?;
                 const r = human.strtoumax(arg, "");
@@ -317,10 +316,10 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                     },
                 }
             },
-            'U' => sort_opt = @intFromEnum(SortType.none),
-            'X' => sort_opt = @intFromEnum(SortType.extension),
-            '1' => if (format_opt != @intFromEnum(Format.long)) {
-                format_opt = @intFromEnum(Format.one_per_line);
+            'U' => sort_opt = @backingInt(SortType.none),
+            'X' => sort_opt = @backingInt(SortType.extension),
+            '1' => if (format_opt != @backingInt(Format.long)) {
+                format_opt = @backingInt(Format.one_per_line);
             },
             Opt.author => opts.print_author = true,
             Opt.json => {
@@ -335,12 +334,12 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
             Opt.sort => sort_opt = @intCast(xargmatch(ctx, o.arg.?, "--sort", &sort_table) orelse return 1),
             Opt.group_dirs_first => opts.directories_first = true,
             Opt.time => {
-                opts.time_type = @enumFromInt(xargmatch(ctx, o.arg.?, "--time", &time_table) orelse return 1);
+                opts.time_type = @fromBackingInt(@intCast(xargmatch(ctx, o.arg.?, "--time", &time_table) orelse return 1));
                 opts.explicit_time = true;
             },
             Opt.format => format_opt = @intCast(xargmatch(ctx, o.arg.?, "--format", &format_table) orelse return 1),
             Opt.full_time => {
-                format_opt = @intFromEnum(Format.long);
+                format_opt = @backingInt(Format.long);
                 time_style_option = "full-iso";
             },
             Opt.color => {
@@ -351,7 +350,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                 const v: u32 = if (o.arg) |a| (xargmatch(ctx, a, "--hyperlink", &when_table) orelse return 1) else 1;
                 opts.print_hyperlink = v == 1 or (v == 2 and stdout_tty);
             },
-            Opt.indicator_style => opts.indicator_style = @enumFromInt(xargmatch(ctx, o.arg.?, "--indicator-style", &indicator_table) orelse return 1),
+            Opt.indicator_style => opts.indicator_style = @fromBackingInt(@intCast(xargmatch(ctx, o.arg.?, "--indicator-style", &indicator_table) orelse return 1)),
             Opt.quoting_style => quoting_style_opt = @intCast(xargmatch(ctx, o.arg.?, "--quoting-style", &quoting_table) orelse return 1),
             Opt.time_style => time_style_option = o.arg.?,
             Opt.show_control_chars => hide_control_chars_opt = 0,
@@ -377,9 +376,9 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
             Opt.zero => {
                 opts.eolbyte = 0;
                 hide_control_chars_opt = 0;
-                if (format_opt != @intFromEnum(Format.long)) format_opt = @intFromEnum(Format.one_per_line);
+                if (format_opt != @backingInt(Format.long)) format_opt = @backingInt(Format.one_per_line);
                 opts.print_with_color = false;
-                quoting_style_opt = @intFromEnum(quotearg.Style.literal);
+                quoting_style_opt = @backingInt(quotearg.Style.literal);
             },
             getopt.help_id => {
                 const ok = switch (mode) {
@@ -411,7 +410,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
         }
     }
 
-    opts.format = if (format_opt >= 0) @enumFromInt(format_opt) else switch (mode) {
+    opts.format = if (format_opt >= 0) @fromBackingInt(@intCast(format_opt)) else switch (mode) {
         .ls => if (stdout_tty) Format.many_per_line else Format.one_per_line,
         .multi_col => Format.many_per_line,
         .long => Format.long,
@@ -470,19 +469,18 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
     }
     if (qs < 0) {
         qs = if (mode == .ls)
-            (if (stdout_tty) @intFromEnum(quotearg.Style.shell_escape) else -1)
+            (if (stdout_tty) @backingInt(quotearg.Style.shell_escape) else -1)
         else
-            @intFromEnum(quotearg.Style.escape);
+            @backingInt(quotearg.Style.escape);
     }
     if (qs >= 0) opts.filename_style = quotearg.style_values[@intCast(qs)];
-    if (sort_opt >= 0) opts.sort_type = @enumFromInt(sort_opt);
+    if (sort_opt >= 0) opts.sort_type = @fromBackingInt(@intCast(sort_opt));
     // Settings derived from the others (also what --json overrides).
     opts.normalize();
     if (opts.eolbyte < @intFromBool(opts.dired)) {
         cli.warn(ctx, "--dired and --zero are incompatible", .{});
         return 2;
     }
-
 
     if (opts.format == .long) {
         var style: []const u8 = time_style_option orelse (cli.getenv(ctx, "TIME_STYLE") orelse "locale");

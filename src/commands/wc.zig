@@ -28,10 +28,10 @@ const longs = [_]getopt.Long{
 };
 
 const total_values = [_]argmatch.Entry{
-    .{ .name = "auto", .value = @intFromEnum(wc.Total.auto) },
-    .{ .name = "always", .value = @intFromEnum(wc.Total.always) },
-    .{ .name = "only", .value = @intFromEnum(wc.Total.only) },
-    .{ .name = "never", .value = @intFromEnum(wc.Total.never) },
+    .{ .name = "auto", .value = @backingInt(wc.Total.auto) },
+    .{ .name = "always", .value = @backingInt(wc.Total.always) },
+    .{ .name = "only", .value = @backingInt(wc.Total.only) },
+    .{ .name = "never", .value = @backingInt(wc.Total.never) },
 };
 
 /// A list of names this large or larger is read one name at a time, like a pipe.
@@ -56,7 +56,7 @@ pub fn main(ctx: cli.Context) u8 {
             'w' => opts.show.words = true,
             'f' => files0 = o.arg.?,
             't' => switch (argmatch.match(o.arg.?, &total_values)) {
-                .ok => |v| opts.total = @enumFromInt(v),
+                .ok => |v| opts.total = @fromBackingInt(@intCast(v)),
                 else => |r| {
                     argmatch.die(ctx, o.arg.?, "--total", &total_values, r);
                     return 1;

@@ -164,8 +164,8 @@ pub const Tty = struct {
         raw.lflag.IEXTEN = false;
         raw.iflag.IXON = false;
         raw.iflag.ICRNL = false;
-        raw.cc[@intFromEnum(std.posix.V.MIN)] = 1;
-        raw.cc[@intFromEnum(std.posix.V.TIME)] = 0;
+        raw.cc[@backingInt(std.posix.V.MIN)] = 1;
+        raw.cc[@backingInt(std.posix.V.TIME)] = 0;
         std.posix.tcsetattr(f.handle, .FLUSH, raw) catch {
             f.close(io);
             return null;

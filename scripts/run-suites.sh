@@ -11,7 +11,7 @@ csplit cut date date_json dd df_json diff diff3 diff3_json diff_json dir dircolo
 du_json echo env expand expr factor false find find_json fmt fold grep grep_ext
 grep_scan hashsum_json head hostid install join json_in json_in_all json_more less link ln locate logname ls
 ls_extras ls_json md5sum mkdir mkfifo mknod mktemp mv nice nl nscd nohup nproc numfmt od
-paste pathchk pr printenv printenv_json printf ptx pwd readlink realpath rmdir sdiff
+paste pathchk pr printenv printenv_json printf ptx pwd quoting readlink realpath rmdir sdiff
 sdiff_json sed seq sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf sigpipe
 sleep sort split stat stat_json stdbuf structured sum tac tail tee test time timeout touch tr
 tree true truncate tsort unexpand uniq unlink updatedb users vdir wc wc_json whoami

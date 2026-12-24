@@ -335,7 +335,7 @@ pub fn directoryEntry(path: []const u8) ?Io.File.Stat {
         .inode = 0,
         .nlink = 1,
         .size = @as(u64, data.size_high) << 32 | data.size_low,
-        .permissions = if (data.attributes & attribute_read_only != 0) @enumFromInt(attribute_read_only) else .default_file,
+        .permissions = if (data.attributes & attribute_read_only != 0) @fromBackingInt(@intCast(attribute_read_only)) else .default_file,
         .kind = if (data.attributes & attribute_directory != 0) .directory else .file,
         .atime = timestamp(data.access),
         .mtime = timestamp(data.write),

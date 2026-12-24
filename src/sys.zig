@@ -1232,7 +1232,7 @@ fn openBits(flags: LX.O) u32 {
     // OS (on Redox the access mode is encoded 1 = read-only), and these are the abstract
     // Linux numbers, in which the access mode of a constant is 0.
     var o = flags;
-    o.ACCMODE = @enumFromInt(0);
+    o.ACCMODE = @fromBackingInt(@intCast(0));
     return @bitCast(o);
 }
 
