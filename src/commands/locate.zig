@@ -52,6 +52,18 @@ fn report(context: ?*anyopaque, ev: locate.Event) void {
     }
 }
 
+/// A number of days as `strtoumax` reads it: GNU takes a negative one too,
+/// which wraps around and so never warns.
+fn parseAge(text: []const u8) error{ Overflow, Invalid }!u64 {
+    var s = std.mem.trimStart(u8, text, " \t\n\x0b\x0c\r");
+    const negative = s.len > 0 and s[0] == '-';
+    if (s.len > 0 and (s[0] == '+' or s[0] == '-')) s = s[1..];
+    if (s.len == 0) return error.Invalid;
+    for (s) |c| if (!std.ascii.isDigit(c)) return error.Invalid;
+    const n = std.fmt.parseInt(u64, s, 10) catch return error.Overflow;
+    return if (negative) 0 -% n else n;
+}
+
 pub fn main(ctx: cli.Context) u8 {
     var o: locate.Options = .{ .follow = true };
     var print_flag = false;
@@ -135,8 +147,9 @@ pub fn main(ctx: cli.Context) u8 {
                     cli.warn(ctx, "The argument for option --max-database-age must not be empty", .{});
                     return 1;
                 }
-                o.max_age_days = numparse.parseInt(u64, a, 10) catch {
-                    cli.warn(ctx, "Invalid argument {f} for option --max-database-age", .{q(ctx, a)});
+                o.max_age_days = parseAge(a) catch |e| {
+                    const why: []const u8 = if (e == error.Overflow) ": Numerical result out of range" else "";
+                    cli.warn(ctx, "Invalid argument {f} for option --max-database-age{s}", .{ q(ctx, a), why });
                     return 1;
                 };
             },
@@ -162,7 +175,7 @@ pub fn main(ctx: cli.Context) u8 {
         if (patterns.len == 0) o.limit = null;
     } else if (!o.count_only and patterns.len == 0) {
         cli.warn(ctx, "pattern argument expected", .{});
-        cli.warn(ctx, "Try '{s} --help' for more information.", .{ctx.name});
+        cli.writeStderr(ctx, "Try '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
     o.stdin = Io.File.stdin();

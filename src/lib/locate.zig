@@ -11,6 +11,7 @@ const common = @import("common.zig");
 const fu = @import("fu_common.zig");
 const sys = @import("../sys.zig");
 const regex = @import("regex");
+const unicode = @import("../unicode.zig");
 const fnmatch = @import("../fnmatch.zig");
 const quote = @import("../quote.zig");
 const json = @import("../json.zig");
@@ -420,7 +421,7 @@ const Search = struct {
         for (s.patterns, list) |pattern, *m| {
             if (s.options.use_regex) {
                 var failure: fu.RegexFailure = .{ .text = "" };
-                const re = fu.compileRegex(s.arena, pattern, s.options.regex_syntax, s.options.ignore_case, false, &failure) catch |e| switch (e) {
+                const re = fu.compileRegexIn(s.arena, pattern, s.options.regex_syntax, s.options.ignore_case, false, s.options.utf8, &failure) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.BadRegex => {
                         s.report(.{ .bad_regex = failure.text });
@@ -492,8 +493,9 @@ const Search = struct {
         const fold = s.options.ignore_case;
         for (matchers) |*m| {
             const hit = switch (m.*) {
-                .text => |t| if (fold) containsCase(subject, t) else std.mem.indexOf(u8, subject, t) != null,
-                .glob => |g| fnmatch.match(g, subject, .{ .casefold = fold }),
+                .text => |t| if (fold) containsCase(subject, t) or
+                    (s.options.utf8 and containsFolded(subject, t)) else std.mem.indexOf(u8, subject, t) != null,
+                .glob => |g| fnmatch.match(g, subject, .{ .casefold = fold, .utf8 = s.options.utf8 }),
                 .regex => |*r| if (r.find(subject, 0)) |found| found != null else |_| false,
             };
             if (hit != s.options.match_all) return hit;
@@ -552,6 +554,25 @@ fn hasMeta(pattern: []const u8) bool {
 
 fn containsCase(text: []const u8, part: []const u8) bool {
     return part.len == 0 or std.ascii.findIgnoreCase(text, part) != null;
+}
+
+/// `containsCase` for letters outside ASCII, comparing UTF-8 characters.
+fn containsFolded(text: []const u8, part: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(text) or !std.unicode.utf8ValidateSlice(part)) return false;
+    var from: usize = 0;
+    while (from < text.len) : (from += unicode.decode(text, from).len) {
+        var i = from;
+        var j: usize = 0;
+        while (i < text.len and j < part.len) {
+            const a = unicode.decode(text, i);
+            const b = unicode.decode(part, j);
+            if (unicode.toLower(a.cp) != unicode.toLower(b.cp)) break;
+            i += a.len;
+            j += b.len;
+        }
+        if (j == part.len) return true;
+    }
+    return false;
 }
 
 test "lastComponent follows gnulib" {
