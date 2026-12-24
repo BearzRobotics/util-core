@@ -63,7 +63,7 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer, 
                 continue;
             }
             try out.writeAll(r);
-            if (opts.newline or opts.zero) try out.writeByte(if (opts.zero) 0 else '\n');
+            if (opts.newline) try out.writeByte(if (opts.zero) 0 else '\n');
         } else {
             obs.emit(.{ .name = f, .failure = failure });
             res.failed = true;

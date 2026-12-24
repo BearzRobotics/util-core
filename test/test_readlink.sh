@@ -45,4 +45,8 @@ for o in "-v -f" "-v -e" "-v -m"; do
     done
 done
 chmod 755 locked noexec; cd /
+printf "\n[ Issue #8: -n drops the NUL of -z too ]\n"
+run_tree "-n -z"            'ln -s f link' -n -z link
+run_tree "-n -z two names"  'ln -s f link; ln -s g l2' -n -z link l2
+
 print_summary

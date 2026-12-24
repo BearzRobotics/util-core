@@ -35,7 +35,7 @@ By default failures print nothing and only set the exit status to 1 (so that scr
 : Canonicalise: last component may be missing / all must exist / nothing needs to exist.
 
 -n
-: No trailing delimiter (ignored with several operands, with a warning).
+: No trailing delimiter, neither newline nor the NUL of **-z** (ignored with several operands, with a warning).
 
 -q, -s, -v
 : Quiet (default) / verbose errors.
