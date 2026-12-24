@@ -81,6 +81,8 @@ timeout installs handlers for SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM and for 
 | ALRM | acts as an expiry of the time limit: sends the **-s** signal now |
 | TSTP, TTIN, TTOU | ignored by timeout while it supervises |
 
+COMMAND starts with the default action of HUP, INT, QUIT, TERM, ALRM, TTIN, TTOU and the **-s** signal, even if timeout was started with them ignored.
+
 The command is also sent SIGCONT after a signal other than KILL or CONT, so a stopped command can receive the signal and terminate. If COMMAND dies from a signal that timeout did not cause, timeout kills itself with the same signal, so the parent sees the true cause.
 
 # OUTPUT

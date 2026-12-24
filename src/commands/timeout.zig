@@ -73,6 +73,12 @@ pub fn main(ctx: cli.Context) u8 {
     // Were SIGCHLD ignored, the kernel would reap the command itself and its
     // exit status would be lost.
     if (sys.signalNumber("CHLD")) |chld| _ = sys.setSignal(chld, .default);
+    // As GNU: the command starts with the default action of the signals this
+    // handles, even where ours was started with them ignored (nohup, CI).
+    for ([_][]const u8{ "HUP", "INT", "QUIT", "TERM", "ALRM", "TTIN", "TTOU" }) |name| {
+        if (sys.signalNumber(name)) |n| _ = sys.setSignal(n, .default);
+    }
+    if (signal != 0 and signal != sys.signo.KILL and signal != sys.signo.STOP) _ = sys.setSignal(signal, .default);
     // Until they are watched for, a signal must not end us and leave the
     // command running without a limit.
     const watched: timeout.Watched = .init(signal);

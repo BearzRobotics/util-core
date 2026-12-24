@@ -199,5 +199,13 @@ run_cmp "leading blank kill-after" -k ' 1' 1 true
 run_cmp "leading blank inf" ' inf' true
 run_cmp "trailing blank" '1 ' true
 
+# Signals timeout handles are not left ignored in the command, as GNU.
+for sig in HUP INT QUIT TERM ALRM; do
+    ( trap '' $sig; "$BIN_DIR/timeout" 2 grep SigIgn /proc/self/status ) > "$TEST_TMP/u"
+    ( trap '' $sig; "${GNU_BIN:-/usr/bin}/timeout" 2 grep SigIgn /proc/self/status ) > "$TEST_TMP/g"
+    if cmp -s "$TEST_TMP/u" "$TEST_TMP/g"; then PASS=$((PASS + 1)); echo "PASS ignored $sig is reset"
+    else FAIL=$((FAIL + 1)); echo "FAIL ignored $sig is reset"; fi
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]
