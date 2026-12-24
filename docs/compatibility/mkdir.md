@@ -34,9 +34,8 @@ None. Behaviour that is not GNU's is listed under "Known deviations and gaps".
 
 ## Known deviations and gaps
 
-- GNU 9.7 creates `-m +t` (also `o+t`, `a+t`) as 1755; we create 1777. The rule behind GNU's result was not determined, so it is not emulated.
 - The umask is read with umask(2) on Linux; elsewhere 022 is assumed.
-- -Z / --context are ignored.
+- -Z / --context are ignored; --context=CTX warns as GNU does.
 - Windows: mode bits are not meaningful; untested.
 
 ## Tests

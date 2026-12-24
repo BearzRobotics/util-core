@@ -16,6 +16,7 @@ pub fn main(ctx: cli.Context) u8 {
     var mode_text: ?[]const u8 = null;
     var parents = false;
     var verbose = false;
+    var context = false;
     var dirs: std.ArrayList([]const u8) = .empty;
     defer dirs.deinit(ctx.gpa);
     const args = ctx.args;
@@ -56,7 +57,8 @@ pub fn main(ctx: cli.Context) u8 {
                 },
                 1 => parents = true,
                 2 => verbose = true,
-                3 => {},
+                // Only a context that was actually named is worth a word.
+                3 => context = context or eq != null,
                 4 => return help(ctx),
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
@@ -87,18 +89,20 @@ pub fn main(ctx: cli.Context) u8 {
         };
     }
 
+    if (dirs.items.len == 0) {
+        cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
+        return 1;
+    }
+    if (context) cli.warn(ctx, "warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel", .{});
+
     const umask = sys.umask();
     var final_mode: ?u16 = null;
     var decided: u16 = 0;
     if (mode_text) |t| {
         final_mode = mode_mod.applyTracked(t, 0o777, true, umask, &decided) orelse {
-            cli.warn(ctx, "invalid mode '{s}'", .{t});
+            cli.warn(ctx, "invalid mode {f}", .{cli.quoteC(t)});
             return 1;
         };
-    }
-    if (dirs.items.len == 0) {
-        cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
-        return 1;
     }
 
     const env: mkdir.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
@@ -113,11 +117,11 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: mkdir.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .created => |p| cli.say(ctx.*, "created directory '{s}'", .{p}),
-        .not_a_directory => |p| cli.warn(ctx.*, "cannot create directory '{s}': Not a directory", .{p}),
-        .exists => |p| cli.warn(ctx.*, "cannot create directory '{s}': File exists", .{p}),
-        .create_failed => |f| cli.warn(ctx.*, "cannot create directory '{s}': {s}", .{ f.path, sys.errnoText(f.errno) }),
-        .chmod_failed => |f| cli.warn(ctx.*, "cannot set permissions of '{s}': {s}", .{ f.path, sys.errnoText(f.errno) }),
+        .created => |p| cli.say(ctx.*, "created directory {f}", .{cli.quoteA(p)}),
+        .not_a_directory => |p| cli.warn(ctx.*, "cannot create directory {f}: Not a directory", .{cli.quoteC(p)}),
+        .exists => |p| cli.warn(ctx.*, "cannot create directory {f}: File exists", .{cli.quoteC(p)}),
+        .create_failed => |f| cli.warn(ctx.*, "cannot create directory {f}: {s}", .{ cli.quoteC(f.path), sys.errnoText(f.errno) }),
+        .chmod_failed => |f| cli.warn(ctx.*, "cannot set permissions of {f}: {s}", .{ cli.quoteC(f.path), sys.errnoText(f.errno) }),
     }
 }
 
@@ -132,7 +136,8 @@ fn help(ctx: cli.Context) u8 {
         "  -m, --mode=MODE   set file mode (as in chmod), not a=rwx - umask\n" ++
         "  -p, --parents     no error if existing, make parent directories as needed\n" ++
         "  -v, --verbose     print a message for each created directory\n" ++
-        "  -Z                set SELinux security context (ignored)\n" ++
+        "  -Z                   set SELinux security context (ignored)\n" ++
+        "      --context[=CTX]  like -Z; a CTX is ignored with a warning\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n")) 0 else 1;
 }

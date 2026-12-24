@@ -123,11 +123,11 @@ fn create(path: []const u8, lookup: []const u8, role: Role, options: Options, ob
         if (e == .EXIST and options.parents) {
             // Someone else made it, or it is a link. For an ancestor the
             // next step finds out whether it will do.
-            if (role == .ancestor) return true;
             var ignored: sys.E = .SUCCESS;
             if (sys.fileStat(lookup, true, &ignored)) |st| {
-                if (st.isDir()) return true;
+                if (role == .ancestor or st.isDir()) return true;
             }
+            // Otherwise a link that leads nowhere: say that it is in the way.
         }
         observer.emit(.{ .create_failed = .{ .path = path, .errno = e } });
         return false;

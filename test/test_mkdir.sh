@@ -156,4 +156,17 @@ done
 long=$(printf '%0200d' 0)
 run_tree "-pv long path"           : -pv "$long/$long/$long"
 
+printf "\n[ Issue #8: quoting, order, dangling parents, --context ]\n"
+S8=': > f; ln -s nowhere dl'
+for n in "a'b" "n
+l" "é"; do
+    run_tree "-v $n"              "$S8" -v "$n"
+    run_tree "under a file, $n"   "$S8" "f/$n"
+done
+run_tree "-m bogus without operand"  "$S8" -m bogus
+run_tree "-p below a dangling link"  "$S8" -p dl/x
+run_tree "-p dangling link"          "$S8" -p dl
+run_tree "--context=x warns"         "$S8" --context=x d
+run_tree "--context is silent"       "$S8" --context d
+
 print_summary

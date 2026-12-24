@@ -30,7 +30,7 @@ DIRECTORY operands are paths. **--** ends option processing, so `mkdir -- -d` cr
 : Print `mkdir: created directory 'X'` on standard output for each directory actually created (not for ones that already existed under **-p**). Parents made by **-p** are announced too, outermost first. The prefix `mkdir: ` is part of the message.
 
 -Z, --context[=CTX]
-: Accepted and ignored: there is no SELinux or SMACK support.
+: Accepted and ignored: there is no SELinux or SMACK support. **--context** with a CTX warns `ignoring --context; it requires an SELinux/SMACK-enabled kernel`, as GNU does.
 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU. A `path` containing U+FFFD with no `path_bytes` is refused.
@@ -149,9 +149,8 @@ See docs/compatibility/mkdir.md for details.
 
 # LIMITATIONS
 
-- GNU 9.7 creates `-m +t` (also `o+t`, `a+t`) as 1755; we create 1777. The rule behind GNU's result was not determined, so it is not emulated.
 - The umask is read with umask(2) on Linux; elsewhere 022 is assumed.
-- -Z / --context are ignored.
+- -Z / --context are ignored; --context=CTX warns as GNU does.
 - Windows: mode bits are not meaningful; untested.
 
 
