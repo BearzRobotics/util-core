@@ -283,7 +283,6 @@ One deliberate difference: scrolling, searching and quitting work while followin
 # LIMITATIONS
 
 - Tags (`-t`), editing (`v`), filtering (`&`), shell commands (`!`, `|`), lesskey files and `LESSOPEN` are not implemented.
-- Widths count UTF-8 characters as one column; wide and combining characters are not handled.
 - `--header` keeps lines, not columns.
 - The text is kept in memory.
 - Windows: console input and sizing are compile-checked only.

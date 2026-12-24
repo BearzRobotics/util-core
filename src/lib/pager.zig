@@ -464,7 +464,9 @@ pub const Pager = struct {
         const d = unicode.decode(s, 0);
         if (!d.valid) return .{ .len = 1, .width = "<9B>".len, .form = .byte };
         if (d.cp < 0xa0) return .{ .len = d.len, .width = "<U+009B>".len, .form = .code };
-        return .{ .len = d.len, .width = 1, .form = .text };
+        // Wide characters take two columns and combining ones none, as
+        // wcwidth(3); what is not printable is left the one it had.
+        return .{ .len = d.len, .width = if (unicode.isPrint(d.cp)) unicode.width(d.cp) else 1, .form = .text };
     }
 
     /// Length of the escape sequence at the start of `s` that raw mode lets
@@ -1259,10 +1261,16 @@ pub const Pager = struct {
     /// Whether nothing in `s` takes room.
     fn onlyEscapes(p: *const Pager, s: []const u8) bool {
         var i: usize = 0;
-        while (p.opts.raw and i < s.len) {
-            const e = escLen(s[i..]);
-            if (e == 0) break;
-            i += e;
+        while (i < s.len) {
+            const e = if (p.opts.raw) escLen(s[i..]) else 0;
+            if (e > 0) {
+                i += e;
+                continue;
+            }
+            // A combining character takes no column either.
+            const u = plainUnit(s[i..], 0, p.opts.tab_width);
+            if (u.width != 0) break;
+            i += u.len;
         }
         return i == s.len;
     }
@@ -1683,6 +1691,25 @@ test "pager: chop clips at the width" {
     try p.render(&aw.writer);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "0123>\x1b") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "56789") == null);
+}
+
+test "pager: wide characters take two columns, combining ones none" {
+    const gpa = std.testing.allocator;
+    var p = Pager.init(gpa, .{}, 6, 4);
+    defer p.deinit();
+    _ = try p.append("\u{65e5}\u{672c}\u{8a9e}\nabcde\u{301}\nabc\u{65e5}\n");
+    p.finish();
+    try std.testing.expectEqual(@as(usize, 2), p.rowsOf(0));
+    try std.testing.expectEqual(@as(usize, 2), p.rowsOf(1));
+    try std.testing.expectEqual(@as(usize, 2), p.rowsOf(2));
+    var c = Pager.init(gpa, .{ .chop = true }, 3, 4);
+    defer c.deinit();
+    _ = try c.append("abcd\u{301}\n");
+    c.finish();
+    var aw: Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try c.render(&aw.writer);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "abcd\u{301}") != null);
 }
 
 test "pager: colour escapes cost no width and are restored on wrapped rows" {

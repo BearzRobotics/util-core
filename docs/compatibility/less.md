@@ -27,7 +27,6 @@ Scrolling, searching and quitting work while following; GNU less has to be inter
 - A file shorter than the screen is shown at the top; GNU less puts it at the bottom without the alternate screen.
 - A negative `-j` counts from the bottom as documented; 668 did not when tried.
 - Prompt and message wording differ.
-- Display widths: a UTF-8 character counts one column, tabs go to the next multiple of 8; wide and combining characters are not handled.
 - Characters a terminal could act on are shown as text: U+0080 to U+009F as `<U+009B>`, bytes that are not UTF-8 as `<9B>` (GNU less highlights these; with `-R` it takes U+009B as the start of a sequence). With `-R`, escape sequences other than colours and OSC 8 links (and any over 4096 bytes) are shown as text, where GNU less drops them. Valid UTF-8 is passed in every locale, also where GNU less in the C locale shows its bytes as `<C3><A9>`. `-r` is the same as `-R`: GNU's `-r`, which passes everything, is not provided.
 - A lone ESC is a key of its own and swallows the byte after it.
 - The text is kept in memory.
