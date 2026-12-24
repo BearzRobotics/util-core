@@ -83,6 +83,21 @@ pub fn main(ctx: cli.Context) u8 {
         }
     }
 
+    // The GNU script writes nothing useful for these, after complaints from
+    // rm, chmod and mv, and exits 0.
+    for (ctx.args) |arg| {
+        const a: []const u8 = arg;
+        if (std.mem.eql(u8, a, "--output") or std.mem.eql(u8, a, "--output=")) {
+            stderrLine(ctx, "updatedb: --output needs a file name (--output=FILE); no database written\n", .{});
+            return 0;
+        }
+    }
+    if (o.changecwd.len > 0) {
+        if (std.Io.Dir.cwd().openDir(ctx.io, o.changecwd, .{})) |dir| {
+            dir.close(ctx.io);
+        } else |e| stderrLine(ctx, "updatedb: cannot change directory to '{s}': {s}\n", .{ o.changecwd, cli.errText(e) });
+    }
+
     const env: updatedb.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
     const result = updatedb.run(env, o, .{ .context = @constCast(&ctx), .func = report }) catch return 1;
     return result.status;
