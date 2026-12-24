@@ -113,7 +113,6 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
 
-
     const cwd = Io.Dir.cwd();
     var ref_size: ?u64 = null;
     if (reference) |r| {

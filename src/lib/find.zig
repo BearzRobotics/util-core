@@ -2050,7 +2050,7 @@ const State = struct {
             .stdin = if (quiet_stdin) .close else .inherit,
         }) catch |e| return st.execFailed(argv[0], e);
         const term = child.wait(st.env.io) catch return false;
-        if (term == .signal) st.signalled(argv[0], @intFromEnum(term.signal));
+        if (term == .signal) st.signalled(argv[0], @backingInt(term.signal));
         return term == .exited and term.exited == 0;
     }
 

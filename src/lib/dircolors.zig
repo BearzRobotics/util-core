@@ -137,7 +137,7 @@ const keywords = [_]Keyword{
     .{ "LEFTCODE", "lc" },              .{ "LEFT", "lc" },
     .{ "RIGHTCODE", "rc" },             .{ "RIGHT", "rc" },
     .{ "ENDCODE", "ec" },               .{ "END", "ec" },
-    .{ "CLRTOEOL", "cl" },           .{ "OWR", "ow" },
+    .{ "CLRTOEOL", "cl" },              .{ "OWR", "ow" },
     .{ "OWT", "tw" },
 };
 

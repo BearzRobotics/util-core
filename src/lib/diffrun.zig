@@ -500,7 +500,12 @@ const Driver = struct {
         const m = [2][]const u8{ try d.localeName(disp[0]), try d.localeName(disp[1]) };
         try d.w.print("{s} special files {s} ({d}, {d}) and {s} ({d}, {d}) differ\n", .{
             if (infos[0].kind == .block_device) "Block" else "Character",
-            m[0], ids[0].rdev_major, ids[0].rdev_minor, m[1], ids[1].rdev_major, ids[1].rdev_minor,
+            m[0],
+            ids[0].rdev_major,
+            ids[0].rdev_minor,
+            m[1],
+            ids[1].rdev_major,
+            ids[1].rdev_minor,
         });
     }
 
