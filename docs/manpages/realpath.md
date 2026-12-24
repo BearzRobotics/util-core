@@ -87,7 +87,7 @@ Existence rules, as for readlink: **-E** (default) wants every component except 
 : Output ends with NUL. Cannot be combined with **--json**.
 
 --relative-to=DIR
-: Print each result relative to DIR (itself canonicalized by the same rules, and must be valid for the mode): `realpath --relative-to=real r/file` is `file`; from a sibling it is `../real/file`. When the result equals DIR the output is `.`.
+: Print each result relative to DIR (itself canonicalized by the same rules as the operands, so it must be valid for the mode, and with **-e** a directory; **-q** does not silence its failure): `realpath --relative-to=real r/file` is `file`; from a sibling it is `../real/file`. When the result equals DIR the output is `.`.
 
 --relative-base=DIR
 : Print relative paths only for results that are below DIR; every other result is printed as an absolute path. With both options, the relative-to directory must itself be below the base, otherwise relative output is turned off: `realpath --relative-to=real --relative-base=. /etc` prints `/etc`.

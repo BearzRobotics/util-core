@@ -65,4 +65,14 @@ run_expect "-E overrides -e"   '' '/nosuch-realpath\n' 0 -e -E /nosuch-realpath
 run_expect "--canonicalize"    '' '/nosuch-realpath\n' 0 --canonicalize /nosuch-realpath
 run_expect "-E needs parents"  '' ''                   1 -E /nosuch-realpath/x
 
+printf "\n[ Issue #8: the relative directory is resolved like the operands ]\n"
+S8=': > f'
+run_tree "--relative-to missing parent"   "$S8" --relative-to=nope/x f
+run_tree "--relative-base missing parent" "$S8" --relative-base=nope/x f
+run_tree "-q does not hide a bad base"    "$S8" -q --relative-base=nope/x f
+run_tree "-m --relative-to missing"       "$S8" -m --relative-to=nope/x f
+run_tree "--relative-to missing last"     "$S8" --relative-to=nope f
+run_tree "-e --relative-to a file"        "$S8" -e --relative-to=f f
+run_tree "-e --relative-base a file"      "$S8" -e --relative-base=f f
+
 print_summary

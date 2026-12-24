@@ -116,7 +116,8 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     if (result.bad_base) |b| {
-        if (!quiet) cli.warn(ctx, "{f}: {s}", .{ cli.quote(b.name), paths.errorText(b.failure) });
+        // -q does not cover a directory the whole run depends on.
+        cli.warn(ctx, "{f}: {s}", .{ cli.quote(b.name), paths.errorText(b.failure) });
         return 1;
     }
     if (!cli.flushWriter(&stdout)) return 1;

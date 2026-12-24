@@ -74,7 +74,7 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer, 
     defer if (base_to) |b| env.gpa.free(b);
     var base_base: ?[]u8 = null;
     defer if (base_base) |b| env.gpa.free(b);
-    const base_mode: Mode = if (mode == .existing) .existing else .missing;
+    const base_mode: Mode = mode;
     if (opts.relative_to) |d| base_to = canonical(env, d, base_mode, opts.links) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .bad_base = .{ .name = d, .failure = e } },
@@ -83,6 +83,14 @@ pub fn run(env: Env, opts: Options, names: []const []const u8, out: *Io.Writer, 
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .bad_base = .{ .name = d, .failure = e } },
     };
+    // With -e they have to be directories.
+    if (mode == .existing) {
+        for ([_]?[]const u8{ opts.relative_to, opts.relative_base }, [_]?[]u8{ base_to, base_base }) |given, resolved| {
+            const r = resolved orelse continue;
+            const st = Io.Dir.cwd().statFile(env.io, r, .{}) catch continue;
+            if (st.kind != .directory) return .{ .bad_base = .{ .name = given.?, .failure = error.NotDir } };
+        }
+    }
     // A --relative-to directory outside --relative-base disables relative output.
     if (base_to != null and base_base != null and !isBelow(base_to.?, base_base.?)) {
         env.gpa.free(base_to.?);
