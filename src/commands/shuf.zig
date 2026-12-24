@@ -164,7 +164,7 @@ fn report(context: ?*anyopaque, ev: shuf.Event) void {
             // GNU opens a directory fine and fails on the first read.
             if (e.err == error.IsDir) cli.warn(ctx.*, "read error: Is a directory", .{}) else cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) });
         },
-        .read_input => cli.warn(ctx.*, "read error", .{}),
+        .read_input => cli.warn(ctx.*, "read error{s}", .{if (cli.stdinClosed()) ": Bad file descriptor" else ""}),
         .no_lines_to_repeat => cli.warn(ctx.*, "no lines to repeat", .{}),
         .open_random => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
         .random_read_error => |n| cli.warn(ctx.*, "{f}: read error", .{cli.quoteC(n)}),
