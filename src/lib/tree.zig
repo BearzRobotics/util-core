@@ -106,6 +106,23 @@ pub const Options = struct {
     info: bool = false,
     /// --infofile: more files of comments, for the whole tree.
     info_files: []const []const u8 = &.{},
+    /// --compress: how narrow the indentation is, 1 (four columns, the
+    /// usual) to 3 (two); `no_indent` is the step after that.
+    narrow: u2 = 1,
+    /// --compress -N: no blank between the lines and the name.
+    tight: bool = false,
+    /// --condense: a directory that holds only one directory shares its line.
+    condense: bool = false,
+    /// --acl: `+` after the permissions of an entry with an access list.
+    acl: bool = false,
+    /// --hyperlink: wrap names in OSC 8 links.
+    hyperlink: ?Hyperlink = null,
+};
+
+pub const Hyperlink = struct {
+    /// A scheme without ':' is not one, and "file://" is used.
+    scheme: []const u8 = "file://",
+    authority: []const u8 = "",
 };
 
 pub const From = enum { filesystem, paths, tabs };
@@ -162,6 +179,8 @@ const T = struct {
     observer: Observer,
     o: Options = .{},
     out: std.ArrayList(u8) = .empty,
+    /// --hyperlink: the current operand's absolute path.
+    real_root: []const u8 = "",
     /// Set when an allocation failed; the run then returns error.OutOfMemory.
     oom: bool = false,
     dirs: u64 = 0,
@@ -599,6 +618,34 @@ fn typeCode(t: *T, e: *const Entry) []const u8 {
     }
 }
 
+/// The start of an OSC 8 link to `path`, when names are to be links.
+fn openLink(t: *T, path: []const u8) bool {
+    const h = t.o.hyperlink orelse return false;
+    if (t.o.from != .filesystem or t.real_root.len == 0) return false;
+    put(t, "\x1b]8;;");
+    put(t, if (std.mem.indexOfScalar(u8, h.scheme, ':') == null) "file://" else h.scheme);
+    put(t, h.authority);
+    put(t, ":");
+    linkPath(t, t.real_root);
+    const below = belowStart(t, path);
+    if (!std.mem.endsWith(u8, t.real_root, "/")) put(t, "/");
+    linkPath(t, below);
+    put(t, "\x1b\\");
+    return true;
+}
+
+fn linkPath(t: *T, path: []const u8) void {
+    for (path) |c| {
+        if (c < 0x20 or c >= 0x7f or std.mem.indexOfScalar(u8, "!#$%&'()*+,:;=?@[]", c) != null) {
+            putFmt(t, "%{X:0>2}", .{c});
+        } else put(t, &.{c});
+    }
+}
+
+fn closeLink(t: *T) void {
+    put(t, "\x1b]8;;\x1b\\");
+}
+
 fn putName(t: *T, e: *const Entry, shown: []const u8, code: []const u8) void {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(t.gpa);
@@ -670,6 +717,16 @@ fn infoFields(t: *T, e: *const Entry) bool {
     return o.inodes or o.device or o.perms or o.user or o.group or o.size or o.human or o.date;
 }
 
+fn hasAcl(t: *const T, e: *const Entry) bool {
+    if (t.o.from != .filesystem or e.lst.isLink()) return false;
+    var value: [4096]u8 = undefined;
+    for ([_][:0]const u8{ "system.posix_acl_access", "system.posix_acl_default" }) |name| {
+        var err: LX.E = .SUCCESS;
+        if (sys.getXattr(e.path, name, false, &value, &err) != null) return true;
+    }
+    return false;
+}
+
 fn putInfo(t: *T, e: *const Entry) void {
     const o = &t.o;
     if (!infoFields(t, e)) return;
@@ -697,6 +754,7 @@ fn putInfo(t: *T, e: *const Entry) void {
         var ms: [10]u8 = undefined;
         modeStr(s.mode, &ms);
         put(t, &ms);
+        if (o.acl) put(t, if (hasAcl(t, e)) "+" else " ");
     }
     if (o.user) {
         sep(t, &first);
@@ -886,22 +944,33 @@ fn putIndent(t: *T, frames: []const Frame) void {
     for (frames) |f| putStem(t, f.last);
 }
 
+fn repeat(t: *T, piece: []const u8, n: usize) void {
+    for (0..n) |_| put(t, piece);
+}
+
 /// One level of indentation: the line past an entry that has more after it.
 fn putStem(t: *T, last: bool) void {
     const o = &t.o;
-    const f: Frame = .{ .last = last };
+    const narrow: usize = @max(o.narrow, 1);
+    const gap: usize = @intFromBool(!o.tight);
+    const blank = 4 - narrow + gap;
+    const inner = 3 - narrow;
     if (o.html != null) {
-        put(t, if (f.last) "&nbsp;&nbsp;&nbsp;&nbsp;" else if (o.use_utf8_lines) "\xe2\x94\x82\xc2\xa0\xc2\xa0&nbsp;" else "|  &nbsp;");
+        if (last) return repeat(t, "&nbsp;", blank);
+        put(t, if (o.use_utf8_lines) "\xe2\x94\x82" else "|");
+        repeat(t, if (o.use_utf8_lines) "\xc2\xa0" else " ", inner);
+        repeat(t, "&nbsp;", gap);
+    } else if (o.ansi) {
+        if (last) return repeat(t, " ", blank);
+        put(t, "\x1b(0x");
+        repeat(t, " ", inner);
+        put(t, "\x1b(B");
+        repeat(t, " ", gap);
     } else {
-        if (o.ansi) {
-            if (f.last) put(t, "    ") else put(t, "\x1b(0x  \x1b(B ");
-        } else if (o.cp437) {
-            if (f.last) put(t, "    ") else put(t, "\xb3   ");
-        } else if (o.use_utf8_lines) {
-            if (f.last) put(t, "    ") else put(t, "\xe2\x94\x82\xc2\xa0\xc2\xa0 ");
-        } else {
-            if (f.last) put(t, "    ") else put(t, "|   ");
-        }
+        if (last) return repeat(t, " ", blank);
+        put(t, if (o.cp437) "\xb3" else if (o.use_utf8_lines) "\xe2\x94\x82" else "|");
+        repeat(t, if (o.use_utf8_lines and !o.cp437) "\xc2\xa0" else " ", inner);
+        repeat(t, " ", gap);
     }
 }
 
@@ -923,19 +992,31 @@ fn putComment(t: *T, text: []const u8, frames: []const Frame, last: bool) void {
 fn putConnector(t: *T, last: bool) void {
     const o = &t.o;
     if (o.no_indent) return;
+    const dashes: usize = 3 - @as(usize, @max(o.narrow, 1));
+    const tee: []const u8 = if (dashes == 0) "+" else "|";
+    var corner: []const u8 = if (last) "`" else tee;
+    var dash: []const u8 = "-";
+    var after: []const u8 = " ";
     if (o.html != null) {
+        after = "&nbsp;";
         if (o.use_utf8_lines) {
-            put(t, if (last) "\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80&nbsp;" else "\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80&nbsp;");
-        } else put(t, if (last) "`--&nbsp;" else "|--&nbsp;");
+            corner = if (last) "\xe2\x94\x94" else "\xe2\x94\x9c";
+            dash = "\xe2\x94\x80";
+        }
     } else if (o.ansi) {
-        put(t, if (last) "\x1b(0mqq\x1b(B " else "\x1b(0tqq\x1b(B ");
+        corner = if (last) "\x1b(0m" else "\x1b(0t";
+        dash = "q";
     } else if (o.cp437) {
-        put(t, if (last) "\xc0\xc4\xc4 " else "\xc3\xc4\xc4 ");
+        corner = if (last) "\xc0" else "\xc3";
+        dash = "\xc4";
     } else if (o.use_utf8_lines) {
-        put(t, if (last) "\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80 " else "\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80 ");
-    } else if (o.entity_lines) {
-        put(t, if (last) "&middot;-- " else "|-- ");
-    } else put(t, if (last) "`-- " else "|-- ");
+        corner = if (last) "\xe2\x94\x94" else "\xe2\x94\x9c";
+        dash = "\xe2\x94\x80";
+    } else if (o.entity_lines and last) corner = "&middot;";
+    put(t, corner);
+    repeat(t, dash, dashes);
+    if (o.ansi and o.html == null) put(t, "\x1b(B");
+    if (!o.tight) put(t, after);
 }
 
 fn classifyChar(e: *const Entry) u8 {
@@ -1124,7 +1205,9 @@ fn emitEntryText(t: *T, e: *const Entry, frames: []const Frame, last: bool, show
     putConnector(t, last);
     putInfo(t, e);
     const code = if (t.o.color) typeCode(t, e) else "";
+    const linked = openLink(t, e.path);
     putName(t, e, shown_name, code);
+    if (linked) closeLink(t);
     if (e.target) |tg| {
         put(t, " -> ");
         var tcode: []const u8 = "";
@@ -1138,7 +1221,9 @@ fn emitEntryText(t: *T, e: *const Entry, frames: []const Frame, last: bool, show
                 } else tcode = t.colors.mi;
             }
         }
+        const target_linked = openLink(t, e.path);
         putName(t, e, tg, tcode);
+        if (target_linked) closeLink(t);
     }
     if (t.o.classify) {
         const c = classifyChar(e);
@@ -1326,47 +1411,96 @@ fn walk(t: *T, dir: *const Entry, level: i64, frames: *std.ArrayList(Frame), dev
     for (shown.items, 0..) |e, idx| {
         const last = idx + 1 == shown.items.len;
         if (o.du and e.is_dir) e.du = duOf(t, e, level, unf);
-        const display: []const u8 = if (o.full_path) e.path else e.name;
-        const into_dir = e.is_dir and (!e.lst.isLink() or o.follow);
-        if (e.is_dir) t.dirs += 1 else t.files += 1;
-        var note: ?[]const u8 = null;
-        var descend = into_dir;
-        if (descend and o.max_level >= 0 and level + 1 >= o.max_level) descend = false;
-        if (descend and o.xdev) {
-            const sx = e.st orelse e.lst;
-            if ((@as(u64, sx.dev_major) << 32 | sx.dev_minor) != dev) descend = false;
-        }
-        if (descend and e.lst.isLink()) {
-            if (seen(t, e.st.?)) {
-                note = "[recursive, not followed]";
-                descend = false;
-            }
-        }
-        var note_buf: [96]u8 = undefined;
-        if (descend and !canOpen(t, e)) {
-            t.observer.emit(.{ .unreadable = e.path });
-            note = "[error opening dir]";
-            descend = false;
-            if (!o.du and !(o.matchdirs and o.patterns.len > 0)) t.exit_code = 2;
-        }
-        if (descend and o.filelimit > 0) {
-            const n = countVisible(t, e);
-            if (n > o.filelimit) {
-                note = std.fmt.bufPrint(&note_buf, "[{d} entries exceeds filelimit, not opening dir]", .{n}) catch null;
-                descend = false;
-            }
-        }
-        if (e.lst.isDir()) t.visited.append(t.gpa, .{ .dev = (@as(u64, e.lst.dev_major) << 32) | e.lst.dev_minor, .ino = e.lst.ino }) catch {};
-        emitEntryText(t, e, frames.items, last, display, note);
-        if (!descend) continue;
-        const sx = e.st orelse e.lst;
-        if (e.lst.isLink()) t.visited.append(t.gpa, .{ .dev = @as(u64, sx.dev_major) << 32 | sx.dev_minor, .ino = sx.ino }) catch {};
-        frames.append(t.gpa, .{ .last = last }) catch t.nomem();
-        var child_unf = unf;
-        if (o.matchdirs and o.patterns.len > 0 and matchList(t, o.patterns, e.name)) child_unf = true;
-        walk(t, e, level + 1, frames, dev, child_unf);
-        _ = frames.pop();
+        textEntry(t, e, e, if (o.full_path) e.path else e.name, level, frames, last, dev, unf);
     }
+}
+
+/// Whether the walk goes into `e`, seen from `level`; a link that leads back
+/// is not looked at here.
+fn mayDescend(t: *T, e: *const Entry, level: i64, dev: u64) bool {
+    const o = &t.o;
+    if (!e.is_dir or (e.lst.isLink() and !o.follow)) return false;
+    if (o.max_level >= 0 and level + 1 >= o.max_level) return false;
+    if (o.xdev) {
+        const sx = e.st orelse e.lst;
+        if ((@as(u64, sx.dev_major) << 32 | sx.dev_minor) != dev) return false;
+    }
+    return true;
+}
+
+/// The name of a condensed line: `shown` and the directory below it.
+fn joinShown(t: *T, shown: []const u8, child: *const Entry) []const u8 {
+    if (t.o.full_path) return child.path;
+    return std.fmt.allocPrint(t.arena.allocator(), "{s}/{s}", .{ shown, child.name }) catch {
+        t.nomem();
+        return shown;
+    };
+}
+
+/// One line of the listing and what is below it. `first` gives the line its
+/// fields; `e` is the directory whose contents follow, which is another one
+/// when --condense has joined a chain.
+fn textEntry(t: *T, first: *const Entry, e: *const Entry, display: []const u8, level: i64, frames: *std.ArrayList(Frame), last: bool, dev: u64, unf: bool) void {
+    const o = &t.o;
+    if (e.is_dir) t.dirs += 1 else t.files += 1;
+    var note: ?[]const u8 = null;
+    var descend = mayDescend(t, e, level, dev);
+    if (descend and e.lst.isLink()) {
+        if (seen(t, e.st.?)) {
+            // At the end of a condensed line tree says nothing.
+            if (first == e) note = "[recursive, not followed]";
+            descend = false;
+        }
+    }
+    var note_buf: [96]u8 = undefined;
+    if (descend and !canOpen(t, e)) {
+        t.observer.emit(.{ .unreadable = e.path });
+        note = "[error opening dir]";
+        descend = false;
+        if (!o.du and !(o.matchdirs and o.patterns.len > 0)) t.exit_code = 2;
+    }
+    if (descend and o.filelimit > 0) {
+        const n = countVisible(t, e);
+        if (n > o.filelimit) {
+            note = std.fmt.bufPrint(&note_buf, "[{d} entries exceeds filelimit, not opening dir]", .{n}) catch null;
+            descend = false;
+        }
+    }
+    if (e.lst.isDir()) t.visited.append(t.gpa, .{ .dev = (@as(u64, e.lst.dev_major) << 32) | e.lst.dev_minor, .ino = e.lst.ino }) catch {};
+    var child_unf = unf;
+    if (o.matchdirs and o.patterns.len > 0 and matchList(t, o.patterns, e.name)) child_unf = true;
+    const sx = e.st orelse e.lst;
+    if (descend and o.condense) {
+        var below: dirat.Level = undefined;
+        if (openDirectory(t, &below, e) == null) {
+            defer closeDirectory(t, &below);
+            var err: LX.E = .SUCCESS;
+            if (listDir(t, &below, e.path, &err)) |items| {
+                defer freeEntries(t, items);
+                var only: ?*Entry = null;
+                var count: usize = 0;
+                for (items) |*c| {
+                    if (!visibleEntry(t, c, level + 1, child_unf)) continue;
+                    only = c;
+                    count += 1;
+                }
+                if (count == 1 and only.?.is_dir) {
+                    if (e.lst.isLink()) visit(t, e.lst, e.st);
+                    textEntry(t, first, only.?, joinShown(t, display, only.?), level + 1, frames, last, dev, child_unf);
+                    return;
+                }
+            }
+        }
+    }
+    // The line's link leads to the directory whose contents follow.
+    var line = first.*;
+    line.path = e.path;
+    emitEntryText(t, &line, frames.items, last, display, note);
+    if (!descend) return;
+    if (e.lst.isLink()) t.visited.append(t.gpa, .{ .dev = @as(u64, sx.dev_major) << 32 | sx.dev_minor, .ino = sx.ino }) catch {};
+    frames.append(t.gpa, .{ .last = last }) catch t.nomem();
+    walk(t, e, level + 1, frames, dev, child_unf);
+    _ = frames.pop();
 }
 
 // ---- structured output
@@ -1391,16 +1525,43 @@ fn walkStruct(t: *T, dir: *const Entry, level: i64, indent: usize, json: bool, d
     for (shown.items, 0..) |e, idx| {
         const last = idx + 1 == shown.items.len;
         if (o.du and e.is_dir) e.du = duOf(t, e, level, false);
-        const into_dir = e.is_dir and (!e.lst.isLink() or o.follow);
-        if (e.is_dir) t.dirs += 1 else t.files += 1;
-        var descend = into_dir and !(o.max_level >= 0 and level + 1 >= o.max_level) and !(o.xdev and (@as(u64, (e.st orelse e.lst).dev_major) << 32 | (e.st orelse e.lst).dev_minor) != dev);
-        // The same loop rule as the text listing: every directory counts as
-        // visited when listed, and a link to a visited one is not followed.
-        const recursive = descend and e.lst.isLink() and seen(t, e.st.?);
-        if (recursive) descend = false;
-        if (e.lst.isDir() or descend) visit(t, e.lst, e.st);
-        structEntry(t, e, indent, json, last, descend, recursive, level, dev);
+        structItem(t, e, e, if (o.full_path) e.path else e.name, indent, json, last, level, dev);
     }
+}
+
+/// `textEntry` for XML and JSON.
+fn structItem(t: *T, first: *Entry, e: *Entry, display: []const u8, indent: usize, json: bool, last: bool, level: i64, dev: u64) void {
+    const o = &t.o;
+    if (e.is_dir) t.dirs += 1 else t.files += 1;
+    var descend = mayDescend(t, e, level, dev);
+    // The same loop rule as the text listing: every directory counts as
+    // visited when listed, and a link to a visited one is not followed.
+    const recursive = descend and e.lst.isLink() and seen(t, e.st.?);
+    if (recursive) descend = false;
+    if (e.lst.isDir() or descend) visit(t, e.lst, e.st);
+    if (descend and o.condense and canOpen(t, e)) {
+        var below: dirat.Level = undefined;
+        if (openDirectory(t, &below, e) == null) {
+            defer closeDirectory(t, &below);
+            var err: LX.E = .SUCCESS;
+            if (listDir(t, &below, e.path, &err)) |items| {
+                defer freeEntries(t, items);
+                var only: ?*Entry = null;
+                var count: usize = 0;
+                for (items) |*c| {
+                    if (!passes(t, c)) continue;
+                    if (o.prune and c.is_dir and !(c.lst.isLink() and !o.follow) and !hasVisible(t, c, level + 1, false)) continue;
+                    only = c;
+                    count += 1;
+                }
+                if (count == 1 and only.?.is_dir) {
+                    structItem(t, first, only.?, joinShown(t, display, only.?), indent, json, last, level + 1, dev);
+                    return;
+                }
+            }
+        }
+    }
+    structEntry(t, first, e, display, indent, json, last, descend, recursive, level, dev);
 }
 
 /// Whether the directory `dir` holds anything that would be listed.
@@ -1417,12 +1578,34 @@ noinline fn anyListed(t: *T, dir: *const Entry) bool {
     return false;
 }
 
-fn pad(t: *T, n: usize) void {
-    t.out.appendNTimes(t.gpa, ' ', n * 4) catch t.nomem();
+/// One level of XML and JSON indentation: --compress narrows it, and
+/// without indentation (-i) each form is one line.
+fn indentWidth(t: *const T) usize {
+    if (t.o.no_indent) return 0;
+    return 4 - @as(usize, @max(t.o.narrow, 1)) + @intFromBool(!t.o.tight);
 }
 
-fn structEntry(t: *T, e: *Entry, indent: usize, json: bool, last: bool, descend: bool, recursive: bool, level: i64, dev: u64) void {
-    const tn = typeName(e);
+fn pad(t: *T, n: usize) void {
+    t.out.appendNTimes(t.gpa, ' ', n * indentWidth(t)) catch t.nomem();
+}
+
+/// Fixed text of the XML and JSON forms, in which four spaces stand for one
+/// level of indentation.
+fn markup(t: *T, text: []const u8) void {
+    var i: usize = 0;
+    while (i < text.len) {
+        if (std.mem.startsWith(u8, text[i..], "    ")) {
+            pad(t, 1);
+            i += 4;
+            continue;
+        }
+        if (!(text[i] == '\n' and t.o.no_indent)) put(t, text[i .. i + 1]);
+        i += 1;
+    }
+}
+
+fn structEntry(t: *T, first: *Entry, e: *Entry, shown: []const u8, indent: usize, json: bool, last: bool, descend: bool, recursive: bool, level: i64, dev: u64) void {
+    const tn = typeName(first);
     pad(t, indent);
     var has_children = false;
     var unreadable = false;
@@ -1439,19 +1622,19 @@ fn structEntry(t: *T, e: *Entry, indent: usize, json: bool, last: bool, descend:
         put(t, "{\"type\":\"");
         put(t, tn);
         put(t, "\",\"name\":\"");
-        jsonEsc(t, if (t.o.full_path) e.path else e.name);
+        jsonEsc(t, shown);
         put(t, "\"");
-        if (e.comment) |c| {
+        if (first.comment) |c| {
             put(t, ",\"info\":\"");
             jsonEsc(t, c);
             put(t, "\"");
         }
-        if (e.target) |tg| {
+        if (first.target) |tg| {
             put(t, ",\"target\":\"");
             jsonEsc(t, tg);
             put(t, "\"");
         }
-        putAttrs(t, e, true);
+        putAttrs(t, first, true);
         if (recursive) {
             put(t, ",\"contents\":[{\"error\": \"recursive, not followed\"}");
             // tree pads by depth here, except with --du.
@@ -1461,31 +1644,31 @@ fn structEntry(t: *T, e: *Entry, indent: usize, json: bool, last: bool, descend:
             put(t, ",\"contents\":[{\"error\": \"error opening dir\"}    ]}");
             t.json_err = true;
         } else if (descend and has_children) {
-            put(t, ",\"contents\":[\n");
+            markup(t, ",\"contents\":[\n");
             walkStruct(t, e, level + 1, indent + 1, true, dev);
             pad(t, indent);
             put(t, "]}");
         } else if (t.json_err and !t.o.du and !e.lst.isDir()) {
             put(t, ",\"contents\":[    ]}");
         } else put(t, "}");
-        put(t, if (last) "\n" else ",\n");
+        if (last) markup(t, "\n") else markup(t, ",\n");
     } else {
         put(t, "<");
         put(t, tn);
         put(t, " name=\"");
-        xmlEsc(t, if (t.o.full_path) e.path else e.name);
+        xmlEsc(t, shown);
         put(t, "\"");
-        if (e.comment) |c| {
+        if (first.comment) |c| {
             put(t, " info=\"");
             xmlEsc(t, c);
             put(t, "\"");
         }
-        if (e.target) |tg| {
+        if (first.target) |tg| {
             put(t, " target=\"");
             xmlEsc(t, tg);
             put(t, "\"");
         }
-        putAttrs(t, e, false);
+        putAttrs(t, first, false);
         put(t, ">");
         if (recursive) {
             put(t, "<error>recursive, not followed</error>");
@@ -1493,13 +1676,13 @@ fn structEntry(t: *T, e: *Entry, indent: usize, json: bool, last: bool, descend:
         } else if (unreadable) {
             put(t, "<error>error opening dir</error>");
         } else if (descend and has_children) {
-            put(t, "\n");
+            markup(t, "\n");
             walkStruct(t, e, level + 1, indent + 1, false, dev);
             pad(t, indent);
         }
         put(t, "</");
         put(t, tn);
-        put(t, ">\n");
+        markup(t, ">\n");
     }
 }
 
@@ -1578,12 +1761,16 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
     const dot = [_][]const u8{"."};
     const roots: []const []const u8 = if (roots_in.len == 0) &dot else roots_in;
 
-    if (t.o.mode == .xml) put(&t, if (t.o.utf8_locale) "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tree>\n" else "<?xml version=\"1.0\"?>\n<tree>\n");
-    if (t.o.mode == .json) put(&t, "[\n");
+    if (t.o.mode == .xml) {
+        if (t.o.utf8_locale) markup(&t, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tree>\n") else markup(&t, "<?xml version=\"1.0\"?>\n<tree>\n");
+    }
+    if (t.o.mode == .json) markup(&t, "[\n");
     if (t.o.html != null) htmlHead(&t);
     for (roots, 0..) |root, ri| {
         var err: LX.E = .SUCCESS;
         startNotes(&t, root);
+        var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+        t.real_root = if (t.o.hyperlink == null) "" else if (Io.Dir.cwd().realPathFile(env.io, root, &real_buf)) |n| real_buf[0..n] else |_| "";
         const found: ?sys.FileStat = if (t.o.from == .filesystem) sys.fileStat(root, false, &err) else if (readListing(&t, root)) blk: {
             // The start of a listing from a file is drawn as a file.
             var fake = std.mem.zeroes(sys.FileStat);
@@ -1605,14 +1792,14 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                     putFmt(&t, "{s}  [error opening dir]\n", .{nb.items});
                 },
                 .json => {
-                    put(&t, "    {\"type\":\"unknown\",\"name\":\"");
+                    markup(&t, "    {\"type\":\"unknown\",\"name\":\"");
                     jsonEsc(&t, root);
-                    put(&t, "\",\"contents\":[{\"error\": \"error opening dir\"}\n    ]}\n");
+                    markup(&t, "\",\"contents\":[{\"error\": \"error opening dir\"}\n    ]}\n");
                 },
                 .xml => {
-                    put(&t, "    <unknown name=\"");
+                    markup(&t, "    <unknown name=\"");
                     xmlEsc(&t, root);
-                    put(&t, "\"><error>error opening dir</error>\n    </unknown>\n");
+                    markup(&t, "\"><error>error opening dir</error>\n    </unknown>\n");
                 },
             }
             continue;
@@ -1622,7 +1809,6 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
         const is_dir = t.o.from != .filesystem or (if (st) |s| s.isDir() else false);
         var e = Entry{ .name = root, .path = root, .lst = if (st) |s| s else lst, .st = st, .is_dir = is_dir };
         const dev: u64 = (@as(u64, e.lst.dev_major) << 32) | e.lst.dev_minor;
-        t.visited.clearRetainingCapacity();
         if (is_dir) t.visited.append(t.gpa, .{ .dev = (@as(u64, lst.dev_major) << 32) | lst.dev_minor, .ino = lst.ino }) catch {};
         if (t.o.du and is_dir) {
             e.du = duOf(&t, &e, -1, false);
@@ -1646,7 +1832,9 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                 } else {
                     putInfo(&t, &e);
                     const code = if (t.o.color) typeCode(&t, &e) else "";
+                    const linked = openLink(&t, root);
                     putName(&t, &e, root, code);
+                    if (linked) closeLink(&t);
                 }
                 if (t.o.classify and t.o.html == null) {
                     const c = classifyChar(&e);
@@ -1685,13 +1873,13 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                     put(&t, "\"");
                     putAttrs(&t, &e, true);
                     if (root_unreadable) {
-                        put(&t, if (last) ",\"contents\":[{\"error\": \"error opening dir\"}\n    ]}\n" else ",\"contents\":[{\"error\": \"error opening dir\"},\n    ]},\n");
+                        if (last) markup(&t, ",\"contents\":[{\"error\": \"error opening dir\"}\n    ]}\n") else markup(&t, ",\"contents\":[{\"error\": \"error opening dir\"},\n    ]},\n");
                     } else if (descend and has_children) {
-                        put(&t, ",\"contents\":[\n");
-                        walkStruct(&t, &e, 1, 2, true, dev);
+                        markup(&t, ",\"contents\":[\n");
+                        walkStruct(&t, &e, 0, 2, true, dev);
                         pad(&t, 1);
-                        put(&t, if (last) "]}\n" else "]},\n");
-                    } else put(&t, "}\n");
+                        if (last) markup(&t, "]}\n") else markup(&t, "]},\n");
+                    } else markup(&t, "}\n");
                 } else {
                     put(&t, "<");
                     put(&t, tn);
@@ -1701,15 +1889,15 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
                     putAttrs(&t, &e, false);
                     put(&t, ">");
                     if (root_unreadable) {
-                        put(&t, "<error>error opening dir</error>\n    ");
+                        markup(&t, "<error>error opening dir</error>\n    ");
                     } else if (descend) {
-                        put(&t, "\n");
-                        if (has_children) walkStruct(&t, &e, 1, 2, false, dev);
+                        markup(&t, "\n");
+                        if (has_children) walkStruct(&t, &e, 0, 2, false, dev);
                         pad(&t, 1);
                     }
                     put(&t, "</");
                     put(&t, tn);
-                    put(&t, ">\n");
+                    markup(&t, ">\n");
                 }
                 if (is_dir and !root_unreadable and t.dirs + t.files > before_count) t.dirs += 1;
             },
@@ -1736,22 +1924,34 @@ pub fn run(env: Env, options: Options, roots_in: []const []const u8, writer: *Io
         },
         .xml => {
             if (!t.o.noreport) {
-                put(&t, "    <report>\n");
-                if (t.o.du) putFmt(&t, "        <size>{d}</size>\n", .{t.total_du});
-                putFmt(&t, "        <directories>{d}</directories>\n", .{t.dirs});
-                if (!t.o.dirs_only) putFmt(&t, "        <files>{d}</files>\n", .{t.files});
-                put(&t, "    </report>\n");
+                markup(&t, "    <report>\n");
+                if (t.o.du) {
+ markup(&t, "        <size>");
+ putFmt(&t, "{d}", .{t.total_du});
+ markup(&t, "</size>\n");
+ }
+                {
+ markup(&t, "        <directories>");
+ putFmt(&t, "{d}", .{t.dirs});
+ markup(&t, "</directories>\n");
+ }
+                if (!t.o.dirs_only) {
+ markup(&t, "        <files>");
+ putFmt(&t, "{d}", .{t.files});
+ markup(&t, "</files>\n");
+ }
+                markup(&t, "    </report>\n");
             }
-            put(&t, "</tree>\n");
+            markup(&t, "</tree>\n");
         },
         .json => {
             if (!t.o.noreport) {
-                put(&t, ",    {\"type\":\"report\"");
+                markup(&t, ",    {\"type\":\"report\"");
                 if (t.o.du) putFmt(&t, ",\"size\":{d}", .{t.total_du});
                 putFmt(&t, ",\"directories\":{d}", .{t.dirs});
                 if (!t.o.dirs_only) putFmt(&t, ",\"files\":{d}", .{t.files});
-                put(&t, "}\n");
-            } else put(&t, "\n");
+                markup(&t, "}\n");
+            } else markup(&t, "\n");
             put(&t, "]\n");
         },
     }

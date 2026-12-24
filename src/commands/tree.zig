@@ -16,6 +16,117 @@ const Io = std.Io;
 /// leak checking (their results live until exit).
 const help_text = @embedFile("../help/tree.txt");
 
+/// What tree lists when --charset has no value.
+const charset_names = "Valid charsets include:\n" ++
+    "  ANSI\n" ++
+    "  ISO-8859-1\n" ++
+    "  ISO-8859-1:1987\n" ++
+    "  ISO_8859-1\n" ++
+    "  latin1\n" ++
+    "  l1\n" ++
+    "  IBM819\n" ++
+    "  CP819\n" ++
+    "  csISOLatin1\n" ++
+    "  ISO-8859-3\n" ++
+    "  ISO_8859-3:1988\n" ++
+    "  ISO_8859-3\n" ++
+    "  latin3\n" ++
+    "  ls\n" ++
+    "  csISOLatin3\n" ++
+    "  ISO-8859-7\n" ++
+    "  ISO_8859-7:1987\n" ++
+    "  ISO_8859-7\n" ++
+    "  ELOT_928\n" ++
+    "  ECMA-118\n" ++
+    "  greek\n" ++
+    "  greek8\n" ++
+    "  csISOLatinGreek\n" ++
+    "  ISO-8859-8\n" ++
+    "  ISO_8859-8:1988\n" ++
+    "  iso-ir-138\n" ++
+    "  ISO_8859-8\n" ++
+    "  hebrew\n" ++
+    "  csISOLatinHebrew\n" ++
+    "  ISO-8859-9\n" ++
+    "  ISO_8859-9:1989\n" ++
+    "  iso-ir-148\n" ++
+    "  ISO_8859-9\n" ++
+    "  latin5\n" ++
+    "  l5\n" ++
+    "  csISOLatin5\n" ++
+    "  Shift_JIS\n" ++
+    "  MS_Kanji\n" ++
+    "  csShiftJIS\n" ++
+    "  EUC-JP\n" ++
+    "  Extended_UNIX_Code_Packed_Format_for_Japanese\n" ++
+    "  csEUCPkdFmtJapanese\n" ++
+    "  EUC-KR\n" ++
+    "  csEUCKR\n" ++
+    "  ISO-2022-JP\n" ++
+    "  csISO2022JP\n" ++
+    "  ISO-2022-JP-2\n" ++
+    "  csISO2022JP2\n" ++
+    "  IBM437\n" ++
+    "  cp437\n" ++
+    "  437\n" ++
+    "  csPC8CodePage437\n" ++
+    "  IBM852\n" ++
+    "  cp852\n" ++
+    "  852\n" ++
+    "  csPCp852\n" ++
+    "  IBM863\n" ++
+    "  cp863\n" ++
+    "  863\n" ++
+    "  csIBM863\n" ++
+    "  IBM855\n" ++
+    "  cp855\n" ++
+    "  855\n" ++
+    "  csIBM855\n" ++
+    "  IBM865\n" ++
+    "  cp865\n" ++
+    "  865\n" ++
+    "  csIBM865\n" ++
+    "  IBM866\n" ++
+    "  cp866\n" ++
+    "  866\n" ++
+    "  csIBM866\n" ++
+    "  IBM850\n" ++
+    "  cp850\n" ++
+    "  850\n" ++
+    "  csPC850Multilingual\n" ++
+    "  IBM00858\n" ++
+    "  CCSID00858\n" ++
+    "  CP00858\n" ++
+    "  PC-Multilingual-850+euro\n" ++
+    "  IBM869\n" ++
+    "  cp869\n" ++
+    "  869\n" ++
+    "  cp-gr\n" ++
+    "  csIBM869\n" ++
+    "  GB2312\n" ++
+    "  csGB2312\n" ++
+    "  UTF-8\n" ++
+    "  utf8\n" ++
+    "  Big5\n" ++
+    "  csBig5\n" ++
+    "  VISCII\n" ++
+    "  csVISCII\n" ++
+    "  KOI8-R\n" ++
+    "  csKOI8R\n" ++
+    "  KOI8-U\n" ++
+    "  ISO-8859-1-Windows-3.1-Latin-1\n" ++
+    "  csWindows31Latin1\n" ++
+    "  ISO-8859-2-Windows-Latin-2\n" ++
+    "  csWindows31Latin2\n" ++
+    "  windows-1250\n" ++
+    "  windows-1251\n" ++
+    "  windows-1253\n" ++
+    "  windows-1254\n" ++
+    "  windows-1255\n" ++
+    "  windows-1256\n" ++
+    "  windows-1256\n" ++
+    "  windows-1257\n";
+
 fn oom(ctx: cli.Context) u8 {
     cli.warn(ctx, "memory exhausted", .{});
     return 2;
@@ -95,6 +206,16 @@ pub fn main(ctx: cli.Context) u8 {
     p.silent = true;
     var no_color = false;
     var color_forced = false;
+    var link: tree.Hyperlink = .{};
+    var want_link = false;
+    var authority: ?[]const u8 = null;
+    // --opt-toggle: a switch given again turns it off.
+    var toggle = false;
+    const flag = struct {
+        fn set(toggling: bool, value: *bool) void {
+            value.* = if (toggling) !value.* else true;
+        }
+    }.set;
     while (true) switch (p.next()) {
         .done => break,
         .bad => {
@@ -105,20 +226,26 @@ pub fn main(ctx: cli.Context) u8 {
                 cli.warn(ctx, "Invalid argument `{s}'.", .{d[21 .. d.len - 1]});
             } else if (std.mem.startsWith(u8, d, "option requires an argument -- '")) {
                 const ch = d[d.len - 2];
-                if (ch == 'L' or ch == 'P' or ch == 'I' or ch == 'o' or ch == 'T') cli.warn(ctx, "Missing argument to -{c} option.", .{ch}) else cli.warn(ctx, "Invalid argument -`{c}'.", .{ch});
+                if (std.mem.indexOfScalar(u8, "LPIoTH", ch) != null) {
+                    cli.warn(ctx, "Missing argument to -{c} option.", .{ch});
+                    return 1;
+                }
+                cli.warn(ctx, "Invalid argument -`{c}'.", .{ch});
             } else if (std.mem.indexOf(u8, d, "requires an argument") != null) {
                 const nm = if (std.mem.indexOfScalar(u8, d, '\'')) |k| d[k + 1 ..] else d;
                 const e2 = std.mem.indexOfScalar(u8, nm, '\'') orelse nm.len;
                 cli.warn(ctx, "Missing argument to {s}", .{nm[0..e2]});
+                if (std.mem.eql(u8, nm[0..e2], "--charset")) cli.writeStderrNoNl(ctx, "{s}", .{charset_names});
+                return 1;
             } else cli.warn(ctx, "Invalid argument `{s}'.", .{d});
             return usageErr();
         },
         .opt => |opt| switch (opt.id) {
-            'a' => o.all = true,
-            'd' => o.dirs_only = true,
-            'l' => o.follow = true,
-            'f' => o.full_path = true,
-            'x' => o.xdev = true,
+            'a' => flag(toggle, &o.all),
+            'd' => flag(toggle, &o.dirs_only),
+            'l' => flag(toggle, &o.follow),
+            'f' => flag(toggle, &o.full_path),
+            'x' => flag(toggle, &o.xdev),
             'L' => {
                 const v = numparse.parseInt(i64, opt.arg.?, 10) catch {
                     cli.warn(ctx, "Invalid level, must be greater than 0.", .{});
@@ -133,27 +260,27 @@ pub fn main(ctx: cli.Context) u8 {
             'P' => patterns.append(ctx.gpa, opt.arg.?) catch return oom(ctx),
             'I' => ignores.append(ctx.gpa, opt.arg.?) catch return oom(ctx),
             'o' => out_file = opt.arg.?,
-            'q' => o.q = true,
-            'N' => o.raw = true,
-            'Q' => o.quote = true,
-            'p' => o.perms = true,
-            'u' => o.user = true,
-            'g' => o.group = true,
-            's' => o.size = true,
+            'q' => flag(toggle, &o.q),
+            'N' => flag(toggle, &o.raw),
+            'Q' => flag(toggle, &o.quote),
+            'p' => flag(toggle, &o.perms),
+            'u' => flag(toggle, &o.user),
+            'g' => flag(toggle, &o.group),
+            's' => flag(toggle, &o.size),
             'h' => {
-                o.human = true;
-                o.size = true;
+                flag(toggle, &o.human);
+                o.size = o.human;
             },
-            'D' => o.date = true,
-            'F' => o.classify = true,
+            'D' => flag(toggle, &o.date),
+            'F' => flag(toggle, &o.classify),
             'v' => o.sort = .version,
             't' => o.sort = .mtime,
             'c' => o.sort = .ctime,
             'U' => o.sort = .none,
-            'r' => o.reverse = true,
-            'i' => o.no_indent = true,
-            'A' => o.ansi = true,
-            'S' => o.cp437 = true,
+            'r' => flag(toggle, &o.reverse),
+            'i' => flag(toggle, &o.no_indent),
+            'A' => flag(toggle, &o.ansi),
+            'S' => flag(toggle, &o.cp437),
             'n' => no_color = true,
             'C' => color_forced = true,
             'X' => {
@@ -170,7 +297,31 @@ pub fn main(ctx: cli.Context) u8 {
                 html.base = opt.arg.?;
             },
             'T' => html.title = opt.arg.?,
-            'R' => {},
+            'R' => cli.warn(ctx, "-R is not implemented; no 00Tree.html files are written", .{}),
+            2018 => toggle = !toggle,
+            2023 => flag(toggle, &want_link),
+            // --acl shows the permissions too.
+            2025 => {
+                flag(toggle, &o.acl);
+                if (o.acl) o.perms = true;
+            },
+            2026 => cli.warn(ctx, "--selinux is not implemented; no security labels are shown", .{}),
+            2027 => flag(toggle, &o.condense),
+            2028 => {
+                // As tree reads it: atoi, so anything else is 0, the default.
+                const a = opt.arg.?;
+                var k: usize = 0;
+                const digits = a[@min(a.len, @intFromBool(std.mem.startsWith(u8, a, "-")))..];
+                for (digits) |c| {
+                    if (!std.ascii.isDigit(c)) break;
+                    k = @min(k *| 10 +| (c - '0'), 4);
+                }
+                o.tight = std.mem.startsWith(u8, a, "-") and k > 0;
+                o.narrow = if (k >= 4) 1 else @intCast(@max(k, 1));
+                if (k >= 4) o.no_indent = true;
+            },
+            2033 => link.scheme = opt.arg.?,
+            2034 => authority = opt.arg.?,
             2005 => html.links = false,
             2019 => o.from = .paths,
             2020 => o.from = .tabs,
@@ -198,23 +349,23 @@ pub fn main(ctx: cli.Context) u8 {
                 }
                 return if (cli.writeStdout(ctx.io, help_text)) 0 else 1;
             },
-            2002 => o.inodes = true,
-            2003 => o.device = true,
-            2004 => o.noreport = true,
-            2006 => o.dirsfirst = true,
-            2007 => o.filesfirst = true,
-            2008 => o.matchdirs = true,
-            2010 => o.prune = true,
+            2002 => flag(toggle, &o.inodes),
+            2003 => flag(toggle, &o.device),
+            2004 => flag(toggle, &o.noreport),
+            2006 => flag(toggle, &o.dirsfirst),
+            2007 => flag(toggle, &o.filesfirst),
+            2008 => flag(toggle, &o.matchdirs),
+            2010 => flag(toggle, &o.prune),
             2011 => {
                 o.si = true;
                 o.human = true;
                 o.size = true;
             },
             2012 => {
-                o.du = true;
-                o.size = true;
+                flag(toggle, &o.du);
+                o.size = o.du;
             },
-            2013 => o.icase = true,
+            2013 => flag(toggle, &o.icase),
             2014 => charset = opt.arg.?,
             2015 => o.filelimit = numparse.parseInt(i64, opt.arg.?, 10) catch -1,
             2016 => {
@@ -233,6 +384,11 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     o.use_utf8_lines = o.utf8_locale;
+    var uname: if (@import("builtin").os.tag == .linux) LX.utsname else void = undefined;
+    if (want_link) {
+        link.authority = authority orelse if (@import("builtin").os.tag == .linux and LX.errno(LX.uname(&uname)) == .SUCCESS) std.mem.sliceTo(&uname.nodename, 0) else "";
+        o.hyperlink = link;
+    }
     if (charset) |cs| {
         o.use_utf8_lines = std.ascii.eqlIgnoreCase(cs, "utf-8") or std.ascii.eqlIgnoreCase(cs, "utf8");
         o.entity_lines = !o.use_utf8_lines and !std.ascii.eqlIgnoreCase(cs, "ascii") and !std.ascii.eqlIgnoreCase(cs, "us-ascii");
