@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What `less` does beyond showing text: the parts that run programs or open
-//! more files (v, !, #, |, tags, LESSOPEN and LESSCLOSE, lesskey) and
+//! What `less` does beyond showing text: the parts that run programs, open
+//! more files or write them (v, !, #, |, :e, s, tags, LESSOPEN and LESSCLOSE,
+//! lesskey) and
 //! LESSSECURE, which turns them off. Only `less` uses this; `cat` shares the
 //! pager but none of this. Behaviour: less(1) 668.
 //!
@@ -11,6 +12,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const cli = @import("cli.zig");
+const sys = @import("sys.zig");
 const lesskey = @import("lesskey.zig");
 const pager_ui = @import("pager_ui.zig");
 const pager = @import("lib/pager.zig");
@@ -52,6 +54,14 @@ pub const Host = struct {
     sources: std.ArrayList(Source) = .empty,
     tags: []const Tag = &.{},
     tag_at: usize = 0,
+    /// Where `s` was asked to save, until the question about it is answered.
+    save_path: []const u8 = "",
+    question: []const u8 = "",
+    /// Tab: the names that fit what was typed, the one shown, and the line.
+    completions: []const []const u8 = &.{},
+    completion_at: usize = 0,
+    completion_typed: []const u8 = "",
+    completion_shown: []const u8 = "",
     note: [48]u8 = undefined,
     lessopen_warned: bool = false,
     closed: bool = false,
@@ -267,13 +277,13 @@ pub const Host = struct {
     }
 
     /// Read all of `s` to `sink`, and be done with its preprocessor.
-    fn drain(h: *Host, s: *Source, out: *std.ArrayList(u8)) !void {
-        try out.appendSlice(h.arena, s.head);
+    fn drain(h: *Host, s: *Source, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+        try out.appendSlice(gpa, s.head);
         var buf: [65536]u8 = undefined;
         if (s.file) |f| while (true) {
             const n = try cli.readChunk(h.ctx.io, f, &buf);
             if (n == 0) break;
-            try out.appendSlice(h.arena, buf[0..n]);
+            try out.appendSlice(gpa, buf[0..n]);
         };
         h.done(s);
     }
@@ -385,7 +395,7 @@ pub const Host = struct {
             break :plain Source{ .name = name, .file = f, .owned = true };
         };
         var bytes: std.ArrayList(u8) = .empty;
-        h.drain(&s, &bytes) catch return null;
+        h.drain(&s, h.arena, &bytes) catch return null;
         h.sources.append(h.arena, s) catch return null;
         if (pg.files.items.len == 0) pg.files.append(pg.gpa, .{ .name = pg.name, .first = 0 }) catch return null;
         pg.addFile(name) catch return null;
@@ -395,98 +405,28 @@ pub const Host = struct {
 
     // ------------------------------------------------- the prompt's language
 
-    const Where = struct { pg: *pager.Pager, editor: []const u8 };
-
     fn current(h: *Host, pg: *const pager.Pager) ?*Source {
         return if (pg.file < h.sources.items.len) &h.sources.items[pg.file] else null;
     }
 
-    /// Expand a prompt string (less(1), PROMPTS), as far as LESSEDIT and #
-    /// need it: %f %F %g %E %i %m %x %T %L %l and the ?X...:...; tests.
-    fn expand(h: *Host, fmt: []const u8, w: Where, out: *std.ArrayList(u8)) !void {
-        var i: usize = 0;
-        _ = try h.expandPart(fmt, &i, w, out, true, 0);
+    /// Expand a prompt string that goes to a shell (LESSEDIT and #): each
+    /// file name in it escaped.
+    fn expand(h: *Host, fmt: []const u8, pg: *pager.Pager, editor: []const u8, out: *std.ArrayList(u8)) !void {
+        const name: []const u8 = if (h.current(pg)) |s| s.name else "-";
+        const next: []const u8 = if (pg.file + 1 < h.sources.items.len) h.sources.items[pg.file + 1].name else "?";
+        const quoted = h.shellName(name);
+        try pg.expandPrompt(fmt, .{
+            .editor = editor,
+            .name = quoted,
+            .quoted = quoted,
+            .base = h.shellName(std.fs.path.basename(name)),
+            .next = if (std.mem.eql(u8, next, "?")) "?" else h.shellName(next),
+        }, h.arena, out);
     }
 
-    /// Up to a `.` or `:` that ends a test (`depth` > 0); which of them, or 0.
-    fn expandPart(h: *Host, fmt: []const u8, i: *usize, w: Where, out: *std.ArrayList(u8), keep: bool, depth: usize) error{OutOfMemory}!u8 {
-        const pg = w.pg;
-        const src = h.current(pg);
-        const stdin = if (src) |s| s.isStdin() else true;
-        const name: []const u8 = if (src) |s| s.name else "-";
-        while (i.* < fmt.len) {
-            const c = fmt[i.*];
-            i.* += 1;
-            switch (c) {
-                '\\' => if (i.* < fmt.len) {
-                    if (keep) try out.append(h.arena, fmt[i.*]);
-                    i.* += 1;
-                },
-                // As less does: outside a test a `.` is nothing, and a `:`
-                // drops what follows up to the next one.
-                '.', ':' => if (depth > 0) return c else if (c == ':') {
-                    _ = try h.expandPart(fmt, i, w, out, false, 1);
-                },
-                '?' => {
-                    if (i.* >= fmt.len) return 0;
-                    const test_ = fmt[i.*];
-                    i.* += 1;
-                    // ?l, ?b, ?p and ?d name a line of the screen too.
-                    if (std.mem.indexOfScalar(u8, "lbpdP", test_) != null and i.* < fmt.len) i.* += 1;
-                    const yes = switch (test_) {
-                        'l' => true,
-                        'L' => pg.eof,
-                        'f' => !stdin,
-                        'm' => pg.files.items.len > 1,
-                        'x' => pg.file + 1 < pg.files.items.len,
-                        'a' => out.items.len > 0,
-                        else => false,
-                    };
-                    if (depth > 32) return 0;
-                    if (try h.expandPart(fmt, i, w, out, keep and yes, depth + 1) == ':') {
-                        _ = try h.expandPart(fmt, i, w, out, keep and !yes, depth + 1);
-                    }
-                },
-                '%' => {
-                    if (i.* >= fmt.len) return 0;
-                    const item = fmt[i.*];
-                    i.* += 1;
-                    var num: ?usize = null;
-                    var word: []const u8 = "?";
-                    switch (item) {
-                        'f' => word = name,
-                        'F' => word = std.fs.path.basename(name),
-                        'g' => word = if (stdin) "-" else h.quoteFile(name) orelse "",
-                        'E' => word = w.editor,
-                        'i' => num = pg.file + 1,
-                        'm' => num = @max(pg.files.items.len, 1),
-                        'x' => word = if (pg.file + 1 < h.sources.items.len) h.sources.items[pg.file + 1].name else "?",
-                        'T' => word = "file",
-                        'L' => num = pg.lineCount(),
-                        'l' => {
-                            const which = if (i.* < fmt.len) fmt[i.*] else 't';
-                            i.* += 1;
-                            const lines = pg.screenLines();
-                            num = 1 + switch (which) {
-                                'm' => lines.middle,
-                                'b' => lines.bottom,
-                                'B' => lines.bottom + 1,
-                                else => lines.top,
-                            };
-                        },
-                        't' => {
-                            while (keep and std.mem.endsWith(u8, out.items, " ")) out.items.len -= 1;
-                            continue;
-                        },
-                        else => {},
-                    }
-                    if (!keep) continue;
-                    if (num) |n| try out.print(h.arena, "{d}", .{n}) else try out.appendSlice(h.arena, word);
-                },
-                else => if (keep) try out.append(h.arena, c),
-            }
-        }
-        return 0;
+    /// Empty for a name that cannot be given to a shell.
+    fn shellName(h: *Host, name: []const u8) []const u8 {
+        return if (std.mem.eql(u8, name, "-")) "-" else h.quoteFile(name) orelse "";
     }
 
     /// The command of !, with % for the file's name and # for the name of the
@@ -587,7 +527,7 @@ pub const Host = struct {
         if (editor.len == 0) editor = h.get("EDITOR") orelse "";
         if (editor.len == 0) editor = "vi";
         var command: std.ArrayList(u8) = .empty;
-        h.expand(h.get("LESSEDIT") orelse "%E ?lm+%lm. %g", .{ .pg = pg, .editor = editor }, &command) catch return;
+        h.expand(h.get("LESSEDIT") orelse "%E ?lm+%lm. %g", pg, editor, &command) catch return;
         if (src.replacement != null) {
             const lent = ui.lend() orelse return;
             _ = ui.pause(lent, "WARNING: This file was viewed via LESSOPEN  (press RETURN)");
@@ -600,10 +540,242 @@ pub const Host = struct {
             break :plain Source{ .name = src.name, .file = f, .owned = true };
         };
         var bytes: std.ArrayList(u8) = .empty;
-        h.drain(&again, &bytes) catch return;
+        h.drain(&again, h.arena, &bytes) catch return;
         h.postprocess(src.*);
         src.* = again;
         pg.replaceFile(bytes.items) catch {};
+    }
+
+    // ------------------------------------------------------- :e and s
+
+    /// A leading ~ is the home directory.
+    fn homed(h: *Host, path: []const u8) []const u8 {
+        if (path.len == 0 or path[0] != '~' or (path.len > 1 and path[1] != '/')) return path;
+        const home = h.get("HOME") orelse return path;
+        return std.mem.concat(h.arena, u8, &.{ home, path[1..] }) catch path;
+    }
+
+    /// The names on the line typed after :e. Blanks separate them unless in
+    /// double quotes or after a backslash; % is the shown file and # the one
+    /// before it, %% and ## the characters themselves. No shell is asked.
+    fn names(h: *Host, pg: *pager.Pager, text: []const u8) ![]const []const u8 {
+        var list: std.ArrayList([]const u8) = .empty;
+        var word: std.ArrayList(u8) = .empty;
+        var quoted = false;
+        var i: usize = 0;
+        while (i <= text.len) : (i += 1) {
+            if (i == text.len or (!quoted and (text[i] == ' ' or text[i] == '\t'))) {
+                if (word.items.len > 0) try list.append(h.arena, h.homed(word.items));
+                word = .empty;
+                continue;
+            }
+            const c = text[i];
+            if (c == '"') {
+                quoted = !quoted;
+            } else if (c == '\\' and i + 1 < text.len) {
+                i += 1;
+                try word.append(h.arena, text[i]);
+            } else if (c == '%' or c == '#') {
+                if (i + 1 < text.len and text[i + 1] == c) {
+                    i += 1;
+                    try word.append(h.arena, c);
+                } else {
+                    const which: ?usize = if (c == '%') pg.file else pg.previous_file;
+                    if (which) |w| if (w < h.sources.items.len) try word.appendSlice(h.arena, h.sources.items[w].name);
+                }
+            } else try word.append(h.arena, c);
+        }
+        return list.items;
+    }
+
+    fn say(h: *Host, pg: *pager.Pager, comptime format: []const u8, args: anytype) void {
+        pg.message = std.fmt.allocPrint(h.arena, format, args) catch "Out of memory";
+    }
+
+    /// :e. The files go after the shown one, and the first is shown.
+    fn examine(h: *Host, pg: *pager.Pager, text: []const u8) void {
+        // Text that is still coming belongs to the last file of the list.
+        if (!pg.eof) {
+            pg.message = "The file is still being read";
+            return;
+        }
+        const list = h.names(pg, text) catch return;
+        if (list.len == 0) return;
+        var first: ?usize = null;
+        for (list) |name| {
+            const at = for (h.sources.items, 0..) |s, k| {
+                if (std.mem.eql(u8, s.name, name)) break k;
+            } else h.insertSource(pg, name) orelse continue;
+            // The next one goes after this one.
+            if (at != pg.file and !pg.showFile(at)) continue;
+            if (first == null) first = at;
+        }
+        if (first) |at| {
+            if (at != pg.file) _ = pg.showFile(at);
+            pg.greeted = false;
+        }
+    }
+
+    /// Open `name`, read it and put it after the shown file. Its index; null,
+    /// with the reason in the pager's message, when that cannot be done.
+    fn insertSource(h: *Host, pg: *pager.Pager, name: []const u8) ?usize {
+        var s = h.preprocess(name) orelse plain: {
+            const st = Io.Dir.cwd().statFile(h.ctx.io, name, .{}) catch |e| {
+                h.say(pg, "{s}: {s}", .{ name, cli.errText(e) });
+                return null;
+            };
+            // (Reading a device or a pipe might never end.)
+            if (st.kind != .file) {
+                h.say(pg, "{s} {s}", .{ name, if (st.kind == .directory) "is a directory" else "is not a regular file" });
+                return null;
+            }
+            const f = Io.Dir.cwd().openFile(h.ctx.io, name, .{}) catch |e| {
+                h.say(pg, "{s}: {s}", .{ name, cli.errText(e) });
+                return null;
+            };
+            break :plain Source{ .name = name, .file = f, .owned = true };
+        };
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(h.ctx.gpa);
+        h.sources.ensureUnusedCapacity(h.arena, 1) catch return null;
+        h.drain(&s, h.ctx.gpa, &bytes) catch |e| {
+            h.done(&s);
+            h.say(pg, "{s}: {s}", .{ name, cli.errText(e) });
+            return null;
+        };
+        pg.insertFile(name, bytes.items) catch {
+            pg.message = "Out of memory";
+            return null;
+        };
+        h.sources.insertAssumeCapacity(pg.file, s);
+        return pg.file;
+    }
+
+    /// Tab after :e: the last word of the line becomes each name that starts
+    /// with it in turn, then what was typed again.
+    fn complete(h: *Host, pg: *pager.Pager) void {
+        const line = pg.input.items;
+        if (h.completions.len > 0 and std.mem.eql(u8, line, h.completion_shown)) {
+            h.completion_at = (h.completion_at + 1) % (h.completions.len + 1);
+        } else {
+            h.completion_typed = h.arena.dupe(u8, line) catch return;
+            h.completions = h.matches(h.completion_typed) catch return;
+            h.completion_at = 0;
+            if (h.completions.len == 0) return;
+        }
+        h.completion_shown = if (h.completion_at < h.completions.len) h.completions[h.completion_at] else h.completion_typed;
+        pg.input.clearRetainingCapacity();
+        pg.input.appendSlice(pg.gpa, h.completion_shown) catch {};
+    }
+
+    /// The whole lines that completing `line` can give, sorted.
+    fn matches(h: *Host, line: []const u8) ![]const []const u8 {
+        // Where the last word starts, and the name it stands for so far.
+        var start: usize = 0;
+        var word: std.ArrayList(u8) = .empty;
+        var quoted = false;
+        var i: usize = 0;
+        while (i < line.len) : (i += 1) {
+            if (line[i] == '"') {
+                quoted = !quoted;
+            } else if (line[i] == '\\' and i + 1 < line.len) {
+                i += 1;
+                try word.append(h.arena, line[i]);
+            } else if (!quoted and line[i] == ' ') {
+                word.clearRetainingCapacity();
+                start = i + 1;
+            } else try word.append(h.arena, line[i]);
+        }
+        const typed = word.items;
+        const slash = std.mem.lastIndexOfScalar(u8, typed, '/');
+        const dir_typed = if (slash) |k| typed[0 .. k + 1] else "";
+        const prefix = typed[dir_typed.len..];
+        var dir = Io.Dir.cwd().openDir(h.ctx.io, if (dir_typed.len == 0) "." else h.homed(dir_typed), .{ .iterate = true }) catch return &.{};
+        defer dir.close(h.ctx.io);
+        var found: std.ArrayList([]const u8) = .empty;
+        var it = dir.iterate();
+        while (it.next(h.ctx.io) catch null) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, prefix)) continue;
+            if (entry.name[0] == '.' and (prefix.len == 0 or prefix[0] != '.')) continue;
+            // Written so that `names` reads the name back.
+            var out: std.ArrayList(u8) = .empty;
+            try out.appendSlice(h.arena, line[0..start]);
+            for ([_][]const u8{ dir_typed, entry.name }) |part| for (part) |c| {
+                if (std.mem.indexOfScalar(u8, " \t\"\\%#", c) != null) try out.append(h.arena, '\\');
+                try out.append(h.arena, c);
+            };
+            if (entry.kind == .directory) try out.append(h.arena, '/');
+            try found.append(h.arena, out.items);
+        }
+        std.mem.sort([]const u8, found.items, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.less);
+        return found.items;
+    }
+
+    /// s: keep a copy of standard input, what is here and what still comes.
+    fn save(h: *Host, ui: *pager_ui.Ui, text: []const u8) void {
+        const pg = &ui.pg;
+        const src = h.current(pg) orelse return;
+        if (!src.isStdin()) {
+            pg.message = "Input is not a pipe";
+            return;
+        }
+        if (ui.log != null) {
+            pg.message = "Log file is already in use";
+            return;
+        }
+        var path = std.mem.trim(u8, text, " \t");
+        if (path.len >= 2 and path[0] == '"' and path[path.len - 1] == '"') path = path[1 .. path.len - 1];
+        if (path.len == 0) {
+            pg.message = "No log file";
+            return;
+        }
+        h.save_path = h.homed(h.arena.dupe(u8, path) catch return);
+        // Never over a file that is there without asking.
+        const f = Io.Dir.cwd().createFile(h.ctx.io, h.save_path, .{ .exclusive = true }) catch |e| switch (e) {
+            error.PathAlreadyExists => {
+                const st = Io.Dir.cwd().statFile(h.ctx.io, h.save_path, .{}) catch null;
+                if (st != null and st.?.kind == .directory) {
+                    h.say(pg, "{s} is a directory", .{h.save_path});
+                    return;
+                }
+                h.question = std.fmt.allocPrint(h.arena, "Warning: \"{f}\" exists; Overwrite, Append, Don't log, or Quit? ", .{cli.Visible{ .name = h.save_path }}) catch return;
+                pg.ask(h.question);
+                return;
+            },
+            else => {
+                h.say(pg, "Cannot write to \"{s}\": {s}", .{ h.save_path, cli.errText(e) });
+                return;
+            },
+        };
+        h.startLog(ui, f);
+    }
+
+    fn answer(h: *Host, ui: *pager_ui.Ui, key: u8) void {
+        const f = switch (key) {
+            'o', 'O' => Io.Dir.cwd().createFile(h.ctx.io, h.save_path, .{}),
+            'a', 'A' => sys.openAppend(h.save_path),
+            'd', 'D' => return,
+            else => return ui.pg.ask(h.question),
+        } catch |e| {
+            h.say(&ui.pg, "Cannot write to \"{s}\": {s}", .{ h.save_path, cli.errText(e) });
+            return;
+        };
+        h.startLog(ui, f);
+    }
+
+    fn startLog(h: *Host, ui: *pager_ui.Ui, f: Io.File) void {
+        const pg = &ui.pg;
+        f.writeStreamingAll(h.ctx.io, pg.linesBytes(0, std.math.maxInt(usize))) catch |e| {
+            h.say(pg, "Cannot write to \"{s}\": {s}", .{ h.save_path, cli.errText(e) });
+            f.close(h.ctx.io);
+            return;
+        };
+        ui.log = f;
+        if (!pg.eof) pg.message = "Saving; what still arrives is added until less quits";
     }
 
     fn serve(context: *anyopaque, ui: *pager_ui.Ui) void {
@@ -615,6 +787,9 @@ pub const Host = struct {
             .shell => .shell,
             .pipe => .pipe,
             .tag, .tag_step => .tags,
+            .examine => .examine,
+            .complete => .glob,
+            .save, .answer => .logfile,
         };
         if (!h.allowed(feature)) {
             pg.message = "Command not available";
@@ -627,7 +802,7 @@ pub const Host = struct {
                 if (s.command.len > 0) {
                     if (s.prompt_style) {
                         var out: std.ArrayList(u8) = .empty;
-                        h.expand(s.command, .{ .pg = pg, .editor = "" }, &out) catch return;
+                        h.expand(s.command, pg, "", &out) catch return;
                         command = out.items;
                     } else command = h.shellWords(s.command, pg) orelse {
                         pg.message = "Cannot give this file name to a command";
@@ -657,6 +832,10 @@ pub const Host = struct {
                 h.tag_at = 0;
                 h.goToTag(pg);
             },
+            .examine => |text| h.examine(pg, h.arena.dupe(u8, text) catch return),
+            .complete => h.complete(pg),
+            .save => |text| h.save(ui, text),
+            .answer => |key| h.answer(ui, key),
             .tag_step => |n| {
                 const to = @as(isize, @intCast(h.tag_at)) +| n;
                 if (h.tags.len == 0 or to < 0 or to >= h.tags.len) {

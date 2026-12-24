@@ -45,6 +45,9 @@ N is a decimal number. A *count* is a number typed before a key (`50g` goes to l
     -o, --log-file=FILE         keep a copy of what is read from a pipe
     -O, --LOG-FILE=FILE         the same, overwriting FILE
     -p, --pattern=PATTERN       start at the first match
+    -P, --prompt=[smMw=]STRING  the prompt: s short, m medium, M long, w while
+                                  waiting in F, = the = command (see less(1),
+                                  PROMPTS)
     -R, --RAW-CONTROL-CHARS     show colour escape sequences as colours (-r: same)
     -s, --squeeze-blank-lines   show runs of blank lines as one
     -S, --chop-long-lines       cut long lines at the screen edge instead of
@@ -69,7 +72,7 @@ N is a decimal number. A *count* is a number typed before a key (`50g` goes to l
     -T, --tag-file=FILE         the tags file (default: tags)
         --lesskey-src=FILE      read key bindings from this lesskey file
         --lesskey-content=TEXT  lesskey lines, separated by ';'
-    -b -B -c -C -d -D -f -h -k -K -n -P -q -Q -u -y --use-color
+    -b -B -c -C -d -D -h -k -K -n -q -Q -u -y --use-color
                                 accepted for compatibility, no effect
 
 `-R` passes colour escape sequences (`ESC [` digits, `;` or `:`, `m`) and OSC 8 hyperlinks; every other escape sequence is shown as `^[` and the text that follows. With or without it, the control characters U+0080 to U+009F are shown as `<U+009B>` and bytes that are not part of a UTF-8 character as `<9B>`; valid UTF-8 is passed in every locale. A file name in a message is shown the same way.
@@ -85,7 +88,7 @@ A `+COMMAND` argument, and the `LESS` variable (options with or without their da
 * **-S** chops long lines; sideways keys (Left, Right) then show the rest.
 * **-R** shows ANSI colours; without it escape sequences are displayed as `^[`.
 * **-o/-O** apply only when the first input is a pipe, not a regular file, and only when paging on a terminal.
-* Options accepted for compatibility with no effect: `-b -B -c -C -d -h -K -n -P -q -Q -u -y --use-color` and the long options of GNU less 668 that have no short form and are not listed above (such as `--file-size`, `--rscroll`, `--line-num-width`, `--intr`, `--proc-backspace`). **-k**/`--lesskey-file` names a compiled lesskey file, which is not read, but one that cannot be opened is reported. **-D** colours nothing; a colour selector that GNU less would refuse is reported.
+* Options accepted for compatibility with no effect: `-b -B -c -C -d -h -K -n -q -Q -u -y --use-color` and the long options of GNU less 668 that have no short form and are not listed above (such as `--file-size`, `--rscroll`, `--line-num-width`, `--intr`, `--proc-backspace`). **-k**/`--lesskey-file` names a compiled lesskey file, which is not read, but one that cannot be opened is reported. **-D** colours nothing; a colour selector that GNU less would refuse is reported.
 * **-f** matters only off a terminal (see OUTPUT).
 
 # OPERANDS
@@ -129,6 +132,11 @@ Keys are read from the terminal itself (`/dev/tty`, or the console on Windows), 
       mX, 'X, ''                  set a mark, go to it, go back
       :n, :p, :x, :f              next, previous, first file; position
       -S, -N, -i, -I              toggle that option
+      {, (, [ / }, ), ]           from a bracket in the top / bottom line to
+                                  its partner
+      ESC-^F XY, ESC-^B XY        the same for the pair XY
+      :e FILE, E, ^X^V            examine another file
+      s FILE                      save what is read from a pipe
       &PATTERN                    show only the lines that match
       v                           edit the file
       !COMMAND, #COMMAND          run a shell command
@@ -143,13 +151,55 @@ Keys are read from the terminal itself (`/dev/tty`, or the console on Windows), 
 
 A search does not wrap past the end of the file, and stays in the shown file.
 
+# BRACKETS
+
+`{`, `(` and `[` take the first such bracket in the top line (with a count N, the Nth) and go to the bracket that matches it, which is put on the bottom row. `}`, `)` and `]` take the first (Nth) such bracket in the bottom line and put its partner on the top row. Nesting is counted. `ESC-^F` and `ESC-^B` do the same for any two characters typed after them, as `ESC ^F < >`. `''` goes back. The whole file is searched; `No bracket in top line`, `No bracket in bottom line`, `Nothing in bottom line` and `No matching bracket` say why nothing moved. A match near the start of the file cannot be put lower than the lines above it allow.
+
+# EXAMINING OTHER FILES
+
+`:e`, `E` or `^X^V` asks `Examine:` for one or more file names, which go into the list of files after the shown one; the first is shown, and `:n` and `:p` reach the rest. A name already in the list is shown where it is. Nothing typed does nothing.
+
+    :e /etc/hosts                one file
+    :e app.log "old log.txt"     two; quotes or a backslash keep a blank
+    :e ~/notes                   a leading ~ is $HOME
+    :e %.orig                    % is the shown file, # the one before (%% and ## for themselves)
+
+Tab turns the last name into each file name that starts with it in turn (a directory ends in `/`), then into what was typed. No shell is used: `*`, `?` and `$VAR` are not expanded. Only regular files are read; a failure is reported (`NAME: No such file or directory`, `NAME is a directory`, `NAME is not a regular file`). The file is read whole, through `LESSOPEN` if set. It is refused while input is still arriving (`The file is still being read`); afterwards, following (F) no longer reads what is added to the earlier files.
+
+# SAVING PIPED INPUT
+
+`s` asks `log file:` and writes standard input, as it came, to that file; what is still to arrive is added until less quits. A file that exists is never written without an answer to `Warning: "NAME" exists; Overwrite, Append, Don't log, or Quit?` (`O`, `A`, `D`, `q`; other keys ask again; Esc drops it). A regular file being shown says `Input is not a pipe`; after `-o` or an earlier `s`, `Log file is already in use`.
+
+# PROMPTS
+
+`-P` sets a prompt string: `-Ps` or `-P` alone the short one, `-Pm` that of `-m`, `-PM` that of `-M`, `-P=` what `=` shows, `-Pw` what is shown while following waits for data (`-Ph`, the help prompt, is accepted and unused). A `$` ends the string, which lets `LESS` hold a prompt with blanks followed by more options:
+
+    less -M '-PM%f line %lt of %L$' notes.txt
+    export LESS='-Ps?f%f .?e(END)$ -i'
+
+`%` items (`?` where the value is not known; an item not listed is dropped):
+
+    %f %F %g    file name; its last part; with shell characters escaped
+    %i %m %x    number of this file; how many; name of the next
+    %lX %L      line number; lines in the file
+    %bX %B %s   byte offset; size of the file
+    %pX %PX     percent through the file by bytes; by lines
+    %dX %D      page number; pages
+    %c          columns scrolled sideways
+    %E %T %o    "vi"; "file"; "?" (no OSC 8 link selection here)
+    %t          remove the blanks before it
+
+X picks the line: `t` top, `m` middle, `b` bottom, `B` after the bottom, `j` the target line of `-j`.
+
+`?C ... :else ... .` shows the first part when condition C holds, else the second (the `:` part may be left out; tests nest). C: `a` something is shown already, `bX` `lX` `dX` `pX` `PX` that value is known, `B` `s` size known, `L` `D` line count known, `c` scrolled sideways, `e` at the end, `f` the input has a name, `m` several files, `n` first prompt for this file, `x` there is a next file. A backslash makes the next character literal. Outside a test a `.` shows nothing and a `:` drops the text up to the next one. An empty prompt is shown as `:`. Control characters are shown as `^X`, and a prompt wider than the screen loses its start. The default prompts are those of GNU less 668.
+
 # FILTERING
 
 `&PATTERN` shows only the lines that match; each further `&` narrows that, and an empty one shows everything again. `^N` or `!` first at the prompt inverts, `^R` takes the text as it is. The prompt starts with `&` while lines are hidden. Line numbers stay those of the file.
 
 # RUNNING PROGRAMS
 
-These work in `less` alone, not in the pager that `cat` has.
+These, and `:e` and `s` above, work in `less` alone, not in the pager that `cat` has.
 
 v
 : Edit the shown file with `$VISUAL`, else `$EDITOR`, else `vi`, run as `$LESSEDIT` says (default `%E ?lm+%lm. %g`: the editor, the middle line, the file name); the file is then read again. Standard input cannot be edited.
@@ -158,7 +208,7 @@ v
 : Run COMMAND with `$SHELL -c` (default `sh`); an empty one starts a shell. `%` stands for the shown file and `#` for the one shown before it, `%%` and `##` for themselves; `!!` repeats the last command.
 
 #COMMAND
-: The same, with COMMAND expanded as a prompt string (`%f`, `%g`, `%lt`...; only the items named under `v` in less(1) PROMPTS that concern files and lines).
+: The same, with COMMAND expanded as a prompt string (see PROMPTS); `%f`, `%F`, `%g` and `%x` are all escaped for the shell.
 
 |X COMMAND
 : Give COMMAND the lines from mark X to the screen. X may also be `^` (start of the file), `$` (end), `.` or Enter (the screen).
@@ -175,11 +225,11 @@ A file name reaches the shell with every character it would read escaped; a name
 
 # LESSKEY
 
-less reads a lesskey source file (`$LESSKEYIN`, else `$XDG_CONFIG_HOME/lesskey`, `~/.config/lesskey` or `~/.lesskey`), `$LESSKEY_CONTENT`, and a system file (`$LESSKEYIN_SYSTEM`, else `/usr/local/etc/syslesskey` or `/etc/syslesskey`). The `#command` section binds keys to actions, with the optional extra string; the `#env` section sets variables, which override the environment (those of the system file do not). `#line-edit` is read over. Actions that less here does not have (`examine`, the bracket and OSC 8 ones, and the like) do nothing. Compiled lesskey files are not read.
+less reads a lesskey source file (`$LESSKEYIN`, else `$XDG_CONFIG_HOME/lesskey`, `~/.config/lesskey` or `~/.lesskey`), `$LESSKEY_CONTENT`, and a system file (`$LESSKEYIN_SYSTEM`, else `/usr/local/etc/syslesskey` or `/etc/syslesskey`). The `#command` section binds keys to actions, with the optional extra string; the `#env` section sets variables, which override the environment (those of the system file do not). `#line-edit` is read over. Actions that less here does not have (`examine`, the bracket and OSC 8 ones, and the like) do nothing; the keys themselves work. Compiled lesskey files are not read.
 
 # SECURE MODE
 
-With `LESSSECURE` set to anything, the editor, the shell, pipes, tags, lesskey files, `LESSOPEN`/`LESSCLOSE` and log files are off; `LESSSECURE_ALLOW` is a comma-separated list of those to leave on (`edit`, `shell`, `pipe`, `tags`, `lesskey`, `lessopen`, `logfile`), which may be shortened where that is unambiguous.
+With `LESSSECURE` set to anything, the editor, the shell, pipes, tags, lesskey files, `LESSOPEN`/`LESSCLOSE`, log files (`-o`, `s`), `:e` and Tab completion are off; `LESSSECURE_ALLOW` is a comma-separated list of those to leave on (`edit`, `examine`, `glob`, `shell`, `pipe`, `tags`, `lesskey`, `lessopen`, `logfile`), which may be shortened where that is unambiguous.
 
 
 # FOLLOWING
@@ -323,7 +373,12 @@ Weird `<9B>` characters
 - With a terminal on standard output, a file that cannot be opened is reported on standard error, with status 1.
 - A file shorter than the screen is shown at the top.
 - A negative `-j` counts from the bottom, as documented; GNU less 668 left such results at the top when tried.
-- `-r` is the same as `-R`. `-P` prompts are ignored, and the prompts are worded differently.
+- `-r` is the same as `-R`.
+- Messages do not wait for RETURN: any key drops them and does what it does.
+- `:e` expands no wildcards or variables and reads regular files only.
+- `#` and `LESSEDIT` escape `%f`, `%F` and `%x` as well as `%g`.
+- A pipe's size and line count are known once all of it has been read; less 668 reads it only as far as needed, and knows them later.
+- `%E` in a prompt is always `vi`.
 - After `|`, the command's output stays on the screen until a key is pressed.
 - Messages of `!`, `LESSOPEN` and tags may differ in wording or place; `LESSOPEN ignored` is not waited on.
 
@@ -334,13 +389,13 @@ more(1), cat(1), head(1), tail(1), man(1), grep(1), docs/compatibility/less.md
 
 # COMPATIBILITY
 
-Reference: GNU less 668 (`less --version` on the development machine). Screens after the same keys are compared with it in tmux (test/tmux_less.sh). See docs/compatibility/less.md.
+Reference: GNU less 668 (`less --version` on the development machine). Screens and prompts after the same keys are compared with it in tmux (test/tmux_less.sh). See docs/compatibility/less.md.
 
 One deliberate difference: scrolling, searching and quitting work while following (see FOLLOWING).
 
 # LIMITATIONS
 
-- `:e`, `s`, `^O` (OSC 8), bracket matching, `-P` prompts and `-D` colours are not implemented; nor are `#line-edit` bindings, compiled lesskey files and `LESSGLOBALTAGS`.
+- `^O` (OSC 8 link selection and opening) and `-D` colours are not implemented; nor are `#line-edit` bindings, compiled lesskey files and `LESSGLOBALTAGS`.
 - `--header` keeps lines, not columns.
 - The text is kept in memory.
 - Windows: console input and sizing are compile-checked only.

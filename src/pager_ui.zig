@@ -76,6 +76,11 @@ pub const Ui = struct {
     /// is, as from `cat`. Otherwise it is shown as the pager would show it.
     verbatim: bool = false,
     pg: pager.Pager,
+    /// A copy of the input (less -o and s): what `feed` gets while
+    /// `log_input` says it is the input to copy. The owner closes it, if it
+    /// wants to before the process ends.
+    log: ?Io.File = null,
+    log_input: bool = false,
     out_buf: [16384]u8 = undefined,
     out: Io.File.Writer,
     last_draw: Io.Timestamp,
@@ -352,6 +357,9 @@ pub const Ui = struct {
         ui.lock();
         defer ui.unlock();
         if (ui.stopped) return error.Quit;
+        // (Under the lock, so that nothing is missed or written twice when a
+        // copy is started meanwhile.)
+        if (ui.log_input) if (ui.log) |f| f.writeStreamingAll(ui.io, bytes) catch {};
         if (ui.direct) return if (ui.pass(bytes)) {} else error.Quit;
         const changed = try ui.pg.append(bytes);
         if (!ui.entered) {
