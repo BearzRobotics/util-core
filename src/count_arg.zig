@@ -41,7 +41,7 @@ pub fn parse(text: []const u8) ?Count {
     };
 }
 
-fn suffixMultiplier(suffix: []const u8) ?u128 {
+pub fn suffixMultiplier(suffix: []const u8) ?u128 {
     if (suffix.len == 0) return 1;
     if (std.mem.eql(u8, suffix, "b")) return 512;
     const letters = "kKMmGTPEZYRQ";
