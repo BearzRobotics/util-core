@@ -287,8 +287,9 @@ fn dayOfRule(year: i64, s: RuleSpec) i64 {
 
 fn ruleAt(r: Rule, t: i64) Type {
     const dst = r.dst orelse return r.std;
-    // Year of `t` in standard time.
-    const year = breakdown(t, r.std.utoff).year;
+    // Year of `t` in standard time. As glibc (observed), years before 1970
+    // are judged against the changes of 1970.
+    const year = @max(breakdown(t, r.std.utoff).year, 1970);
     // Saturating: a transition in the first or last year of the i64 range of
     // seconds can lie outside it.
     const start = dayOfRule(year, r.start) *| 86400 +| (r.start.time - r.std.utoff);

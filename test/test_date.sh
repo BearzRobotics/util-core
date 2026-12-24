@@ -214,5 +214,10 @@ for d in '2 jan +99' '2 jan +5' '2 jan +99999' '1 jan +2147483647' 'seconds 1 ja
 done
 TZ=XYZ0 run_cmp "XYZ DST" -d 'XYZ DST' '+%F %T %Z'
 
+# Before 1970 a rule string's changes are those of 1970, as glibc.
+for z in EST5EDT,M3.2.0,M11.1.0 '<+10>-10<+11>,M10.1.0,M4.1.0/3'; do
+    for d in 1836-11-05 1960-01-01 1960-07-01 1969-12-31 1970-01-02 1970-07-01 1971-07-01; do TZ="$z" run_cmp "TZ=$z $d" -d "$d 12:00" '+%F %T %Z %z'; done
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]
