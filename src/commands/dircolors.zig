@@ -8,20 +8,6 @@ const Io = std.Io;
 const cli = @import("../cli.zig");
 const dc = @import("../lib/dircolors.zig");
 
-/// Name as it appears in a diagnostic: quoted with single quotes only when it
-/// contains characters a shell would interpret.
-fn writeName(w: *std.ArrayList(u8), gpa: std.mem.Allocator, name: []const u8) !void {
-    const plain = name.len > 0 and for (name) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "_-./+,:=@%", c) != null)) break false;
-    } else true;
-    if (plain) return w.appendSlice(gpa, name);
-    try w.append(gpa, '\'');
-    for (name) |c| {
-        if (c == '\'') try w.appendSlice(gpa, "'\\''") else try w.append(gpa, c);
-    }
-    try w.append(gpa, '\'');
-}
-
 const long_options = [_]struct { name: []const u8, id: u8 }{
     .{ .name = "sh", .id = 'b' },
     .{ .name = "bourne-shell", .id = 'b' },
@@ -73,9 +59,9 @@ pub fn main(ctx: cli.Context) u8 {
     if (n_operands > allowed) {
         const extra = operands[allowed].?;
         if (opts.print_database) {
-            cli.warn(ctx, "extra operand '{s}'\nfile operands cannot be combined with --print-database (-p)\nTry '{s} --help' for more information.", .{ extra, ctx.name });
+            cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --print-database (-p)\nTry '{s} --help' for more information.", .{ cli.quoteC(extra), ctx.name });
         } else {
-            cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ extra, ctx.name });
+            cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteC(extra), ctx.name });
         }
         return 1;
     }
@@ -107,19 +93,20 @@ fn report(context: ?*anyopaque, ev: dc.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .no_shell => cli.warn(ctx.*, "no SHELL environment variable, and no shell type option given", .{}),
-        .read_failed => |r| {
-            var name: std.ArrayList(u8) = .empty;
-            defer name.deinit(ctx.gpa);
-            writeName(&name, ctx.gpa, r.path) catch {};
-            cli.warn(ctx.*, "{s}: {s}", .{ name.items, cli.errText(r.err) });
-        },
+        // A directory opens but cannot be read, which GNU says is what failed.
+        .read_failed => |r| cli.warn(ctx.*, "{f}: {s}{s}", .{ cli.quote(r.path), if (r.err == error.IsDir or r.err == error.InputOutput) "read error: " else "", cli.errText(r.err) }),
         .problem => |p| {
-            var name: std.ArrayList(u8) = .empty;
-            defer name.deinit(ctx.gpa);
-            if (p.path) |path| writeName(&name, ctx.gpa, path) catch {} else name.appendSlice(ctx.gpa, "<internal>") catch {};
+            var internal = false;
+            const path = p.path orelse blk: {
+                internal = true;
+                break :blk "<internal>";
+            };
+            const name: cli.Quoted = if (internal) .{ .name = "" } else cli.quote(path);
+            var buf: [4200]u8 = undefined;
+            const shown = if (internal) path else std.fmt.bufPrint(&buf, "{f}", .{name}) catch path;
             switch (p.problem.kind) {
-                .missing_second_token => cli.warn(ctx.*, "{s}:{d}: invalid line;  missing second token", .{ name.items, p.problem.line }),
-                .unrecognized_keyword => cli.warn(ctx.*, "{s}:{d}: unrecognized keyword '{s}'", .{ name.items, p.problem.line, p.problem.keyword }),
+                .missing_second_token => cli.warn(ctx.*, "{s}:{d}: invalid line;  missing second token", .{ shown, p.problem.line }),
+                .unrecognized_keyword => cli.warn(ctx.*, "{s}:{d}: unrecognized keyword {s}", .{ shown, p.problem.line, p.problem.keyword }),
             }
         },
     }

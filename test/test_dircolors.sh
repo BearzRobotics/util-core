@@ -119,8 +119,8 @@ printf '%s\n' "$db" > "$T/roundtrip"
 
 printf "\n[ Errors (exit status 1, nothing on stdout) ]\n"
 printf 'TERM xterm*\nFOO 1\nDIR\nBAR 2\n' > "$T/bad"
-check_msg "unknown keyword is quoted and located"  "$T/bad:2: unrecognized keyword 'FOO'" -b "$T/bad"
-check_msg "all problems are reported"              "$T/bad:4: unrecognized keyword 'BAR'" -b "$T/bad"
+check_msg "unknown keyword is quoted and located"  "$T/bad:2: unrecognized keyword FOO" -b "$T/bad"
+check_msg "all problems are reported"              "$T/bad:4: unrecognized keyword BAR" -b "$T/bad"
 check_msg "missing second token"                   "$T/bad:3: invalid line;  missing second token" -b "$T/bad"
 out=$(ours -b "$T/bad" 2>/dev/null); [ -z "$out" ] && { PASS=$((PASS + 1)); echo "PASS no output when the file has errors"; } || { FAIL=$((FAIL + 1)); echo "FAIL output on error"; }
 check_msg "missing file"                           "nonexistent" -b "$T/nonexistent"
@@ -131,5 +131,13 @@ check_msg "-p with a file operand"                 "file operands cannot be comb
 check_msg "extra operand"                          "extra operand '$T/a'" -b "$T/a" "$T/a"
 check_msg "invalid option"                         "unrecognized option" --bogus
 check_msg "ambiguous abbreviation"                 "is ambiguous" --print
+
+printf "\n[ Issue #8: OWR, OWT and diagnostics ]\n"
+S8='printf "OWR 1\nOWT 2\n" > db; printf "TERM x\nfoo 1\n" > "d c"; mkdir dir'
+TERM=x SHELL=sh run_tree "OWR and OWT"          "$S8" -b db
+TERM=x SHELL=sh run_tree "unknown keyword"      "$S8" -b "d c"
+TERM=x SHELL=sh run_tree "directory"            "$S8" -b dir
+TERM=x SHELL=sh run_tree "quote in a name"      "$S8" -b "a'b"
+run_tree "extra operand"                        "$S8" a "c'd"
 
 print_summary

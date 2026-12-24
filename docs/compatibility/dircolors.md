@@ -28,15 +28,13 @@ The installed `/usr/bin/dircolors` is GNU coreutils 9.7. Our built-in database f
 | `=` in a value | escaped as `\=` | not escaped |
 | A TERM line after matching entries | can cancel them | does not |
 | `--print-ls-colors` | raw strings | shell-quoted strings |
-| Error text | `FILE:LINE: unrecognized keyword 'KW'` | no file or line |
+| Error text | `FILE:LINE: unrecognized keyword KW` | no file or line |
 
 ## Known gaps
 
 - The manual says the C shell default applies when SHELL "ends with csh or tcsh"; the source compares the basename exactly. We follow the source. Which one a given GNU release has was not checked.
 - The built-in database follows master (2026-11-04), which differs from older releases (for example the list of terminals and the extensions `.apk`, `.crate`, `.egg`, `.pyz`). Behaviour of older GNU versions is not reproduced.
 - The database text printed by `-p` has our own comments, so it differs from GNU's `-p` text in the comments only.
-- Quoting of file names in diagnostics is a simple approximation of gnulib's quotef.
-- Read errors use the system error text, without GNU's `read error` wording.
 - Not run under multicall dispatch, on Windows, or on macOS.
 
 ## Library

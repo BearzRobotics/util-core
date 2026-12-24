@@ -71,7 +71,7 @@ When neither -b nor -c is given, the syntax is chosen from $SHELL: C shell synta
 
 One entry per line: a KEYWORD, white space, then a VALUE, a list of SGR codes such as `01;34`. Blank lines are ignored. A `#` ends the line's value wherever it appears, which makes the rest a comment. White space around the value is removed. A line with a keyword but no value is an error.
 
-KEYWORD is, case-insensitively, one of: NORMAL (NORM), FILE, RESET, DIR, LINK (LNK, SYMLINK), ORPHAN, MISSING, FIFO (PIPE), SOCK, BLOCK (BLK), CHAR (CHR), DOOR, EXEC, LEFTCODE (LEFT), RIGHTCODE (RIGHT), ENDCODE (END), SETUID (SUID), SETGID (SGID), STICKY, CAPABILITY, MULTIHARDLINK, CLRTOEOL, OTHER_WRITABLE, STICKY_OTHER_WRITABLE. Or it is a pattern beginning with `*` (for example `*~`), or an extension beginning with `.` (`.gz` means `*.gz`). OPTIONS, COLOR and EIGHTBIT are accepted and ignored.
+KEYWORD is, case-insensitively, one of: NORMAL (NORM), FILE, RESET, DIR, LINK (LNK, SYMLINK), ORPHAN, MISSING, FIFO (PIPE), SOCK, BLOCK (BLK), CHAR (CHR), DOOR, EXEC, LEFTCODE (LEFT), RIGHTCODE (RIGHT), ENDCODE (END), SETUID (SUID), SETGID (SGID), STICKY, CAPABILITY, MULTIHARDLINK, CLRTOEOL, OTHER_WRITABLE (OWR), STICKY_OTHER_WRITABLE (OWT). Or it is a pattern beginning with `*` (for example `*~`), or an extension beginning with `.` (`.gz` means `*.gz`). OPTIONS, COLOR and EIGHTBIT are accepted and ignored.
 
 TERM and COLORTERM lines take a glob pattern, matched case-sensitively against $TERM (`none` if unset or empty) and $COLORTERM (empty if unset). A matching line enables the entries after it. A non-matching line disables them, unless it follows a matching line with no entry in between. Entries before the first such line always apply. Because a later line can cancel an earlier match, one file can enable entries for some terminals and then disable them again.
 
@@ -174,7 +174,7 @@ No colours at all: a TERM that the database does not list gives an empty value (
 dircolors: FILE:LINE: invalid line;  missing second token
 : A keyword with no value, e.g. `DIR` alone. Every such line is reported and no output is produced. Fix or remove the line. Status 1. The built-in database is called `<internal>`.
 
-dircolors: FILE:LINE: unrecognized keyword 'KEYWORD'
+dircolors: FILE:LINE: unrecognized keyword KEYWORD
 : A word that is not a known keyword, pattern (`*...`) or extension (`.xx`), inside an active TERM/COLORTERM block. Outside an active block it is silently skipped. Check the spelling against the list in DATABASE FORMAT.
 
 dircolors: no SHELL environment variable, and no shell type option given
@@ -213,7 +213,7 @@ TERM, COLORTERM
 
 # EXIT STATUS
 
-0 on success; 1 for a usage error, an unreadable FILE, or any problem in the database: `FILE:LINE: invalid line;  missing second token` or `FILE:LINE: unrecognized keyword 'KEYWORD'` (the built-in database is named `<internal>`).
+0 on success; 1 for a usage error, an unreadable FILE, or any problem in the database: `FILE:LINE: invalid line;  missing second token` or `FILE:LINE: unrecognized keyword KEYWORD` (the built-in database is named `<internal>`).
 
 # SEE ALSO
 
