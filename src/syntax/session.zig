@@ -24,23 +24,54 @@ pub const Session = struct {
         s.reg.deinit();
     }
 
-    /// Load every `*.sublime-syntax` file directly inside `dir_path`.
+    /// Load every `*.sublime-syntax` file in `dir_path` and its directories
+    /// (Sublime keeps a package per directory), so that includes between
+    /// them resolve whatever the order. Directory links are not followed.
     /// A missing directory is not an error. Returns the number loaded.
     pub fn loadDir(s: *Session, io: Io, dir_path: []const u8) !usize {
+        return s.loadTree(io, dir_path, 0);
+    }
+
+    const max_dir_depth = 4;
+
+    fn loadTree(s: *Session, io: Io, dir_path: []const u8, depth: u32) error{OutOfMemory}!usize {
         var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return 0;
         defer dir.close(io);
-        var loaded: usize = 0;
+        var names: std.ArrayList(struct { name: []const u8, dir: bool }) = .empty;
+        defer {
+            for (names.items) |n| s.gpa.free(n.name);
+            names.deinit(s.gpa);
+        }
         var it = dir.iterate();
-        while (try it.next(io)) |entry| {
-            if (entry.kind != .file and entry.kind != .sym_link) continue;
-            if (!std.mem.endsWith(u8, entry.name, ".sublime-syntax")) continue;
+        while (it.next(io) catch null) |entry| {
+            const sub = entry.kind == .directory;
+            if (!sub and entry.kind != .file and entry.kind != .sym_link) continue;
+            if (!sub and !std.mem.endsWith(u8, entry.name, ".sublime-syntax")) continue;
+            const name = try s.gpa.dupe(u8, entry.name);
+            errdefer s.gpa.free(name);
+            try names.append(s.gpa, .{ .name = name, .dir = sub });
+        }
+        // By name, so that which of two grammars wins does not depend on the
+        // file system.
+        const byName = struct {
+            fn less(_: void, a: @TypeOf(names.items[0]), b: @TypeOf(names.items[0])) bool {
+                return std.mem.lessThan(u8, a.name, b.name);
+            }
+        };
+        std.mem.sort(@TypeOf(names.items[0]), names.items, {}, byName.less);
+        var loaded: usize = 0;
+        for (names.items) |entry| {
+            const full = try std.Io.Dir.path.join(s.gpa, &.{ dir_path, entry.name });
+            defer s.gpa.free(full);
+            if (entry.dir) {
+                if (depth < max_dir_depth) loaded += try s.loadTree(io, full, depth + 1);
+                continue;
+            }
             const text = dir.readFileAlloc(io, entry.name, s.gpa, .limited(8 << 20)) catch {
                 s.failed += 1;
                 continue;
             };
             defer s.gpa.free(text);
-            const full = try std.Io.Dir.path.join(s.gpa, &.{ dir_path, entry.name });
-            defer s.gpa.free(full);
             _ = s.reg.load(text, full) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
