@@ -192,13 +192,9 @@ seq: write error: No space left on device
 "Output lines of different widths."
 : Use **-w** or a width in **-f**.
 
-# CAVEATS
-
-A defect in this release: when LAST has more decimals than FIRST and INCREMENT (for example `seq 1.5` or `seq 1 1.5`), the exact path prints the scaled integer (`10` for `1`, so `seq 1.5` prints `10`) instead of `1`, where GNU prints `1`. Avoid fractional LAST values with integer FIRST and INCREMENT, or give FIRST an equal number of decimals (`seq 1.0 1.5`, which prints `1.0`).
-
 # DIFFERENCES FROM GNU
 
-Same options, error texts and decimal-places rules as GNU seq 9.7. GNU uses 80-bit `long double`; the float path here does too. See the CAVEATS entry for the one known divergence.
+Same options, error texts and decimal-places rules as GNU seq 9.7. GNU uses 80-bit `long double`; the float path here does too. Where every operand fits, this implementation counts exactly, so for numbers beyond 64 bits of precision its digits are exact where GNU's are rounded.
 
 # COMPATIBILITY
 
@@ -209,9 +205,9 @@ See docs/compatibility/seq.md for details.
 # LIMITATIONS
 
 - The -f / hex / non-decimal path computes in x87 long double on every platform, as GNU does on x86.
-- Decimal operands whose exact value does not fit in 128 bits fall back to the long double path. They are still printed with the decimal places of FIRST and INCREMENT, as in GNU, but the digits are those of a double.
+- Decimal operands whose exact value does not fit in 128 bits are counted in decimal text when they are non-negative integers with a whole step of 1 to 200 (as GNU does); otherwise they fall back to the long double path, printed with the decimal places of FIRST and INCREMENT.
 - The `'` flag of `-f` groups digits and uses the locale's decimal point (Linux); otherwise numbers are written and read with `.`.
-- An option that follows a number-like operand is still parsed as an option (GNU stops option parsing at the first negative-number operand).
+- Integer operands too large for the exact path are stepped exactly in decimal, where GNU rounds in `long double` (`seq 1 18446744073709551616 4e19`): deliberate.
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 
 # SEE ALSO

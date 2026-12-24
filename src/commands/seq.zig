@@ -23,6 +23,8 @@ pub fn main(ctx: cli.Context) u8 {
     while (i < args.len) : (i += 1) {
         const a: []const u8 = args[i];
         if (only_operands or a.len < 2 or a[0] != '-' or (std.ascii.isDigit(a[1]) or a[1] == '.')) {
+            // As in GNU, the first operand ends the options.
+            only_operands = true;
             nums.append(ctx.gpa, a) catch return oom(ctx);
             continue;
         }
@@ -135,7 +137,7 @@ fn usage(ctx: cli.Context, what: []const u8, operand: ?[]const u8) u8 {
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
