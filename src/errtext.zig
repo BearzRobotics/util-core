@@ -21,6 +21,7 @@ pub fn errText(err: anyerror) []const u8 {
         error.ReadOnlyFileSystem => "Read-only file system",
         error.NoSpaceLeft => "No space left on device",
         error.FileTooBig => "File too large",
+        error.CrossDevice => "Invalid cross-device link",
         // ftruncate's EINVAL: a FIFO or device has no length to set.
         error.NonResizable => "Invalid argument",
         error.InputOutput => "Input/output error",

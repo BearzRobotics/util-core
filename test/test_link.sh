@@ -18,4 +18,7 @@ run_tree "name with space"         'touch "a b"' "a b" "c d"
 run_tree "unreadable dir"          'mkdir d; touch d/f; chmod 500 d' d/f d/g
 run_tree "--"                      'touch -- -x' -- -x y
 run_tree "-x"                      : -x
+run_tree "across file systems"  'echo > f' /proc/version v
+run_tree "onto another file system"  'echo > f' f /sys/x
+
 print_summary
