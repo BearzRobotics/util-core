@@ -219,5 +219,61 @@ for z in EST5EDT,M3.2.0,M11.1.0 '<+10>-10<+11>,M10.1.0,M4.1.0/3'; do
     for d in 1836-11-05 1960-01-01 1960-07-01 1969-12-31 1970-01-02 1970-07-01 1971-07-01; do TZ="$z" run_cmp "TZ=$z $d" -d "$d 12:00" '+%F %T %Z %z'; done
 done
 
+printf "\n[ --debug ]\n"
+# The trace and the result together. Where a string starts from the current
+# time, clock readings are blanked.
+debug_of() { # program zone string
+    LC_ALL=C TZ="$2" "$1" --debug -d "$3" 2>&1 | sed '/using current time/,$ {
+        s/[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/T/g
+        s/-\{0,1\}[0-9]\{9,\}\(\.[0-9]*\)\{0,1\}/E/g
+    }'
+}
+debug_cmp() { # zone string
+    expected=$(debug_of "${GNU_BIN:-/usr/bin}/date" "$1" "$2")
+    actual=$(debug_of "$BIN_DIR/date" "$1" "$2")
+    if [ "$expected" = "$actual" ]; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        printf "FAIL --debug -d '%s' TZ=%s\n     GNU : %s\n     OURS: %s\n" "$2" "$1" "$expected" "$actual"
+    fi
+}
+for s in '' ' ' now tomorrow '1 day ago' '2024-02-29' '2024-02-29 12:34:56.789' 12:00 '12:00 +0100' '12+01' @1234567890.5 '@ 5' '@1 2' @x \
+    foo 'hello world' '% 12:00' '12:00 foo' '2024-01-01 foo' 'foo.' 'A.M.x' '1) ' '99999999999999999999 days' \
+    'next monday' monday '13 monday' '2 tuesday' '0 monday' 'last friday ago' '12:00 monday' 'Thu, 29 Feb 2024 07:00:00 -0500' \
+    '29 feb' 'feb 29 2024' 2/29/24 11/14 2022/11/14 1/2/3 14-nov-2022 'nov 14, 2022' 'march 2024' '1 jan 99' '14 march +99' '14 march +0100' 'jan -2 +1' \
+    1200 '20240229 1200' 99999 123456 5 '10 pm' '12:34:56 am' 13pm 0am 24:00 25:00 12:61 12:00:60 2024-13-01 '2024-02-30 UTC' '99-02-30' \
+    UTC EDT 'EST DST' J T 'T+3 hours' 'T 3 hours' 'T-2' 'x y' 'UTC+05:30' 'CET-1' '12:00 -00:30' \
+    2024-01-01T 2024-01-01T10pm '2024-01-01T10:00pm' 2024-01-01T10+02 2024-01-01T10:00Z '2024-01-01T10:00 +1 day' \
+    '12:00 13:00 14:00' '2024-01-01 12:00 13:00 2024-01-01 UTC UTC monday monday' 'J J' 'J T' '1+0100 T' '1200 2024 +1 Z' 'UTC 12:00+01' \
+    '1.5 sec ago' '-1.25 seconds' '1.5 sec 1.75 sec' '5 min 5 mins' '1 day -1 day' '1 week 1 fortnight' '1.5 day' '1.5 year nextmonth' \
+    '12 +1 day' '20240101 +1 day' '1 +1 week 14:00 15:00' '14:00 1 +1 week' 'EST +1 day' 'EST +1 day ago' 'EDT +1' \
+    '2024-01-31 next month' '2024-01-31 13 months' '2024-02-29 1 year 1 hour' '2024-01-31 1 month 20 days' 'monday 2024-01-31 1 month' \
+    'monday 1 week' 'next tuesday jan 5' '2024-01-01 -1 day' '2024-01-01 100000000 days' 99999999999-01-01 '9223372036854775807 sec' \
+    'TZ="EST5" 12:00' 'TZ="Europe/London" 2024-07-01' 'TZ="UTC0" 12:00 next week' '12:00 (a(b)c) UTC'; do
+    debug_cmp UTC0 "$s"
+done
+for s in 12:00 '12:00 EST' '2024-07-01 12:00 EST' '2024-07-01 EDT' '2024-01-01 EDT' EDT 'EST DST' 'EST EDT' 'UTC EST' \
+    '2024-03-10 02:30' '2024-03-10 02:30 EDT' '2024-03-09 02:30 +1 day' '2024-03-10 01:30 1 hour' '2024-03-09 1 day' \
+    '2024-01-01 EST 6 months' '2024-07-01 EDT 6 months' '2024-03-10 00:00 EST 3 hours' '2024-01-01 UTC 4000 hours' \
+    'min T3/10/2024 tue' 1800-01-01 '2024-11-03 01:30'; do
+    debug_cmp America/New_York "$s"
+done
+debug_cmp '' 12:00
+debug_cmp Asia/Kolkata '2024-02-29 12:00'
+debug_cmp America/Santiago '2024-09-07 1 day'
+for tzv in UTC0 America/New_York; do
+    TZ=$tzv run_cmp "--debug alone $tzv" --debug +%F
+    TZ=$tzv run_cmp "--debug -u $tzv" --debug -u -d '2024-07-01 12:00'
+    TZ=$tzv run_cmp "--debug -R $tzv" --debug -R -d @0
+    TZ=$tzv run_cmp "--debug -r $tzv" --debug -r "$0" +%F
+    TZ=$tzv run_cmp "--debug --resolution $tzv" --debug --resolution
+done
+printf '2024-01-01\nfoo\n12:00 2024-01-01\n\nago 1\n1 foo\nTZ="EST5" 3\n@3\n' > debug.txt
+TZ=UTC0 run_cmp "--debug -f" --debug -f debug.txt
+for s in 'jan -2 +1' '2 jan -5' 2024-01-01T10pm '2024-01-01T10 am'; do
+    TZ=UTC0 run_cmp "-d '$s'" -d "$s" '+%F %T %Z'
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

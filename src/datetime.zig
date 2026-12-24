@@ -13,6 +13,11 @@
 
 const std = @import("std");
 const tz = @import("tz.zig");
+const trace_mod = @import("datetime_trace.zig");
+pub const Trace = trace_mod.Trace;
+const Stamp = trace_mod.Stamp;
+const Offset = trace_mod.Offset;
+const Padded = trace_mod.Padded;
 const Io = std.Io;
 
 pub const Timespec = struct {
@@ -419,6 +424,9 @@ const Scanner = struct {
     text: []const u8,
     pos: usize = 0,
     locals: *const LocalNames,
+    trace: ?*Trace = null,
+    /// Where a number too large to read began.
+    overflow_at: ?usize = null,
 
     fn peekByte(s: *const Scanner) u8 {
         return if (s.pos < s.text.len) s.text[s.pos] else 0;
@@ -485,11 +493,21 @@ const Scanner = struct {
             buf[len] = std.ascii.toUpper(s.text[s.pos]);
             len += 1;
         }
-        return classify(buf[0..len], s.locals);
+        const token = classify(buf[0..len], s.locals);
+        if (token == .junk) {
+            if (s.trace) |t| {
+                var bare: [max_word]u8 = undefined;
+                const size = std.mem.replacementSize(u8, buf[0..len], ".", "");
+                _ = std.mem.replace(u8, buf[0..len], ".", "", &bare);
+                t.line("error: unknown word '{s}'", .{bare[0..size]});
+            }
+        }
+        return token;
     }
 
     /// A number too large for 64 bits is junk.
     fn number(s: *Scanner, sign: @FieldType(Number, "sign")) Token {
+        const start = s.pos;
         const negative = sign == .minus;
         var value: i64 = 0;
         var digits: usize = 0;
@@ -538,6 +556,7 @@ const Scanner = struct {
             }
             n.nanos = nanos;
         }
+        if (overflow and s.overflow_at == null) s.overflow_at = start;
         return if (overflow) .junk else .{ .number = n };
     }
 };
@@ -574,14 +593,31 @@ const Fields = struct {
     /// Only meaningful with `date`; a later pure number may supply it.
     year: ?Year = null,
     time: ?TimeOfDay = null,
-    weekday: ?struct { day: u8, ordinal: i64 } = null,
-    has_zone: bool = false,
+    /// `counted` when the string put a number or ordinal word before the day.
+    weekday: ?struct { day: u8, ordinal: i64, counted: bool } = null,
+    /// How often each kind of item appeared: any of them twice is an error,
+    /// but the whole string is read first. `zones` counts offsets and
+    /// military letters, `local_zones` abbreviations of the zone in force.
+    dates: u32 = 0,
+    times: u32 = 0,
+    days: u32 = 0,
+    zones: u32 = 0,
+    local_zones: u32 = 0,
+    letters_j: u32 = 0,
+    /// Dates and times that came from the number of a "12 +1 day" pair. They
+    /// count as repeats, but GNU's trace shows the item after them in full.
+    hybrid_dates: u32 = 0,
+    hybrid_times: u32 = 0,
     /// Minutes east of UTC, when a zone item gave an offset.
     offset: ?i32 = null,
     /// Set by an abbreviation of the zone in force.
     local_isdst: ?i8 = null,
     has_relative: bool = false,
     relative: Relative = .{},
+
+    fn repeated(f: *const Fields) bool {
+        return f.dates > 1 or f.times > 1 or f.days > 1 or f.zones + f.local_zones + f.letters_j > 1;
+    }
 };
 
 const Parser = struct {
@@ -589,9 +625,20 @@ const Parser = struct {
     ahead: [2]Token = undefined,
     ahead_len: usize = 0,
     f: Fields = .{},
+    trace: ?*Trace = null,
+    /// The year of the reference time, for tracing a date without one.
+    ref_year: i64 = 0,
+    /// End of the last token taken, and whether it was the end of the string:
+    /// where a syntax error was noticed.
+    ahead_end: [2]usize = undefined,
+    taken_end: usize = 0,
+    at_end: bool = false,
 
     fn peekAt(p: *Parser, k: usize) Token {
-        while (p.ahead_len <= k) : (p.ahead_len += 1) p.ahead[p.ahead_len] = p.scanner.next();
+        while (p.ahead_len <= k) : (p.ahead_len += 1) {
+            p.ahead[p.ahead_len] = p.scanner.next();
+            p.ahead_end[p.ahead_len] = p.scanner.pos;
+        }
         return p.ahead[k];
     }
 
@@ -599,10 +646,21 @@ const Parser = struct {
         return p.peekAt(0);
     }
 
+    /// A syntax error found by looking ahead: it is at token `k`.
+    fn noticed(p: *Parser, k: usize) void {
+        p.taken_end = p.ahead_end[k];
+        p.at_end = p.ahead[k] == .end;
+    }
+
     fn take(p: *Parser) Token {
         const t = p.peek();
+        p.taken_end = p.ahead_end[0];
+        p.at_end = t == .end;
         p.ahead_len -= 1;
-        if (p.ahead_len == 1) p.ahead[0] = p.ahead[1];
+        if (p.ahead_len == 1) {
+            p.ahead[0] = p.ahead[1];
+            p.ahead_end[0] = p.ahead_end[1];
+        }
         return t;
     }
 
@@ -620,32 +678,107 @@ const Parser = struct {
 
     // Each kind of item other than a relative one may appear once.
 
-    fn setDate(p: *Parser, month: i64, day: i64, year: ?Year) Invalid!void {
-        if (p.f.date != null) return error.Invalid;
+    fn setDate(p: *Parser, month: i64, day: i64, year: ?Year) void {
+        p.f.dates +|= 1;
         p.f.date = .{ .month = month, .day = day };
-        p.f.year = year;
+        // A repeated date is an error anyway; a year once given stays seen.
+        p.f.year = year orelse p.f.year;
     }
 
-    fn setTime(p: *Parser, time: TimeOfDay) Invalid!void {
-        if (p.f.time != null) return error.Invalid;
+    fn setTime(p: *Parser, time: TimeOfDay) void {
+        p.f.times +|= 1;
         p.f.time = time;
     }
 
-    fn setZone(p: *Parser) Invalid!void {
-        if (p.f.has_zone) return error.Invalid;
-        p.f.has_zone = true;
+    fn setZone(p: *Parser) void {
+        p.f.zones +|= 1;
     }
 
-    fn setWeekday(p: *Parser, day: u8, ordinal: i64) Invalid!void {
-        if (p.f.weekday != null) return error.Invalid;
-        p.f.weekday = .{ .day = day, .ordinal = ordinal };
+    fn setWeekday(p: *Parser, day: u8, ordinal: i64, counted: bool) void {
+        p.f.days +|= 1;
+        p.f.weekday = .{ .day = day, .ordinal = ordinal, .counted = counted };
+    }
+
+    // What `--debug` says about each item. An item that repeats its kind is
+    // named without its content.
+
+    fn traceDate(p: *Parser, out: *Io.Writer) Io.Writer.Error!void {
+        const date = p.f.date.?;
+        const year = if (p.f.year) |y| y.value else p.ref_year;
+        try out.print("(Y-M-D) {f}-{f}-{f}", .{
+            Padded{ .value = year, .width = 4 }, Padded{ .value = date.month }, Padded{ .value = date.day },
+        });
+    }
+
+    fn traceTime(p: *Parser, out: *Io.Writer) Io.Writer.Error!void {
+        const time = p.f.time.?;
+        try out.print("{f}:{f}:{f}", .{
+            Padded{ .value = time.hour }, Padded{ .value = time.minute }, Padded{ .value = time.second },
+        });
+        if (time.nanos != 0) try out.print(".{d:0>9}", .{time.nanos});
+        if (time.meridian == .pm) try out.writeAll("pm");
+    }
+
+    /// "parsed KIND part: CONTENT", for the items made of a date and a time.
+    fn reportItem(p: *Parser, kind: []const u8, with_date: bool, with_time: bool, offset: ?i32) void {
+        const t = p.trace orelse return;
+        var buf: [256]u8 = undefined;
+        var out: Io.Writer = .fixed(&buf);
+        const first = (!with_date or p.f.dates - p.f.hybrid_dates == 1) and
+            (!with_time or p.f.times - p.f.hybrid_times == 1);
+        if (first) {
+            if (with_date) p.traceDate(&out) catch {};
+            if (with_date and with_time) out.writeByte(' ') catch {};
+            if (with_time) p.traceTime(&out) catch {};
+        }
+        // The first offset of the string is shown even after a repeated item.
+        if (offset) |m| if (p.f.zones == 1) {
+            const gap: []const u8 = if (out.end == 0) "" else " ";
+            out.print("{s}UTC{f}", .{ gap, Offset{ .seconds = @as(i64, m) * 60 } }) catch {};
+        };
+        t.line("parsed {s} part: {s}", .{ kind, out.buffered() });
+    }
+
+    fn reportZone(p: *Parser, minutes: i32) void {
+        const t = p.trace orelse return;
+        if (p.f.zones > 1) return t.line("parsed zone part: ", .{});
+        t.line("parsed zone part: UTC{f}", .{Offset{ .seconds = @as(i64, minutes) * 60 }});
+    }
+
+    fn reportDay(p: *Parser) void {
+        const t = p.trace orelse return;
+        if (p.f.days > 1) return t.line("parsed day part: ", .{});
+        var buf: [64]u8 = undefined;
+        const w = p.f.weekday.?;
+        t.line("parsed day part: {s} (day ordinal={d} number={d})", .{ dayName(&buf, &p.f), w.ordinal, w.day });
+    }
+
+    fn reportRelative(p: *Parser, kind: []const u8) void {
+        const t = p.trace orelse return;
+        const r = p.f.relative;
+        var buf: [256]u8 = undefined;
+        var out: Io.Writer = .fixed(&buf);
+        const parts = [_]struct { i64, []const u8 }{
+            .{ r.year, "year(s)" },      .{ r.month, "month(s)" }, .{ r.day, "day(s)" },
+            .{ r.hour, "hour(s)" },      .{ r.minute, "minutes" }, .{ r.second, "seconds" },
+            .{ r.nanos, "nanoseconds" },
+        };
+        for (parts) |part| {
+            if (part[0] == 0) continue;
+            const sign: []const u8 = if (part[0] < 0) "" else "+";
+            const gap: []const u8 = if (out.end == 0) "" else " ";
+            out.print("{s}{s}{d} {s}", .{ gap, sign, part[0], part[1] }) catch {};
+        }
+        t.line("parsed {s} part: {s}", .{ kind, if (out.end == 0) "today/this/now" else out.buffered() });
     }
 
     /// The whole string: either "@seconds" or a list of items.
     fn run(p: *Parser) Invalid!?Timespec {
         if (p.eat(.at)) {
             const t = p.take();
-            if (t != .number or p.take() != .end) return error.Invalid;
+            if (t != .number) return error.Invalid;
+            if (p.trace) |trace| trace.line("parsed number of seconds part: number of seconds: {d}", .{t.number.value});
+            if (p.take() != .end) return error.Invalid;
             return .{ .sec = t.number.value, .nsec = t.number.nanos };
         }
         while (p.peek() != .end) try p.item();
@@ -659,23 +792,35 @@ const Parser = struct {
                 const t = p.take();
                 if (t != .unit) return error.Invalid;
                 try p.relativeItem(n, t.unit);
+                p.reportRelative("relative");
             } else try p.afterNumber(n),
             .month => |m| try p.afterMonth(m),
             .weekday => |d| {
-                try p.setWeekday(d, 0);
+                p.setWeekday(d, 0, false);
                 // "Monday," as in the usual English and RFC 5322 forms; a
                 // counted weekday takes no comma.
                 _ = p.eat(.comma);
+                p.reportDay();
             },
             .ordinal => |o| switch (p.take()) {
-                .unit => |u| try p.relativeItem(plain(o), u),
-                .weekday => |d| try p.setWeekday(d, o),
+                .unit => |u| {
+                    try p.relativeItem(plain(o), u);
+                    p.reportRelative("relative");
+                },
+                .weekday => |d| {
+                    p.setWeekday(d, o, true);
+                    p.reportDay();
+                },
                 else => return error.Invalid,
             },
-            .unit => |u| try p.relativeItem(plain(1), u),
+            .unit => |u| {
+                try p.relativeItem(plain(1), u);
+                p.reportRelative("relative");
+            },
             .day_shift => |d| {
                 p.f.has_relative = true;
                 try accumulate(&p.f.relative.day, d);
+                p.reportRelative("relative");
             },
             .zone => |z| try p.afterZone(z),
             .end, .colon, .comma, .slash, .at, .am, .pm, .direction, .dst, .junk => return error.Invalid,
@@ -688,6 +833,8 @@ const Parser = struct {
 
     /// A count and a unit, with the "ago" or "hence" that may follow.
     fn relativeItem(p: *Parser, n: Number, unit: Unit) Invalid!void {
+        // Fractions are for seconds only: an error at the unit itself.
+        if (n.decimal and unit.field != .second) return error.Invalid;
         var direction: i8 = 1;
         if (p.peek() == .direction) direction = p.take().direction;
         try p.addRelative(n, unit, direction);
@@ -736,15 +883,23 @@ const Parser = struct {
 
     fn afterNumber(p: *Parser, n: Number) Invalid!void {
         switch (p.peek()) {
-            .colon => try p.clock(n.value),
-            .am, .pm => try p.setTime(.{ .hour = n.value, .meridian = p.meridian() }),
+            .colon => {
+                const offset = try p.clock(n.value, true);
+                p.reportItem("time", false, true, offset);
+            },
+            .am, .pm => {
+                p.setTime(.{ .hour = n.value, .meridian = p.meridian() });
+                p.reportItem("time", false, true, null);
+            },
             .unit => |u| {
                 _ = p.take();
                 try p.relativeItem(n, u);
+                p.reportRelative("relative");
             },
             .weekday => |d| {
                 _ = p.take();
-                try p.setWeekday(d, n.value);
+                p.setWeekday(d, n.value, true);
+                p.reportDay();
             },
             // 14 November [2022], also 14-nov-2022.
             .month => |m| {
@@ -752,31 +907,40 @@ const Parser = struct {
                 var year: ?Year = null;
                 if (p.peek().isInteger()) {
                     const y = p.take().number;
-                    // "+99" is the year as written, with no century added.
+                    // The number is kept negated, as after a hyphen. A negative
+                    // one then means its size, with no century added: "+99"
+                    // is the year 99 as written.
                     year = switch (y.sign) {
                         .none => .{ .value = y.value, .digits = y.digits },
-                        .plus => .{ .value = y.value, .digits = 4 },
+                        .plus => .{ .value = -y.value, .digits = y.digits },
                         .minus => try hyphenated(y),
                     };
                 }
-                try p.setDate(m, n.value, year);
+                p.setDate(m, n.value, year);
+                p.reportItem("date", true, false, null);
             },
             .slash => try p.slashDate(n),
             .number => |s| {
-                if (s.decimal or s.sign == .none) return p.pureNumber(n);
+                if (s.decimal or s.sign == .none) return p.numberItem(n);
                 if (p.peekAt(1).isSigned()) {
                     try p.isoDate(n);
                 } else if (p.peekAt(1) == .unit) {
-                    try p.pureNumber(n);
+                    switch (p.pureNumber(n)) {
+                        .year => {},
+                        .date => p.f.hybrid_dates +|= 1,
+                        .time => p.f.hybrid_times +|= 1,
+                    }
                     try p.takeSignedRelative();
+                    p.reportRelative("hybrid");
                 } else {
                     // An hour with a zone correction, as in "12+01".
-                    try p.setTime(.{ .hour = n.value });
-                    try p.setZone();
+                    p.setTime(.{ .hour = n.value });
+                    p.setZone();
                     p.f.offset = try p.correction();
+                    p.reportItem("time", false, true, p.f.offset);
                 }
             },
-            else => try p.pureNumber(n),
+            else => p.numberItem(n),
         }
     }
 
@@ -787,18 +951,31 @@ const Parser = struct {
     }
 
     /// What a number means when no neighbour says so (manual, "Pure numbers").
-    fn pureNumber(p: *Parser, n: Number) Invalid!void {
+    fn pureNumber(p: *Parser, n: Number) enum { year, date, time } {
         const f = &p.f;
         if (f.date != null and f.year == null and !f.has_relative and (n.digits > 2 or f.time != null)) {
             f.year = .{ .value = n.value, .digits = n.digits };
-        } else if (n.digits > 4) {
+            return .year;
+        }
+        if (n.digits > 4) {
             // [YY]YYMMDD
             const year: Year = .{ .value = @divTrunc(n.value, 10000), .digits = n.digits - 4 };
-            try p.setDate(@rem(@divTrunc(n.value, 100), 100), @rem(n.value, 100), year);
-        } else if (n.digits > 2) {
-            try p.setTime(.{ .hour = @divTrunc(n.value, 100), .minute = @rem(n.value, 100) });
+            p.setDate(@rem(@divTrunc(n.value, 100), 100), @rem(n.value, 100), year);
+            return .date;
+        }
+        if (n.digits > 2) {
+            p.setTime(.{ .hour = @divTrunc(n.value, 100), .minute = @rem(n.value, 100) });
         } else {
-            try p.setTime(.{ .hour = n.value });
+            p.setTime(.{ .hour = n.value });
+        }
+        return .time;
+    }
+
+    fn numberItem(p: *Parser, n: Number) void {
+        switch (p.pureNumber(n)) {
+            .year => if (p.trace) |t| t.line("parsed number part: year: {f}", .{Padded{ .value = n.value, .width = 4 }}),
+            .date => p.reportItem("number", true, false, null),
+            .time => p.reportItem("number", false, true, null),
         }
     }
 
@@ -813,8 +990,9 @@ const Parser = struct {
         return m;
     }
 
-    /// hour:minute[:second[.fraction]], then am/pm or a zone correction.
-    fn clock(p: *Parser, hour: i64) Invalid!void {
+    /// hour:minute[:second[.fraction]], then am/pm or a zone correction,
+    /// whose offset is returned. An ISO 8601 time takes no am/pm.
+    fn clock(p: *Parser, hour: i64, twelve_hour: bool) Invalid!?i32 {
         if (!p.eat(.colon)) return error.Invalid;
         var time: TimeOfDay = .{ .hour = hour, .minute = (try p.takeUnsigned()).value };
         if (p.eat(.colon)) {
@@ -823,12 +1001,12 @@ const Parser = struct {
             time.second = t.number.value;
             time.nanos = t.number.nanos;
         }
-        time.meridian = p.meridian();
-        try p.setTime(time);
-        if (time.meridian == .none and p.peek().isSigned()) {
-            try p.setZone();
-            p.f.offset = try p.correction();
-        }
+        if (twelve_hour) time.meridian = p.meridian();
+        p.setTime(time);
+        if (time.meridian != .none or !p.peek().isSigned()) return null;
+        p.setZone();
+        p.f.offset = try p.correction();
+        return p.f.offset;
     }
 
     /// ±h, ±hh, ±hmm, ±hhmm or ±h:mm, in minutes; at most a day.
@@ -853,38 +1031,52 @@ const Parser = struct {
     fn slashDate(p: *Parser, first: Number) Invalid!void {
         _ = p.take();
         const second = try p.takeUnsigned();
-        if (!p.eat(.slash)) return p.setDate(first.value, second.value, null);
+        if (!p.eat(.slash)) {
+            p.setDate(first.value, second.value, null);
+            return p.reportItem("date", true, false, null);
+        }
         const third = try p.takeUnsigned();
         if (first.digits >= 4) {
-            try p.setDate(second.value, third.value, .{ .value = first.value, .digits = first.digits });
+            if (p.trace) |t| t.line("warning: value {d} has {d} digits. Assuming YYYY/MM/DD", .{ first.value, first.digits });
+            p.setDate(second.value, third.value, .{ .value = first.value, .digits = first.digits });
         } else {
-            try p.setDate(first.value, second.value, .{ .value = third.value, .digits = third.digits });
+            if (p.trace) |t| t.line("warning: value {d} has less than 4 digits. Assuming MM/DD/YY[YY]", .{first.value});
+            p.setDate(first.value, second.value, .{ .value = third.value, .digits = third.digits });
         }
+        p.reportItem("date", true, false, null);
     }
 
     /// year-month-day, and the ISO 8601 time that a "T" may attach to it.
     fn isoDate(p: *Parser, year: Number) Invalid!void {
         const month = try hyphenated(p.take().number);
         const day = try hyphenated(p.take().number);
-        try p.setDate(month.value, day.value, .{ .value = year.value, .digits = year.digits });
+        p.setDate(month.value, day.value, .{ .value = year.value, .digits = year.digits });
 
         // A "T" here announces a time: without a number it is an error.
         const t = p.peek();
-        if (t != .zone or t.zone.kind != .letter_t) return;
-        if (!p.peekAt(1).isUnsigned()) return error.Invalid;
+        if (t != .zone or t.zone.kind != .letter_t) return p.reportItem("date", true, false, null);
+        if (!p.peekAt(1).isUnsigned()) {
+            p.noticed(1);
+            return error.Invalid;
+        }
         _ = p.take();
         const hour = p.take().number.value;
+        var offset: ?i32 = null;
         switch (p.peek()) {
-            .colon => try p.clock(hour),
-            .am, .pm => try p.setTime(.{ .hour = hour, .meridian = p.meridian() }),
+            .colon => offset = try p.clock(hour, false),
             else => {
                 // An hour alone needs a correction after it.
-                if (!p.peek().isSigned()) return error.Invalid;
-                try p.setTime(.{ .hour = hour });
-                try p.setZone();
+                if (!p.peek().isSigned()) {
+                    p.noticed(0);
+                    return error.Invalid;
+                }
+                p.setTime(.{ .hour = hour });
+                p.setZone();
                 p.f.offset = try p.correction();
+                offset = p.f.offset;
             },
         }
+        p.reportItem("datetime", true, true, offset);
     }
 
     /// November 14[, 2022], also nov-14-2022.
@@ -897,37 +1089,66 @@ const Parser = struct {
                 const y = try p.takeUnsigned();
                 year = .{ .value = y.value, .digits = y.digits };
             }
-            try p.setDate(month, t.number.value, year);
+            p.setDate(month, t.number.value, year);
         } else {
-            if (!p.peek().isSigned()) return error.Invalid;
+            if (!p.peek().isSigned()) {
+                p.noticed(0);
+                return error.Invalid;
+            }
             const day = try hyphenated(t.number);
             const year = try hyphenated(p.take().number);
-            try p.setDate(month, day.value, year);
+            p.setDate(month, day.value, year);
         }
+        p.reportItem("date", true, false, null);
     }
 
     fn afterZone(p: *Parser, z: ZoneWord) Invalid!void {
-        try p.setZone();
         switch (z.kind) {
-            .letter_j => {},
-            .daylight => p.f.offset = z.minutes,
+            .letter_j => {
+                p.f.letters_j +|= 1;
+                if (p.trace) |t| t.line("parsed J part: ", .{});
+            },
+            .daylight => {
+                p.setZone();
+                p.f.offset = z.minutes;
+                p.reportZone(z.minutes);
+            },
             .local => {
+                p.f.local_zones +|= 1;
                 p.f.local_isdst = z.isdst;
-                if (p.eat(.dst)) p.f.local_isdst = 1;
+                const dst = p.eat(.dst);
+                if (dst) p.f.local_isdst = 1;
+                const t = p.trace orelse return;
+                if (p.f.local_zones > 1) return t.line("parsed local_zone part: ", .{});
+                const suffix: []const u8 = if (dst) " DST" else "";
+                t.line("parsed local_zone part: isdst={d}{s}", .{ p.f.local_isdst.?, suffix });
             },
             .letter_t => {
+                p.setZone();
                 p.f.offset = z.minutes;
-                if (p.signedRelativeFollows()) try p.takeSignedRelative();
+                if (p.signedRelativeFollows()) {
+                    try p.takeSignedRelative();
+                    p.reportRelative("relative");
+                } else if (p.peek().isSigned()) {
+                    // The letter takes no correction.
+                    p.noticed(1);
+                    return error.Invalid;
+                }
+                p.reportZone(z.minutes);
             },
             .standard => {
-                p.f.offset = z.minutes;
+                p.setZone();
+                var minutes = z.minutes;
                 if (p.eat(.dst)) {
-                    p.f.offset = z.minutes + 60;
+                    minutes += 60;
                 } else if (p.signedRelativeFollows()) {
                     try p.takeSignedRelative();
+                    p.reportRelative("relative");
                 } else if (p.peek().isSigned()) {
-                    p.f.offset = z.minutes + try p.correction();
+                    minutes += try p.correction();
                 }
+                p.f.offset = minutes;
+                p.reportZone(minutes);
             },
         }
     }
@@ -950,10 +1171,51 @@ fn addTime(t: *i64, count: i64, unit: i64) Invalid!void {
 }
 
 fn hourOfDay(time: TimeOfDay) Invalid!i64 {
-    if (time.meridian == .none) return time.hour;
+    if (time.meridian == .none) {
+        if (time.hour < 0 or time.hour > 23) return error.Invalid;
+        return time.hour;
+    }
     if (time.hour < 1 or time.hour > 12) return error.Invalid;
     const half: i64 = if (time.meridian == .pm) 12 else 0;
     return @mod(time.hour, 12) + half;
+}
+
+/// The name `--debug` gives the weekday item: "Mon", "next/first Mon".
+fn dayName(buf: []u8, f: *const Fields) []const u8 {
+    const w = f.weekday.?;
+    const words = [_][]const u8{
+        "last",  "this",    "next/first", "(SECOND)", "third", "fourth",   "fifth",
+        "sixth", "seventh", "eighth",     "ninth",    "tenth", "eleventh", "twelfth",
+    };
+    const names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    const name = names[w.day % 7];
+    if (!w.counted) return name;
+    if (w.ordinal >= -1 and w.ordinal <= 12) {
+        return std.fmt.bufPrint(buf, "{s} {s}", .{ words[@intCast(w.ordinal + 1)], name }) catch name;
+    }
+    return std.fmt.bufPrint(buf, "{d} {s}", .{ w.ordinal, name }) catch name;
+}
+
+/// Why the fields of a well-formed string name no time.
+fn fail(trace: ?*Trace, comptime fmt: []const u8, args: anytype) Invalid {
+    if (trace) |t| t.line("error: " ++ fmt, args);
+    return error.Invalid;
+}
+
+fn requested(c: Civil, offset: ?i32) Stamp {
+    return .{
+        .year = c.year,
+        .month = c.month + 1,
+        .day = c.day,
+        .hour = c.hour,
+        .minute = c.minute,
+        .second = c.second,
+        .offset = offset,
+    };
+}
+
+fn stampAt(zone: *const tz.Zone, t: i64, offset: ?i32) Stamp {
+    return .ofTm(tz.localtime(zone, t), offset);
 }
 
 /// The instant `f` names, taking from `now` whatever it leaves open.
@@ -962,7 +1224,7 @@ fn hourOfDay(time: TimeOfDay) Invalid!i64 {
 /// and time are fixed first, then the weekday, then years, months and days on
 /// the calendar, then the zone's offset, and last hours, minutes and seconds
 /// as elapsed time.
-fn resolve(f: *const Fields, zone: *const tz.Zone, now: Timespec) Invalid!Timespec {
+fn resolve(f: *const Fields, zone: *const tz.Zone, now: Timespec, trace: ?*Trace) Invalid!Timespec {
     const ref = tz.localtime(zone, now.sec);
     if (!fitsYear(ref.year)) return error.Invalid;
 
@@ -980,26 +1242,51 @@ fn resolve(f: *const Fields, zone: *const tz.Zone, now: Timespec) Invalid!Timesp
     var isdst: i8 = @intFromBool(ref.isdst);
     if (f.date != null or f.weekday != null or f.time != null) isdst = -1;
 
+    const overflow = "year, month, or day overflow";
     if (f.date) |date| {
         if (f.year) |y| {
-            start.year = if (y.digits == 2 and y.value >= 0) century(y.value) else y.value;
-            if (!fitsYear(start.year)) return error.Invalid;
+            // Only the month-day-year forms with signs give a negative year.
+            start.year = if (y.value < 0) std.math.negate(y.value) catch return fail(trace, overflow, .{}) else y.value;
+            if (y.digits == 2 and y.value >= 0) {
+                start.year = century(y.value);
+                if (trace) |t| t.line("warning: adjusting year value {d} to {d}", .{ y.value, start.year });
+            }
+            if (!fitsYear(start.year)) {
+                if (trace) |t| t.line("error: out-of-range year {d}", .{start.year});
+                return fail(trace, overflow, .{});
+            }
         }
-        start.month = try intField(std.math.sub(i64, date.month, 1) catch return error.Invalid);
-        start.day = try intField(date.day);
+        start.month = intField(std.math.sub(i64, date.month, 1) catch return fail(trace, overflow, .{})) catch
+            return fail(trace, overflow, .{});
+        start.day = intField(date.day) catch return fail(trace, overflow, .{});
     }
 
     if (f.time) |time| {
-        start.hour = try intField(try hourOfDay(time));
+        start.hour = hourOfDay(time) catch {
+            const suffix: []const u8 = switch (time.meridian) {
+                .none => "",
+                .am => "am",
+                .pm => "pm",
+            };
+            return fail(trace, "invalid hour {d}{s}", .{ time.hour, suffix });
+        };
         start.minute = try intField(time.minute);
         start.second = try intField(time.second);
         nanos = time.nanos;
+        if (trace) |t| t.line("using specified time as starting value: '{f}:{f}:{f}'", .{
+            Padded{ .value = start.hour }, Padded{ .value = start.minute }, Padded{ .value = start.second },
+        });
     } else if (!f.has_relative or f.date != null or f.weekday != null) {
         // Only a purely relative string ("tomorrow") keeps the time of day.
         start.hour = 0;
         start.minute = 0;
         start.second = 0;
         nanos = 0;
+        if (trace) |t| t.line("warning: using midnight as starting time: 00:00:00", .{});
+    } else if (trace) |t| {
+        t.line("using current time as starting value: '{f}:{f}:{f}'", .{
+            Padded{ .value = start.hour }, Padded{ .value = start.minute }, Padded{ .value = start.second },
+        });
     }
     if (f.local_isdst) |d| {
         // No time of a zone that has no daylight saving is in it.
@@ -1014,59 +1301,124 @@ fn resolve(f: *const Fields, zone: *const tz.Zone, now: Timespec) Invalid!Timesp
     if (!start.matches(zone, t)) {
         // A time skipped here by a clock change still exists at the offset
         // the string itself gave.
-        const minutes = f.offset orelse return error.Invalid;
+        const minutes = f.offset orelse {
+            if (trace) |tr| trace_mod.invalidTime(tr, requested(start, null), stampAt(zone, t, null));
+            return error.Invalid;
+        };
         const fixed: tz.Zone = .{ .gpa = zone.gpa, .rule = .{ .std = .{ .utoff = minutes * 60, .isdst = false } } };
         t = start.toTime(&fixed, isdst);
-        if (!start.matches(&fixed, t)) return error.Invalid;
+        if (!start.matches(&fixed, t)) {
+            if (trace) |tr| trace_mod.invalidTime(tr, requested(start, minutes), stampAt(&fixed, t, minutes));
+            return error.Invalid;
+        }
         is_wall = false;
+    }
+    if (f.date == null and f.weekday == null) {
+        if (trace) |tr| tr.line("using current date as starting value: '(Y-M-D) {d}-{f}-{f}'", .{
+            start.year, Padded{ .value = start.month + 1 }, Padded{ .value = start.day },
+        });
     }
     // The date reached so far. It starts as the one just validated, which is
     // not necessarily the date of `t` in `zone`.
     var day = start;
+    // The wall clock reached so far, as the trace shows it.
+    var shown = requested(start, f.offset);
+    var name_buf: [64]u8 = undefined;
 
     // A weekday beside a calendar date is only a remark about it.
-    if (f.weekday) |w| if (f.date == null) {
+    if (f.weekday) |w| if (f.date != null) {
+        if (trace) |tr| tr.line("warning: day ({s}) ignored when explicit dates are given", .{dayName(&name_buf, f)});
+    } else {
         const today = @mod(tz.daysFromCivil(day.year, day.month + 1, day.day) + 4, 7);
         var weeks = w.ordinal;
         // The coming such day is already the first one, unless that is today.
         if (weeks > 0 and today != w.day) weeks -= 1;
         const ahead = @mod(@as(i64, w.day) - today, 7);
-        const days = std.math.mul(i64, weeks, 7) catch return error.Invalid;
-        day.day = try addInt(day.day, std.math.add(i64, days, ahead) catch return error.Invalid);
+        const moved: Invalid!i64 = if (std.math.mul(i64, weeks, 7)) |days|
+            if (std.math.add(i64, days, ahead)) |sum| addInt(day.day, sum) else |_| error.Invalid
+        else |_|
+            error.Invalid;
+        day.day = moved catch return fail(trace, "day '{s}' (day ordinal={d} number={d}) resulted in an invalid date", .{
+            dayName(&name_buf, f), w.ordinal, w.day,
+        });
         t = day.toTime(zone, -1);
         is_wall = true;
         const tm = tz.localtime(zone, t);
         day.year = tm.year;
         day.month = @as(i64, tm.mon) - 1;
         day.day = tm.mday;
+        shown = .ofTm(tm, f.offset);
+        if (trace) |tr| tr.line("new start date: '{s}' is '{f}'", .{ dayName(&name_buf, f), shown });
     };
+    if (trace) |tr| tr.line("starting date/time: '{f}'", .{shown});
 
     const r = f.relative;
     if (r.year != 0 or r.month != 0 or r.day != 0) {
-        if (!fitsYear(day.year)) return error.Invalid;
+        const bad_date = "adding relative date resulted in an invalid date";
+        if (trace) |tr| {
+            if ((r.year != 0 or r.month != 0) and day.day != 15)
+                tr.line("warning: when adding relative months/years, it is recommended to specify the 15th of the months", .{});
+            if (r.day != 0 and start.hour != 12)
+                tr.line("warning: when adding relative days, it is recommended to specify noon", .{});
+        }
+        if (!fitsYear(day.year)) return fail(trace, bad_date, .{});
         // The time of day is the one asked for, even if a clock change moved
         // the weekday step off it.
         var c = start;
-        c.year = 1900 + try addInt(day.year - 1900, r.year);
-        c.month = try addInt(day.month, r.month);
-        c.day = try addInt(day.day, r.day);
+        c.year = 1900 + (addInt(day.year - 1900, r.year) catch return fail(trace, bad_date, .{}));
+        c.month = addInt(day.month, r.month) catch return fail(trace, bad_date, .{});
+        c.day = addInt(day.day, r.day) catch return fail(trace, bad_date, .{});
         t = c.toTime(zone, isdst);
         is_wall = true;
         // The calendar step may not leave the years struct tm holds.
-        if (!fitsYear(tz.localtime(zone, t).year)) return error.Invalid;
+        const tm = tz.localtime(zone, t);
+        if (!fitsYear(tm.year)) return fail(trace, bad_date, .{});
+        shown = .ofTm(tm, f.offset);
+        if (trace) |tr| {
+            tr.line("after date adjustment ({s}{d} years, {s}{d} months, {s}{d} days),", .{
+                plus(r.year), r.year, plus(r.month), r.month, plus(r.day), r.day,
+            });
+            tr.line("    new date/time = '{f}'", .{shown});
+            if (isdst != -1 and @intFromBool(tm.isdst) != @intFromBool(isdst > 0))
+                tr.line("warning: daylight saving time changed after date adjustment", .{});
+            // The month was too short for the day, which spilled into the next.
+            if ((r.year != 0 or r.month != 0) and r.day == 0 and tm.mday != day.day) {
+                tr.line("warning: month/year adjustment resulted in shifted dates:", .{});
+                tr.line("     adjusted Y M D: {d} {f} {f}", .{ c.year, Padded{ .value = c.month + 1 }, Padded{ .value = c.day } });
+                tr.line("   normalized Y M D: {d} {f} {f}", .{ tm.year, Padded{ .value = tm.mon }, Padded{ .value = tm.mday } });
+            }
+        }
     }
 
+    // The kind of time of the wall clock, before an offset moves the instant.
+    const wall_isdst = if (trace != null) zone.at(t).isdst else false;
     if (f.offset) |minutes| if (is_wall) {
         // Read the same wall clock at the given offset instead.
         try addTime(&t, @as(i64, zone.at(t).utoff) - @as(i64, minutes) * 60, 1);
     };
+    if (trace) |tr| tr.line("'{f}' = {d} epoch-seconds", .{ shown, t });
 
-    try addTime(&t, r.hour, 3600);
-    try addTime(&t, r.minute, 60);
-    try addTime(&t, r.second, 1);
+    const bad_time = "adding relative time caused an overflow";
+    addTime(&t, r.hour, 3600) catch return fail(trace, bad_time, .{});
+    addTime(&t, r.minute, 60) catch return fail(trace, bad_time, .{});
+    addTime(&t, r.second, 1) catch return fail(trace, bad_time, .{});
     nanos +|= r.nanos;
-    try addTime(&t, @divFloor(nanos, ns_per_s), 1);
+    addTime(&t, @divFloor(nanos, ns_per_s), 1) catch return fail(trace, bad_time, .{});
+    if (trace) |tr| if (r.hour != 0 or r.minute != 0 or r.second != 0 or r.nanos != 0) {
+        tr.line("after time adjustment ({s}{d} hours, {s}{d} minutes, {s}{d} seconds, {s}{d} ns),", .{
+            plus(r.hour),   r.hour,   plus(r.minute), r.minute,
+            plus(r.second), r.second, plus(r.nanos),  r.nanos,
+        });
+        tr.line("    new time = {d} epoch-seconds", .{t});
+        if (wall_isdst != zone.at(t).isdst)
+            tr.line("warning: daylight saving time changed after time adjustment", .{});
+    };
     return .{ .sec = t, .nsec = @intCast(@mod(nanos, ns_per_s)) };
+}
+
+/// The sign C's "%+d" writes before a number that is not negative.
+fn plus(value: i64) []const u8 {
+    return if (value < 0) "" else "+";
 }
 
 // ---------------------------------------------------------------- entry point
@@ -1093,23 +1445,72 @@ fn zonePrefix(text: []const u8) ?ZonePrefix {
     return null;
 }
 
-fn parseIn(zone: *const tz.Zone, text: []const u8, now: Timespec) ?Timespec {
+fn parseIn(zone: *const tz.Zone, text: []const u8, now: Timespec, trace: ?*Trace) ?Timespec {
     // No NUL is allowed; the scanner alone would skip one inside a comment.
     if (std.mem.indexOfScalar(u8, text, 0) != null) return null;
     const locals = LocalNames.collect(zone, now.sec);
-    var p: Parser = .{ .scanner = .{ .text = text, .locals = &locals } };
+    var p: Parser = .{ .scanner = .{ .text = text, .locals = &locals, .trace = trace }, .trace = trace };
+    if (trace != null) p.ref_year = tz.localtime(zone, now.sec).year;
     // A blank string is midnight today, as if it were the hour "0". Comments
     // or stray signs alone are not the same: they leave the time unspecified.
-    if (std.mem.trimStart(u8, text, &std.ascii.whitespace).len == 0) p.f.time = .{ .hour = 0 };
-    const absolute = p.run() catch return null;
-    return absolute orelse resolve(&p.f, zone, now) catch null;
+    if (std.mem.trimStart(u8, text, &std.ascii.whitespace).len == 0) {
+        p.setTime(.{ .hour = 0 });
+        p.reportItem("number", false, true, null);
+    }
+    const absolute = p.run() catch {
+        if (trace) |t| syntaxError(t, &p);
+        return null;
+    };
+    if (trace) |t| {
+        const f = &p.f;
+        if (absolute != null) {
+            t.line("input timezone: '@timespec' - always UTC", .{});
+        } else if (f.offset) |minutes| {
+            t.line("input timezone: parsed date/time string ({f})", .{Offset{ .seconds = @as(i64, minutes) * 60 }});
+        } else t.inputZone(if (f.local_isdst) |d| d > 0 else false);
+    }
+    if (p.f.repeated()) {
+        const t = trace orelse return null;
+        if (p.f.times > 1) t.line("error: seen multiple time parts", .{});
+        if (p.f.dates > 1) t.line("error: seen multiple date parts", .{});
+        if (p.f.days > 1) t.line("error: seen multiple days parts", .{});
+        if (p.f.zones + p.f.local_zones + p.f.letters_j > 1) t.line("error: seen multiple time-zone parts", .{});
+        return null;
+    }
+    const result = absolute orelse resolve(&p.f, zone, now, trace) catch return null;
+    if (trace) |t| t.final(zone, result.sec, result.nsec);
+    return result;
+}
+
+/// Say that the string is not made of date items, and from where on it was not
+/// read.
+fn syntaxError(t: *Trace, p: *const Parser) void {
+    const text = p.scanner.text;
+    const from = p.scanner.overflow_at orelse p.taken_end;
+    if (from >= text.len and (!t.batch or p.at_end)) return t.line("error: parsing failed", .{});
+    // The newline of a batch line is part of what GNU was reading.
+    const newline: []const u8 = if (t.batch) "\n" else "";
+    t.line("error: parsing failed, stopped at '{s}{s}'", .{ text[@min(from, text.len)..], newline });
 }
 
 /// Parse `text` relative to `now` in `zone_default`. Returns null for an
 /// invalid date. A `TZ="..."` prefix in the text loads the zone it names, for
 /// which `gpa` and `io` are used.
 pub fn parse(gpa: std.mem.Allocator, io: Io, text_in: []const u8, now: Timespec, zone_default: *const tz.Zone) ?Timespec {
-    const prefix = zonePrefix(text_in) orelse return parseIn(zone_default, text_in, now);
+    return parseTraced(gpa, io, text_in, now, zone_default, null);
+}
+
+/// `parse`, also writing to `trace` how the string was read (`date --debug`).
+pub fn parseTraced(
+    gpa: std.mem.Allocator,
+    io: Io,
+    text_in: []const u8,
+    now: Timespec,
+    zone_default: *const tz.Zone,
+    trace: ?*Trace,
+) ?Timespec {
+    if (trace) |t| t.tz_string = null;
+    const prefix = zonePrefix(text_in) orelse return parseIn(zone_default, text_in, now, trace);
 
     const rule = gpa.alloc(u8, prefix.quoted.len) catch return null;
     defer gpa.free(rule);
@@ -1122,7 +1523,11 @@ pub fn parse(gpa: std.mem.Allocator, io: Io, text_in: []const u8, now: Timespec,
     }
     var zone = tz.load(gpa, io, rule[0..n]);
     defer zone.deinit();
-    return parseIn(&zone, prefix.rest, now);
+    if (trace) |t| t.tz_string = rule[0..n];
+    defer if (trace) |t| {
+        t.tz_string = null;
+    };
+    return parseIn(&zone, prefix.rest, now, trace);
 }
 
 // --------------------------------------------------------------------- tests

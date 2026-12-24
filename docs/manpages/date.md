@@ -54,7 +54,7 @@ Setting the clock (**-s**, or the positional `MMDDhhmm` form) requires privilege
 : Use Coordinated Universal Time: for printing, ignore TZ and /etc/localtime; for setting, interpret the new time as UTC.
 
 --debug
-: Accepted for compatibility and ignored (GNU prints a parse trace).
+: Explain on standard error, as GNU date does, how each date string was read and resolved: one line for each item found (`date: parsed date part: ...`), the zone the string was read in, the values taken from the current time, each step of a relative item, the result (`date: final: ...`), and, before each date printed, the output format. For a string that is not a date the trace says where reading stopped (`unknown word`, `parsing failed`), which kind of part was given twice, or which fields had to move for the time to exist. Warnings mark readings that are easy to get wrong, such as a relative month from a day other than the 15th. The trace does not change the output or the exit status, and there is none for **-r**, **--resolution** or the `MMDDhhmm` operand. With `--json` the output format line is left out. The text is always English.
 
 **-d**, **-f**, **-r** and **--resolution** are mutually exclusive: "the options to specify dates for printing are mutually exclusive". None of them can be combined with **-s**: "the options to print and set the time may not be used together".
 
@@ -283,7 +283,7 @@ date: cannot set date: Operation not permitted
 
 # COMPATIBILITY NOTES
 
-Output and input parsing are checked against GNU date 9.7 in the C locale (3755 differential cases). `--json` is an extension.
+Output and input parsing are checked against GNU date 9.7 in the C locale (4420 differential cases). `--json` is an extension.
 
 # COMPATIBILITY
 
@@ -293,7 +293,7 @@ See docs/compatibility/date.md for details.
 
 # LIMITATIONS
 
-- `--debug` is accepted and ignored (GNU prints the parse trace to standard error).
+- The `--debug` trace differs from GNU's where GNU names a line of its own source (`error: parse-datetime.y:N`, for a relative count too large to apply; ours says `adding relative date resulted in an invalid date`), in where `parsing failed, stopped at` begins for some strings that are not dates, and in the ASCII quotes around the output format in UTF-8 locales.
 - Leap seconds are not modelled.
 - Date strings that still differ from GNU: a relative step that lands in the whole day a zone skipped (Pacific/Apia, `2011-12-31 12:00 yesterday`) gives the day after GNU's; enormous minute counts near a clock change can differ by the hour.
 - A TZ rule string with a zone name over 12 characters is cut to 12; one with an unfinished `M` date (`ABC1DEF,M3`) has no daylight time here.
