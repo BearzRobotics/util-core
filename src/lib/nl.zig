@@ -96,7 +96,10 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
     var section: enum { header, body, footer } = .body;
     var number: i64 = cfg.start;
     var blank_run: u64 = 0;
-    for (inputs) |in| {
+    // The number after the last one printed does not fit: an error only if
+    // another line is to be numbered.
+    var overflowed = false;
+    all: for (inputs) |in| {
         const name = in.name orelse "-";
         const opened = in.open(env.io) catch |e| {
             observer.emit(.{ .name = name, .err = e });
@@ -114,7 +117,10 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
         }) |line| {
             if (cfg.delimiter.len > 0 and (std.mem.eql(u8, line.text, d3.items) or std.mem.eql(u8, line.text, d2.items) or std.mem.eql(u8, line.text, cfg.delimiter))) {
                 section = if (line.text.len == d3.items.len) .header else if (line.text.len == d2.items.len) .body else .footer;
-                if (cfg.renumber) number = cfg.start;
+                if (cfg.renumber) {
+                    number = cfg.start;
+                    overflowed = false;
+                }
                 // The count of blank lines runs on across sections, as in GNU.
                 out.writeByte('\n');
                 continue;
@@ -148,8 +154,16 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
                 },
             }
             if (numbered) {
+                if (overflowed) {
+                    out.flush();
+                    observer.emit(.{ .name = name, .err = error.LineNumberOverflow });
+                    result.failed = true;
+                    break :all;
+                }
                 writeNumber(&out, number, cfg);
-                number +%= cfg.increment;
+                const next, const carry = @addWithOverflow(number, cfg.increment);
+                number = next;
+                overflowed = carry != 0;
                 out.write(cfg.separator);
             } else {
                 var pad: usize = cfg.width + cfg.separator.len;

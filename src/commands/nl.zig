@@ -140,7 +140,9 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: nl.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    if (ev.err == error.LineNumberOverflow) return cli.warn(ctx.*, "line number overflow", .{});
+    if (ev.err == error.OutOfMemory) return cli.warn(ctx.*, "memory exhausted", .{});
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err) });
 }
 
 const Patterns = struct {
@@ -188,8 +190,8 @@ fn parseStyle(ctx: cli.Context, val: []const u8, what: []const u8, style: *nl.St
 }
 
 fn parseInt(ctx: cli.Context, val: []const u8, what: []const u8) ?i64 {
-    return numparse.parseInt(i64, val, 10) catch {
-        cli.warn(ctx, "invalid {s}: '{s}'", .{ what, val });
+    return numparse.parseInt(i64, val, 10) catch |e| {
+        cli.warn(ctx, "invalid {s}: '{s}'{s}", .{ what, val, if (e == error.Overflow) ": Value too large for defined data type" else "" });
         return null;
     };
 }
@@ -206,7 +208,8 @@ fn setOption(ctx: cli.Context, cfg: *nl.Options, patterns: *Patterns, letter: u8
         'i' => cfg.increment = parseInt(ctx, val, "line number increment") orelse return false,
         'v' => cfg.start = parseInt(ctx, val, "starting line number") orelse return false,
         'l' => {
-            const v = numparse.parseInt(u64, val, 10) catch {
+            // A group too large to be counted is one that is never filled.
+            const v = numparse.parseInt(u64, val, 10) catch |e| if (e == error.Overflow and val[0] != '-') std.math.maxInt(u64) else {
                 cli.warn(ctx, "invalid line number of blank lines: '{s}'{s}", .{ val, rangeSuffix(val) });
                 return false;
             };
@@ -219,6 +222,10 @@ fn setOption(ctx: cli.Context, cfg: *nl.Options, patterns: *Patterns, letter: u8
             };
             if (v == 0) {
                 cli.warn(ctx, "invalid line number field width: '{s}': Numerical result out of range", .{val});
+                return false;
+            }
+            if (v > std.math.maxInt(i32)) {
+                cli.warn(ctx, "invalid line number field width: '{s}': Value too large for defined data type", .{val});
                 return false;
             }
             cfg.width = v;
@@ -243,7 +250,7 @@ fn rangeSuffix(val: []const u8) []const u8 {
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
