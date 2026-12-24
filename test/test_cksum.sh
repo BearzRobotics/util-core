@@ -133,4 +133,40 @@ for al in md5 sha1 sha256 sha512 blake2b sm3 crc crc32b; do
         run_cmp "$al $f"             -a $al "$f"
     done
 done
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'cksum "no such"' 'cksum "no such"'
+run_shell_cmp 'cksum "a'\''b"' 'cksum "a'\''b"'
+run_shell_cmp 'cksum "$(printf '\''x\ny'\'')"' 'cksum "$(printf '\''x\ny'\'')"'
+run_shell_cmp 'cksum <&-' 'cksum <&-'
+run_shell_cmp 'cksum f >/dev/full' 'cksum f >/dev/full'
+run_shell_cmp 'cksum f >&-' 'cksum f >&-'
+run_shell_cmp 'cksum -a md5 --binary f' 'cksum -a md5 --binary f'
+run_shell_cmp 'cksum --untagged --text -a md5 f' 'cksum --untagged --text -a md5 f'
+run_shell_cmp 'cksum --text -a md5 f' 'cksum --text -a md5 f'
+run_shell_cmp 'cksum --tag -t -a md5 f' 'cksum --tag -t -a md5 f'
+run_shell_cmp 'cksum --tag -c f' 'cksum --tag -c f'
+run_shell_cmp 'cksum -c -b f' 'cksum -c -b f'
+run_shell_cmp 'cksum -a md5 -b --untagged f' 'cksum -a md5 -b --untagged f'
+
 print_summary
