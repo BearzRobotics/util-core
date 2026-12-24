@@ -60,7 +60,7 @@ WANT="1 yes: standard output: Broken pipe"; ended "yes stops" true yes
 WANT="4 sed: couldn't write 1 item to stdout: Broken pipe"; ended "sed says why" yes sed p
 # tee says nothing about a closed pipe unless --output-error asks.
 WANT="0 "; ended "tee is quiet" yes tee
-WANT="1 tee: standard output: Broken pipe"; ended "tee --output-error=warn" yes tee --output-error=warn
+WANT="1 tee: 'standard output': Broken pipe"; ended "tee --output-error=warn" yes tee --output-error=warn
 
 # join over more equal keys than are worth reading once the output is gone.
 awk 'BEGIN { for (i = 0; i < 100000; i++) print "k " i }' > "$TEST_TMP/keys"
