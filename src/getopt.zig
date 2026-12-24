@@ -209,7 +209,11 @@ pub const Parser = struct {
             var buf: [512]u8 = undefined;
             var n: usize = 0;
             for ([_][]const Long{ p.longs, &builtin }) |table| for (table) |l| {
-                if (std.mem.startsWith(u8, l.name, name) and !(gnu_hit and l.id >= p.ext_min)) {
+                // As glibc, another spelling of the first candidate (cp's
+                // --path for --parents) is not listed again.
+                const first = found.?;
+                const alias = l.id == first.id and l.arg == first.arg and !std.mem.eql(u8, l.name, first.name);
+                if (std.mem.startsWith(u8, l.name, name) and !alias and !(gnu_hit and l.id >= p.ext_min)) {
                     const piece = std.fmt.bufPrint(buf[n..], " '--{s}'", .{l.name}) catch break;
                     n += piece.len;
                 }

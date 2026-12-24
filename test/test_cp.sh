@@ -538,4 +538,6 @@ else
     skip_test "cp of a sysfs file (no sysfs)"
 fi
 /usr/bin/rm -rf "$d"
+run_tree "--p leaves out the --path alias"  ':' --p
+
 cd /; print_summary
