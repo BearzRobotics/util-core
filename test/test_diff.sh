@@ -264,5 +264,12 @@ if [ ! -r "$TEST_TMP/q2" ]; then
 fi
 chmod 600 "$TEST_TMP/q2"
 
+# --no-dereference: a link is a kind of its own (issue 7, H26).
+printf 'a\n' > nf; ln -s nf nl; ln -s nowhere ndang; mkdir nd1 nd2
+ln -s ../nf nd1/a; cp nf nd2/a; ln -s ../nf nd1/c
+for args in "nl nf" "nf nl" "ndang nf" "-q nl nf" "-s nl nl" "nl ndang" "-N nl nofile" "-N nofile nl" "nl nd2" "-r nd1 nd2" "-rN nd1 nd2" "-rN nd2 nd1" "- nl"; do
+    eval run_cmp \"no-dereference $args\" --no-dereference $args
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

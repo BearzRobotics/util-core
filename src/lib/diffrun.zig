@@ -318,7 +318,15 @@ const Driver = struct {
             } else try d.commonSubdirectory(dn, disp);
             return;
         }
-        if (is_dir[0] or is_dir[1] or (nested and infos[0].exists and infos[1].exists and infos[0].kind != infos[1].kind)) {
+        const links = [2]bool{ infos[0].kind == .sym_link, infos[1].kind == .sym_link };
+        // With --no-dereference a link has nothing to be compared with when
+        // the other side is missing, -N or not.
+        if (only) |ex| if (links[ex]) {
+            const gone = 1 - ex;
+            if (nested or ex == 0) return d.fileError(real[gone], error.FileNotFound);
+            return d.fileError(real[ex], error.SymLinkLoop);
+        };
+        if (is_dir[0] or is_dir[1] or ((nested or links[0] or links[1]) and infos[0].exists and infos[1].exists and infos[0].kind != infos[1].kind)) {
             try d.typeMismatch(dn, infos);
             d.raise(1);
             return;
