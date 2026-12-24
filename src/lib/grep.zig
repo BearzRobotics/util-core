@@ -464,6 +464,9 @@ const Staged = struct {
     /// The translation without the -w / -x wrapping.
     body: []const u8,
     flags: posixre.Flags = .{},
+    /// Where matches are shown from another reading of the pattern than the
+    /// one lines are selected by; null there means none are shown.
+    shown: ?[]const u8 = null,
 };
 
 /// One compiled pattern with its search state.
@@ -473,8 +476,15 @@ const Pat = struct {
     finder: posixre.Finder,
     /// The byte-wise fallback of -P was not needed.
     native: bool = false,
+    /// For -o and colour, where those read the pattern differently.
+    shown: ?struct { re: regex.Regex, finder: posixre.Finder } = null,
+    hidden: bool = false,
 
     fn destroy(p: *Pat, gpa: Allocator) void {
+        if (p.shown) |*x| {
+            x.finder.deinit();
+            x.re.deinit(gpa);
+        }
         p.finder.deinit();
         if (p.longest) |*l| l.deinit(gpa);
         p.re.deinit(gpa);
@@ -514,6 +524,15 @@ fn wrapping(arena: Allocator, o: Options) Allocator.Error!Wrap {
     try unicode.appendSetRegex(arena, &after, &set);
     try after.append(arena, ')');
     return .{ .before = before.items, .after = after.items };
+}
+
+fn compiles(gpa: Allocator, body: []const u8) Allocator.Error!bool {
+    var re = regex.Regex.compile(gpa, body, .{ .limits = posixre.big_limits }, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    re.deinit(gpa);
+    return true;
 }
 
 /// Where the bracket expression opened at `i` ends (past its `]`), in a Perl
@@ -745,6 +764,8 @@ pub const Matcher = struct {
     /// Every pattern is a fixed string, so match positions come from
     /// `table` too.
     literal_only: bool = false,
+    /// Some pattern has a `shown` of its own.
+    two_readings: bool = false,
     wrap: Wrap = .{},
     /// How a doubtful pre-filter has been doing: hits, and bytes passed over.
     scan_hits: u32 = 0,
@@ -789,7 +810,19 @@ pub const Matcher = struct {
                         diag.kind = .bare_class;
                         return error.BadPattern;
                     }
-                    if (st.flags.leading_op != 0) observer.emit(.{ .leading_operator = st.flags.leading_op });
+                    // No warnings about a pattern that is about to be refused.
+                    if (st.flags.leading_op != 0 and try compiles(m.gpa, st.body)) {
+                        observer.emit(.{ .leading_operator = st.flags.leading_op });
+                        for (st.flags.more_ops) |op| if (op != 0) observer.emit(.{ .leading_operator = op });
+                    }
+                    if (st.flags.reads_twice) {
+                        m.two_readings = true;
+                        var other: posixre.Flags = .{};
+                        st.shown = posixre.translateFlags(arena, pattern, ere, .{ .utf8 = o.utf8, .icase = o.icase, .lenient_brace = true, .glibc_brace = true }, &other) catch |e| switch (e) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            error.BadPattern => null,
+                        };
+                    }
                 },
                 .fixed => st.body = try fixedSource(arena, pattern, o),
                 .perl => if (o.utf8) {
@@ -884,6 +917,16 @@ pub const Matcher = struct {
         p.* = .{ .re = re, .longest = longest, .finder = undefined, .native = native };
         p.finder = try posixre.Finder.initParts(gpa, &p.re, if (p.longest) |*l| l else null);
         errdefer p.finder.deinit();
+        if (st.flags.reads_twice) {
+            p.hidden = true;
+            if (st.shown) |body| {
+                const other = try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, body, m.wrap.after });
+                if (regex.Regex.compile(gpa, other, .{ .ignore_case = o.icase, .limits = posixre.big_limits }, null)) |r| {
+                    p.shown = .{ .re = r, .finder = undefined };
+                    p.shown.?.finder = try posixre.Finder.initParts(gpa, &p.shown.?.re, null);
+                } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+            }
+        }
         try m.pats.append(gpa, p);
     }
 
@@ -1345,7 +1388,8 @@ pub const Matcher = struct {
     }
 
     fn findOne(m: *Matcher, p: *Pat, line: []const u8, from: usize) ?regex.Match {
-        return p.finder.find(line, from) catch {
+        const finder = if (p.shown) |*x| &x.finder else if (p.hidden) return null else &p.finder;
+        return finder.find(line, from) catch {
             m.limit_hits += 1;
             return null;
         };
@@ -1360,11 +1404,11 @@ pub const Matcher = struct {
             return best;
         }
         // One literal is found faster by itself than through the table.
-        if (m.lit_decides) switch (m.lit_mode) {
+        if (m.lit_decides and !m.two_readings) switch (m.lit_mode) {
             .none, .word, .line => return m.litFind(line, from),
             .start, .end, .both => {},
         };
-        if (m.literal_only) return m.table.find(line, from, m.mode(), m.utf8);
+        if (m.literal_only and !m.two_readings) return m.table.find(line, from, m.mode(), m.utf8);
         if (!m.ensure()) return null;
         for (m.pats.items) |p| {
             const found = m.findOne(p, line, from) orelse continue;

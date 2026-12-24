@@ -471,4 +471,17 @@ for pattern in 'a{}' 'a{,}' 'a{1,2,3}' 'a{x}'; do
     CMP_STDIN="$TEST_TMP/bre" run_cmp "extended $pattern" -E "$pattern"
 done
 
+# GNU differential audit (issues #4 H3 and #5).
+printf 'a\n*\na*\nac\nbc\n{2}\n{a\n+\n^x\na]\n{}\n' > "$TEST_TMP/a5"
+g5() { CMP_STDIN="$TEST_TMP/a5" run_cmp "audit: $*" "$@"; }
+for pattern in '\b*' '\b\{2\}' '\b\{' 'a\b*' 'a\b\+' '\b\+' '\b^*' '^^' '\(\{' 'a\b\{' 'a[' '+[' '\1' '\{.[a'; do
+    g5 -e "$pattern"
+    g5 -o -e "$pattern"
+done
+for pattern in '{,}a' '{2}c|{2}a' '^*a' '{' '{a' '{}' '|[]a]\>\]' '\b+a' '$*' '+?a' '?*a' '{,}{2}' '+[' '(*)' '^+' 'a^*'; do
+    g5 -E -e "$pattern"
+    g5 -E -o -e "$pattern"
+    g5 -E -n -e "$pattern"
+done
+
 cd /; print_summary
