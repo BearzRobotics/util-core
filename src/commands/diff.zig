@@ -92,6 +92,7 @@ pub fn main(ctx: cli.Context) u8 {
     var style_set = false;
     var context_given: ?usize = null;
     var as_json = false;
+    var palette: ?[]const u8 = null;
     var digits: std.ArrayList(u8) = .empty;
     var excludes: std.ArrayList([]const u8) = .empty;
     var ignores: std.ArrayList([]const u8) = .empty;
@@ -300,13 +301,25 @@ pub fn main(ctx: cli.Context) u8 {
                     if (std.mem.eql(u8, a, "always") or std.mem.eql(u8, a, "yes") or std.mem.eql(u8, a, "force")) opts.color = true else if (std.mem.eql(u8, a, "never") or std.mem.eql(u8, a, "no") or std.mem.eql(u8, a, "none")) opts.color = false else if (std.mem.eql(u8, a, "auto") or std.mem.eql(u8, a, "tty") or std.mem.eql(u8, a, "if-tty")) opts.color = stdoutIsTty(ctx) else return usage(ctx, "invalid color '{s}'", .{a});
                 } else opts.color = stdoutIsTty(ctx);
             },
-            O.palette => parsePalette(&opts.palette, o.arg.?),
+            O.palette => palette = o.arg.?,
             O.json => as_json = true,
             'v', getopt.version_id => return if (cli.printVersion(ctx)) 0 else 2,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 2,
             else => unreachable,
         }
     }
+    // As GNU, the palette is read only for coloured output, and a bad one
+    // turns the colour off.
+    if (opts.color) if (palette) |text| {
+        parsePalette(ctx, arena, &opts.palette, text) catch |e| switch (e) {
+            error.OutOfMemory => return oom(ctx),
+            error.BadPalette => {
+                cli.warn(ctx, "unparsable value for --palette", .{});
+                opts.palette = .{};
+                opts.color = false;
+            },
+        };
+    };
     if (function_default and opts.function_regexp == null) opts.function_regexp = "^[[:alpha:]$_]";
     if (fmt_any) opts.formats = fmt;
     opts.json = as_json;
@@ -402,13 +415,70 @@ fn stdoutIsTty(ctx: cli.Context) bool {
     return Io.File.stdout().isTty(ctx.io) catch false;
 }
 
-fn parsePalette(p: *diff.Palette, text: []const u8) void {
-    var it = std.mem.splitScalar(u8, text, ':');
-    while (it.next()) |item| {
-        const eq = std.mem.indexOfScalar(u8, item, '=') orelse continue;
-        const key = item[0..eq];
-        const val = item[eq + 1 ..];
-        if (std.mem.eql(u8, key, "ad")) p.add = val else if (std.mem.eql(u8, key, "de")) p.delete = val else if (std.mem.eql(u8, key, "hd")) p.header = val else if (std.mem.eql(u8, key, "ln")) p.hunk = val else if (std.mem.eql(u8, key, "cc")) p.context = val;
+/// The LS_COLORS syntax: `xx=value` items separated by colons, with
+/// backslash and caret escapes in the values.
+fn parsePalette(ctx: cli.Context, arena: std.mem.Allocator, p: *diff.Palette, text: []const u8) error{ OutOfMemory, BadPalette }!void {
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] == ':') {
+            i += 1;
+            continue;
+        }
+        if (text.len - i < 3 or text[i + 2] != '=') return error.BadPalette;
+        const key = text[i..][0..2];
+        i += 3;
+        var val: std.ArrayList(u8) = .empty;
+        while (i < text.len and text[i] != ':') {
+            const c = text[i];
+            i += 1;
+            if (c == '^') {
+                if (i >= text.len) return error.BadPalette;
+                const x = text[i];
+                i += 1;
+                if (x >= '@' and x <= '~') try val.append(arena, x & 0x1f) else if (x == '?') try val.append(arena, 0x7f) else return error.BadPalette;
+            } else if (c == '\\') {
+                if (i >= text.len) return error.BadPalette;
+                var x = text[i];
+                i += 1;
+                switch (x) {
+                    '0'...'7' => {
+                        x -= '0';
+                        while (i < text.len and text[i] >= '0' and text[i] <= '7') : (i += 1) x = x *% 8 +% (text[i] - '0');
+                    },
+                    'x', 'X' => {
+                        x = 0;
+                        while (i < text.len and std.ascii.isHex(text[i])) : (i += 1) x = x *% 16 +% (std.fmt.charToDigit(text[i], 16) catch unreachable);
+                    },
+                    'a' => x = 7,
+                    'b' => x = 8,
+                    'e' => x = 27,
+                    'f' => x = 12,
+                    'n' => x = 10,
+                    'r' => x = 13,
+                    't' => x = 9,
+                    'v' => x = 11,
+                    '?' => x = 127,
+                    '_' => x = ' ',
+                    else => {},
+                }
+                try val.append(arena, x);
+            } else try val.append(arena, c);
+        }
+        const Keys = enum { rs, hd, ad, de, ln, lc, rc, ec };
+        const k = std.meta.stringToEnum(Keys, key) orelse {
+            cli.warn(ctx, "unrecognized prefix: {s}", .{key});
+            return error.BadPalette;
+        };
+        switch (k) {
+            .rs => p.reset = val.items,
+            .hd => p.header = val.items,
+            .ad => p.add = val.items,
+            .de => p.delete = val.items,
+            .ln => p.hunk = val.items,
+            .lc => p.start = val.items,
+            .rc => p.end = val.items,
+            .ec => {},
+        }
     }
 }
 

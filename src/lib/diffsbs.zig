@@ -145,8 +145,17 @@ pub fn printSideBySide(p: anytype, items: anytype) !void {
             i += 1;
             j += 1;
         }) try row(p.w, o, p.c.a.raw(@intCast(i)), '|', p.c.b.raw(@intCast(j)));
-        while (i <= an.last0) : (i += 1) try row(p.w, o, p.c.a.raw(@intCast(i)), '<', null);
-        while (j <= an.last1) : (j += 1) try row(p.w, o, null, '>', p.c.b.raw(@intCast(j)));
+        // Lines of one side only are coloured; the colour ends after the row.
+        while (i <= an.last0) : (i += 1) {
+            try p.colorStart(o.palette.delete);
+            try row(p.w, o, p.c.a.raw(@intCast(i)), '<', null);
+            try p.colorEnd();
+        }
+        while (j <= an.last1) : (j += 1) {
+            try p.colorStart(o.palette.add);
+            try row(p.w, o, null, '>', p.c.b.raw(@intCast(j)));
+            try p.colorEnd();
+        }
         next0 = @intCast(an.last0 + 1);
         next1 = @intCast(an.last1 + 1);
     }
