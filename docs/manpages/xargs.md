@@ -123,7 +123,7 @@ If input is empty and -r is given, the status is 0. xargs itself stops at the fi
 
 # ENVIRONMENT
 
-The environment of xargs is passed unchanged to the commands, plus VAR when `--process-slot-var=VAR` is given. PATH is used to find COMMAND. The size of the environment counts against the command-line limit (it is shown by `--show-limits`). Locale variables are ignored; behaviour is that of the C locale.
+The environment of xargs is passed unchanged to the commands, plus VAR when `--process-slot-var=VAR` is given. PATH is used to find COMMAND. The size of the environment counts against the command-line limit (it is shown by `--show-limits`). Messages are in English and input is read as bytes; the locale only decides whether `-t` and `-p` show a UTF-8 character as it is or escaped.
 
 # FILES
 
