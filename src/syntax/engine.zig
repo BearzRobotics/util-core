@@ -701,8 +701,7 @@ test "a pop pattern refers to the match that pushed the context" {
         \\    - match: '^\1$'
         \\      scope: end
         \\      pop: true
-    }, "<<a.b\naxb\na.b\nz\n",
-        "[<<a.b|s][\n|s str][axb\n|s str][a.b|s end][\n|s][z\n|s]");
+    }, "<<a.b\naxb\na.b\nz\n", "[<<a.b|s][\n|s str][axb\n|s str][a.b|s end][\n|s][z\n|s]");
 }
 
 test "embed: the escape cuts the line and leaves every embedded context" {
@@ -728,8 +727,7 @@ test "embed: the escape cuts the line and leaves every embedded context" {
         \\      escape: '\}\1'
         \\      escape_captures:
         \\        0: esc
-    }, "ab{ x \"q}ab z\n",
-        "[ab{|outer][ |outer emb][x|outer emb x][ |outer emb][\"|outer emb str][q|outer emb str][}ab|outer esc][ z\n|outer]");
+    }, "ab{ x \"q}ab z\n", "[ab{|outer][ |outer emb][x|outer emb x][ |outer emb][\"|outer emb str][q|outer emb str][}ab|outer esc][ z\n|outer]");
 }
 
 test "clear_scopes, pop with push, and set in both versions" {
@@ -797,7 +795,8 @@ test "extends with meta_prepend, and apply_prototype" {
         \\      scope: z
     ;
     // The child's variable changes what the parent's rule matches.
-    try expectHighlight(&.{ base,
+    try expectHighlight(&.{
+        base,
         \\scope: child
         \\extends: Packages/X/g0.sublime-syntax
         \\variables:
@@ -808,7 +807,8 @@ test "extends with meta_prepend, and apply_prototype" {
         \\    - match: 'z'
         \\      scope: mine
     }, "bbz#aa\n", "[bb|child w][z|child mine][#|child hash][aa\n|child]");
-    try expectHighlight(&.{ base,
+    try expectHighlight(&.{
+        base,
         \\scope: inc
         \\contexts:
         \\  main:
