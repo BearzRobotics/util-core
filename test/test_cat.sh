@@ -188,6 +188,57 @@ printf 'q = "SELECT a FROM t"\n' > "$B/a.py"
 has "SQL in a string" a.py '{35}SELECT{0}'
 rm -rf "$B"
 
+printf "\n[ line ranges, highlighted lines, character widths ]\n"
+V="$(mktemp -d)"
+seq 1 9 > "$V/n"
+view() { ours --decorations=always --color=never --style=numbers "$@"; }
+check_view() { # NAME EXPECTED ARGS...
+    name="$1"; expected="$2"; shift 2
+    actual=$(view "$@" 2>&1)
+    if [ "$expected" = "$actual" ]; then PASS=$((PASS + 1)); printf "PASS %s\n" "$name"
+    else FAIL=$((FAIL + 1)); printf "FAIL %s: %s\n" "$name" "$actual"; fi
+}
+check_view "-r N:M" "   3 3
+   4 4" -r 3:4 "$V/n"
+check_view "-r several, -rN, --line-range=" "   1 1
+   5 5
+   9 9" -r1 --line-range=5 -r 9: "$V/n"
+check_view "-r last lines" "   8 8
+   9 9" -r -2: "$V/n"
+check_view "-r N::C and N:+K" "   2 2
+   3 3
+   4 4
+   7 7
+   8 8" -r 3::1 -r 7:+1 "$V/n"
+actual=$(seq 1 9 | view --line-range -1:)
+[ "$actual" = "   9 9" ] && { PASS=$((PASS+1)); echo "PASS -r last line of a pipe"; } || { FAIL=$((FAIL+1)); echo "FAIL -r last line of a pipe"; }
+check_view "-r bad value" "cat: invalid argument '4:3' for '--line-range'" -r 4:3 "$V/n"
+check_view "-H bad value" "cat: invalid argument '-2:' for '--highlight-line'" -H -2: "$V/n"
+[ "$(ours -r 2:3 "$V/n")" = "$(sed -n 2,3p "$V/n")" ] && { PASS=$((PASS+1)); echo "PASS -r in a pipe"; } || { FAIL=$((FAIL+1)); echo "FAIL -r in a pipe"; }
+[ "$(ours -n -r 2:3 "$V/n")" = "$(sed -n 2,3p "$V/n" | gnu -n)" ] && { PASS=$((PASS+1)); echo "PASS -r then -n"; } || { FAIL=$((FAIL+1)); echo "FAIL -r then -n"; }
+# Endless input ends once the range is done, and the tail holds only so much.
+actual=$( (ulimit -v 1000000; timeout 20 sh -c 'yes | "$0" -r 2:3' "$BIN_DIR/cat") )
+[ "$actual" = "y
+y" ] && { PASS=$((PASS+1)); echo "PASS -r stops reading"; } || { FAIL=$((FAIL+1)); echo "FAIL -r stops reading"; }
+actual=$( (ulimit -v 1000000; timeout 20 sh -c 'head -c 100000000 /dev/zero | "$0" -r -1: 2>&1 >/dev/null' "$BIN_DIR/cat") )
+[ "$actual" = "cat: -: --line-range: the last lines asked for do not fit in 64 MiB" ] && { PASS=$((PASS+1)); echo "PASS -r -N: is bounded"; } || { FAIL=$((FAIL+1)); echo "FAIL -r -N: is bounded: $actual"; }
+# A range after a comment opener is still inside the comment.
+printf '/*\nint\n*/\n' > "$V/c.c"
+actual=$(ours --decorations=always --color=always --theme=ansi -p -r 2 "$V/c.c")
+[ "$actual" = "${ESC}[90mint${ESC}[0m" ] && { PASS=$((PASS+1)); echo "PASS -r keeps the highlighting state"; } || { FAIL=$((FAIL+1)); echo "FAIL -r keeps the highlighting state"; }
+actual=$(ours --decorations=always --color=always --theme=ansi -p -H 2 "$V/c.c" | sed -n 2p)
+[ "$actual" = "${ESC}[4m${ESC}[90mint${ESC}[0m${ESC}[4m${ESC}[0m" ] && { PASS=$((PASS+1)); echo "PASS -H underlines with the ansi theme"; } || { FAIL=$((FAIL+1)); echo "FAIL -H underlines with the ansi theme"; }
+actual=$(COLORTERM=truecolor ours --decorations=always --color=always --theme=night -p -H 1 "$V/n" | head -n 1)
+case $actual in "${ESC}[48;2;47;53;73m1   "*) PASS=$((PASS+1)); echo "PASS -H fills the row with the theme background";; *) FAIL=$((FAIL+1)); echo "FAIL -H background";; esac
+# Width 80: 75 columns of text, so "ab" and 36 wide characters fill 74 of them.
+awk 'BEGIN { s="ab"; for (i = 0; i < 37; i++) s = s "日"; print s }' > "$V/wide"
+actual=$(ours --decorations=always --color=never --style=numbers "$V/wide" | sed -n 2p)
+[ "$actual" = "     日" ] && { PASS=$((PASS+1)); echo "PASS wide characters wrap by their width"; } || { FAIL=$((FAIL+1)); echo "FAIL wide characters wrap: $actual"; }
+awk 'BEGIN { s=""; for (i = 0; i < 76; i++) s = s "é"; print s }' > "$V/acc"
+actual=$(ours --decorations=always --color=never --style=numbers "$V/acc" | sed -n 2p)
+[ "$actual" = "     é" ] && { PASS=$((PASS+1)); echo "PASS a two-byte character is one column"; } || { FAIL=$((FAIL+1)); echo "FAIL two-byte character: $actual"; }
+rm -rf "$V"
+
 printf "\n[ themes and git markers ]\n"
 check_ours "list themes" "ansi	follows the terminal palette
 night	dark

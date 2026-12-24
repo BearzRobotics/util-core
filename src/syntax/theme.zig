@@ -77,6 +77,7 @@ const markup_rules = [_]Rule{
 };
 
 const Palette = struct {
+    line: u24,
     comment: u24,
     string: u24,
     number: u24,
@@ -94,7 +95,7 @@ const Palette = struct {
     invalid_bg: u24,
 };
 
-fn fromPalette(comptime p: Palette) [23]Rule {
+fn fromPalette(comptime p: Palette) [24]Rule {
     return .{
         .{ .prefix = "comment", .fg = hex(p.comment), .italic = true },
         .{ .prefix = "string", .fg = hex(p.string) },
@@ -119,10 +120,12 @@ fn fromPalette(comptime p: Palette) [23]Rule {
         .{ .prefix = "markup.italic", .italic = true },
         .{ .prefix = "markup.underline", .underline = true },
         .{ .prefix = "markup.heading", .fg = hex(p.type), .bold = true },
+        .{ .prefix = "line.highlight", .bg = hex(p.line) },
     };
 }
 
 const night_rules = fromPalette(.{
+    .line = 0x2f3549,
     .comment = 0x6c7a8c, .string = 0x9ece6a, .number = 0xff9e64, .escape = 0x7dcfff,
     .language = 0xbb9af7, .keyword = 0xf7768e, .operator = 0x89ddff, .function = 0x7aa2f7,
     .type = 0xe0af68, .support = 0x2ac3de, .param = 0xffc777, .annotation = 0xe0af68,
@@ -130,6 +133,7 @@ const night_rules = fromPalette(.{
 });
 
 const ember_rules = fromPalette(.{
+    .line = 0x3d352e,
     .comment = 0x8a7f72, .string = 0xb8c47a, .number = 0xe8a15c, .escape = 0x7fc4b8,
     .language = 0xd68fb0, .keyword = 0xe46a5a, .operator = 0xd9a86c, .function = 0xe6c15a,
     .type = 0x8fb4d9, .support = 0x7fc4b8, .param = 0xe8a15c, .annotation = 0xd9a86c,
@@ -137,6 +141,7 @@ const ember_rules = fromPalette(.{
 });
 
 const day_rules = fromPalette(.{
+    .line = 0xe3e8f2,
     .comment = 0x7a8394, .string = 0x2e7d32, .number = 0xb85c00, .escape = 0x00838f,
     .language = 0x7b3fb0, .keyword = 0xc2185b, .operator = 0x00796b, .function = 0x1a5fb4,
     .type = 0x9a6700, .support = 0x00697a, .param = 0x8a4b00, .annotation = 0x9a6700,
@@ -144,6 +149,7 @@ const day_rules = fromPalette(.{
 });
 
 const paper_rules = fromPalette(.{
+    .line = 0xebe4d6,
     .comment = 0x8c8577, .string = 0x5b7a1e, .number = 0xa8531a, .escape = 0x2a7f78,
     .language = 0x8a3f6b, .keyword = 0xa3321f, .operator = 0x7a6420, .function = 0x1f5f8b,
     .type = 0x7a5c14, .support = 0x2a7f78, .param = 0xa8531a, .annotation = 0x7a5c14,
@@ -328,6 +334,13 @@ const no_color: u32 = 0xffff_fffe;
 
 const Rendered = struct { buf: [64]u8 = undefined, len: u8 = 0, done: bool = false };
 
+/// How --highlight-line shows a line.
+pub const Mark = struct {
+    sgr: []const u8,
+    /// A background color, which shows on blanks too.
+    fill: bool,
+};
+
 pub const Theme = struct {
     rules: []const Rule = &default_rules,
     depth: Depth = .ansi16,
@@ -357,6 +370,18 @@ pub const Theme = struct {
         t.depth = depth;
         t.memo.clearRetainingCapacity();
         t.rendered.clearRetainingCapacity();
+    }
+
+    /// The background of the theme's `line.highlight` rule; underlining when
+    /// it has none or the terminal's 16 colors cannot show it faithfully.
+    pub fn lineMark(t: *const Theme, buf: []u8) Mark {
+        if (t.lookup("line.highlight")) |i| {
+            const bg = t.rules[i].bg;
+            if (bg != .default and (bg == .palette or t.depth != .ansi16)) {
+                if (renderSgr(.{ .prefix = "", .bg = bg }, t.depth, buf)) |sgr| return .{ .sgr = sgr, .fill = true };
+            }
+        }
+        return .{ .sgr = "\x1b[4m", .fill = false };
     }
 
     /// Index of the best rule for `name`, or null.

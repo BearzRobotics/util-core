@@ -7,8 +7,7 @@
 //!     option (-A -b -e -E -n -s -t -T -v) is given. Byte-for-byte GNU behaviour.
 //!   * bat view: used when stdout is a terminal (or --decorations=always) and no
 //!     GNU formatting option was given. Header, grid and line numbers, styled
-//!     by --style / --plain. Syntax highlighting, paging and git markers are
-//!     not implemented yet.
+//!     by --style / --plain, with syntax highlighting, paging and git markers.
 //!
 //! With no formatting option the input is copied in large chunks without
 //! inspection. With any of -A -b -e -E -n -s -t -T -v each byte goes through a
@@ -65,6 +64,11 @@ pub fn main(ctx: cli.Context) u8 {
     var syntax_dirs: std.ArrayList([]const u8) = .empty;
     defer syntax_dirs.deinit(ctx.gpa);
 
+    var ranges: std.ArrayList(cat.LineRange) = .empty;
+    defer ranges.deinit(ctx.gpa);
+    var marked: std.ArrayList(cat.LineRange) = .empty;
+    defer marked.deinit(ctx.gpa);
+
     var only_operands = false;
     var i: usize = 0;
     while (i < ctx.args.len) : (i += 1) {
@@ -106,6 +110,12 @@ pub fn main(ctx: cli.Context) u8 {
                 pager_cmd = v;
             } else if (valueOf(ctx.args, &i, "--decorations")) |v| {
                 decorations = parseWhen(v) orelse return badValue(ctx, "--decorations", v);
+            } else if (valueOf(ctx.args, &i, "--line-range")) |v| {
+                const r = cat.LineRange.parse(v) orelse return badValue(ctx, "--line-range", v);
+                ranges.append(ctx.gpa, r) catch return fail(ctx, "out of memory");
+            } else if (valueOf(ctx.args, &i, "--highlight-line")) |v| {
+                const r = markRange(v) orelse return badValue(ctx, "--highlight-line", v);
+                marked.append(ctx.gpa, r) catch return fail(ctx, "out of memory");
             } else if (valueOf(ctx.args, &i, "--language")) |v| {
                 language = v;
             } else if (valueOf(ctx.args, &i, "--syntax-dir")) |v| {
@@ -152,6 +162,21 @@ pub fn main(ctx: cli.Context) u8 {
                         i += 1;
                         language = ctx.args[i];
                     } else return badOption(ctx, a);
+                    j = a.len;
+                },
+                'r', 'H' => |letter| {
+                    // -rN:M or -r N:M, as -l.
+                    const v = if (j + 1 < a.len) a[j + 1 ..] else if (i + 1 < ctx.args.len) value: {
+                        i += 1;
+                        break :value ctx.args[i];
+                    } else return badOption(ctx, a);
+                    if (letter == 'r') {
+                        const r = cat.LineRange.parse(v) orelse return badValue(ctx, "--line-range", v);
+                        ranges.append(ctx.gpa, r) catch return fail(ctx, "out of memory");
+                    } else {
+                        const r = markRange(v) orelse return badValue(ctx, "--highlight-line", v);
+                        marked.append(ctx.gpa, r) catch return fail(ctx, "out of memory");
+                    }
                     j = a.len;
                 },
                 'u' => {}, // unbuffered: output is already written promptly enough; ignored as in GNU
@@ -214,9 +239,11 @@ pub fn main(ctx: cli.Context) u8 {
 
     // Plain style with nothing to highlight is just the raw bytes.
     const highlight_possible = have_session and session.reg.syntaxes.items.len > 0;
-    const bat_view = decorated and (!style.none() or (color_on and highlight_possible));
+    const bat_view = decorated and (!style.none() or (color_on and highlight_possible) or
+        (marked.items.len != 0 and styled_on));
 
     var lib_opts = opts;
+    lib_opts.line_ranges = ranges.items;
     if (bat_view) lib_opts.view = .{
         .style = style,
         .color = color_on,
@@ -224,6 +251,7 @@ pub fn main(ctx: cli.Context) u8 {
         .width = terminalWidth(),
         .session = if (have_session) &session else null,
         .forced = forced,
+        .highlight_lines = marked.items,
     };
 
     var lib_inputs: std.ArrayList(cat.Input) = .empty;
@@ -388,12 +416,20 @@ const Pager = struct {
     }
 };
 
+/// A --highlight-line value: a range counted from the start (where the lines
+/// end is not known when they are drawn).
+fn markRange(text: []const u8) ?cat.LineRange {
+    const r = cat.LineRange.parse(text) orelse return null;
+    return if (r.tail != 0) null else r;
+}
+
 fn report(context: ?*anyopaque, ev: cat.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     var name = cli.quote(ev.name);
     const env: cat.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
     name.utf8 = fu.localeIsUtf8(env);
-    cli.warn(ctx.*, "{f}: {s}", .{ name, cli.errText(ev.err) });
+    const text = if (ev.err == error.LineRangeTooLarge) "--line-range: the last lines asked for do not fit in 64 MiB" else cli.errText(ev.err);
+    cli.warn(ctx.*, "{f}: {s}", .{ name, text });
 }
 
 /// A directory under the user's cat configuration ($XDG_CONFIG_HOME/cat or
@@ -529,13 +565,17 @@ fn help(ctx: cli.Context) u8 {
         "  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB\n\n" ++
         "bat-style view (default on a terminal unless a GNU option above is used):\n" ++
         "  -p, --plain              no header, grid or line numbers\n" ++
-        "      --style=LIST         comma list of: full, plain, header, grid, numbers, changes\n" ++
+        "      --style=LIST         comma list of: full, plain, header, grid, numbers, changes,\n" ++
+        "                           snip, rule\n" ++
         "      --color=WHEN         auto, always or never\n" ++
         "      --decorations=WHEN   auto, always or never (always forces the view in pipes)\n" ++
         "      --paging=WHEN        auto (terminal view), always or never; pages through\n" ++
         "                           $BAT_PAGER, $PAGER or `less -FRX`; with none set, the\n" ++
         "                           built-in pager (see less --help) scrolls while cat writes\n" ++
         "  -P, --no-paging          same as --paging=never\n" ++
+        "  -r, --line-range=N:M     print only these lines (may be repeated): N, N:M, :M,\n" ++
+        "                           N:, N:+K, -K: (the last K), N::C (C around N), N:M:C\n" ++
+        "  -H, --highlight-line=N:M mark these lines (same forms except -K:)\n" ++
         "      --pager=CMD          the pager command (just cat: no paging)\n" ++
         "  -l, --language=NAME      highlight as NAME (language, scope or extension)\n" ++
         "      --syntax-dir=DIR     also load .sublime-syntax grammars from DIR\n" ++
