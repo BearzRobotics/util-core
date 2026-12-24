@@ -24,6 +24,7 @@ const tzmod = @import("../tz.zig");
 const userdb = @import("../userdb.zig");
 const owners = @import("../owners.zig");
 const quotearg = @import("../quotearg.zig");
+const xargs = @import("xargs.zig");
 const fileinfo = @import("../fileinfo.zig");
 const datetime = @import("../datetime.zig");
 const quote = @import("../quote.zig");
@@ -434,8 +435,11 @@ const Exec = struct {
     dir: sys.Handle = sys.invalid_handle,
     dir_id: DirId = .{},
 
-    /// Total argument bytes after which a batch is run.
-    const batch_limit = 100_000;
+    /// The most bytes the words of one command may take, each with its NUL:
+    /// GNU's 128 KiB buffer, or less where the system allows less.
+    fn limit(env: Env) usize {
+        return @min(xargs.systemLimits(env).usable, 131071);
+    }
 };
 
 const DirId = struct {
@@ -2073,6 +2077,12 @@ const State = struct {
         const dir: ?sys.Handle = if (!exec.in_dir) null else if (st.cur.parent) |level| level.fd else st.start_dir;
         if (dir != null and dir.? == sys.invalid_handle) return false;
         if (exec.batched) {
+            // Run what is waiting if this name would not fit beside it.
+            if (exec.batch.items.len > 0) {
+                var size = exec.bytes + 1 + if (exec.in_dir) 2 + baseOf(st.path.items).len else st.path.items.len;
+                for (exec.argv) |arg| size += arg.len + 1;
+                if (size > Exec.limit(st.env)) st.runBatch(exec);
+            }
             const a = exec.batch_arena.allocator();
             const name = if (exec.in_dir) try inDirName(a, st.path.items) else try a.dupe(u8, st.path.items);
             if (dir) |fd| if (exec.batch.items.len == 0) {
@@ -2087,7 +2097,6 @@ const State = struct {
             };
             try exec.batch.append(gpa, name);
             exec.bytes += name.len + 1;
-            if (exec.bytes > Exec.batch_limit) st.runBatch(exec);
             return true;
         }
         var arena: std.heap.ArenaAllocator = .init(gpa);
