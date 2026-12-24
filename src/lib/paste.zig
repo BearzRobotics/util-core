@@ -157,11 +157,12 @@ fn pasteSerial(env: Env, out: *stickyout.Out, sources: []Source, delims: []const
     _ = env;
     for (sources) |*s| {
         if (s.unopened) |e| {
+            // As in GNU, a directory opens and reads as nothing: an empty
+            // line, ended before the message.
+            if (e == error.IsDir) out.writeByte(term);
             out.flush();
             observer.emit(.{ .name = s.name, .err = e });
             status.* = 1;
-            // As in GNU, a directory opens and reads as nothing: an empty line.
-            if (e == error.IsDir) out.writeByte(term);
             continue;
         }
         var k: usize = 0;
