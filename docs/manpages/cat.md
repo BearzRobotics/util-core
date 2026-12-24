@@ -61,7 +61,13 @@ bat view options (terminal use)
 : bat view without header, grid or line numbers.
 
 --style=LIST
-: Comma-separated bat view components: full, plain, header, header-filesize, grid, numbers, changes. The default is bat's: header (file name), grid and line numbers, without the `Size:` line; `full` adds the size. Long lines, and a long file name in the header, wrap at the terminal width under a blank line-number column, as in bat.
+: Comma-separated bat view components: full, plain, header, header-filesize, grid, numbers, changes, snip, rule. The default is bat's: header (file name), grid and line numbers, without the `Size:` line; `full` adds the size; `snip` (part of the default) draws a `8<` line where --line-range leaves lines out; `rule` draws a line between files and has an effect only without `grid`. Long lines, and a long file name in the header, wrap at the terminal width under a blank line-number column, as in bat. Widths are terminal columns of UTF-8 text: a wide (East Asian) character takes two and is never split, a combining mark none; a byte that is not UTF-8 takes one. Tabs go to the next multiple of 4 columns of the line.
+
+-r, --line-range=RANGE
+: Print only these lines of each FILE, counted from 1. May be repeated; a line in any range is printed once, in file order. RANGE is `N` (that line), `N:M`, `:M` (from the start), `N:` (to the end), `N:+K` (N and the K lines after it), `-K:` (the last K lines), `N::C` (C lines either side of N) or `N:M:C` (the range with C lines either side). Zero, an end before the start and anything else are errors: `cat: invalid argument '4:3' for '--line-range'`. Works in pipes too, where only the selected bytes are written; GNU formatting options then apply to the selection, so `cat -n -r 5:6` numbers them 1 and 2 (the view shows 5 and 6). Reading stops after the last wanted line, so `yes | cat -r 1:3` ends. `-K:` keeps the last lines in memory until the input ends: at most 1048576 lines and 64 MiB; if the lines asked for do not fit, cat says so and exits 1. Lines skipped before a range are still read by the highlighter, so a range inside a comment is colored as a comment. Also `-rN:M`. Not in GNU.
+
+-H, --highlight-line=RANGE
+: Mark these lines in the view. Same forms as --line-range except `-K:` (the end is not known when the line is drawn); may be repeated. A built-in color theme paints the line's background across the row (the theme's `line.highlight`); the `ansi` theme, a 16-color terminal with a 24-bit theme, and NO_COLOR underline the text instead. With `--color=never` there is no mark. No effect outside the view. Not in GNU.
 
 --color=WHEN
 : auto (terminal only), always or never. Colors header, grid and numbers. Any other value is an error: `cat: invalid argument 'x' for '--color'` (status 1).
@@ -82,7 +88,7 @@ bat view options (terminal use)
 : Highlight with the grammar NAME: its full name, scope (`source.rust`), the last part of the scope (`rust`) or a file extension (`rs`). Without this option the grammar is chosen from the file name, then from the grammar's first-line pattern. Unknown names are an error. Only used in the bat view with color on.
 
 --syntax-dir=DIR
-: Also load `*.sublime-syntax` files from DIR. May be repeated.
+: Also load `*.sublime-syntax` files from DIR and its subdirectories (Sublime keeps a directory per package), up to four deep; links to directories are not followed. May be repeated. See SYNTAX DEFINITIONS.
 
 --list-languages
 : Print the loaded grammars (name, tab, extensions) and exit.
@@ -175,9 +181,15 @@ PATH
 
 # FILES
 
-`$XDG_CONFIG_HOME/cat/syntaxes` or `~/.config/cat/syntaxes`: Sublime Text `.sublime-syntax` grammars. Your grammars are found before the built-in ones. Grammars are loaded only when a highlighted view is possible (terminal output, color on), so plain use pays nothing.
+`$XDG_CONFIG_HOME/cat/syntaxes` or `~/.config/cat/syntaxes`: Sublime Text `.sublime-syntax` grammars, subdirectories included. Your grammars are found before the built-in ones. Grammars are loaded only when a highlighted view is possible (terminal output, color on), so plain use pays nothing.
 
-`$XDG_CONFIG_HOME/cat/themes/NAME.theme` or `~/.config/cat/themes/NAME.theme`: your themes, one rule per line (`comment = #6c7a8c italic`, `keyword = 5 bold`, `string = #9ece6a on 0`, `extends = night`). Built-in themes: ansi (the terminal's 16 palette colors), night, ember, day, paper. With 24-bit colors the terminal is recognised from `$COLORTERM`, `$WT_SESSION` and similar; otherwise colors are reduced to 256 or 16. `auto` queries the terminal for its background color (OSC 11); terminals that do not answer are treated as dark unless `$COLORFGBG` says otherwise.
+`$XDG_CONFIG_HOME/cat/themes/NAME.theme` or `~/.config/cat/themes/NAME.theme`: your themes, one rule per line (`comment = #6c7a8c italic`, `keyword = 5 bold`, `string = #9ece6a on 0`, `extends = night`; `line.highlight = on #303040` sets the --highlight-line background). Built-in themes: ansi (the terminal's 16 palette colors), night, ember, day, paper. With 24-bit colors the terminal is recognised from `$COLORTERM`, `$WT_SESSION` and similar; otherwise colors are reduced to 256 or 16. `auto` queries the terminal for its background color (OSC 11); terminals that do not answer are treated as dark unless `$COLORFGBG` says otherwise.
+
+# SYNTAX DEFINITIONS
+
+Highlighting uses `.sublime-syntax` files (https://www.sublimetext.com/docs/syntax.html). Supported: variables, contexts, include (with apply_prototype), push, set, pop (also with push), meta_scope, meta_content_scope, clear_scopes, meta_include_prototype, the prototype context, with_prototype, embed with escape, embed_scope and escape_captures, backreferences in pop and escape patterns to the match that pushed the context, extends with meta_prepend and meta_append, version, file_extensions, hidden_file_extensions, first_line_match, and references to other grammars by `scope:` or `Packages/` path. Not supported: branch_point, branch and fail; such a rule is skipped. Patterns are Oniguruma-style. A line that is valid UTF-8 and not pure ASCII is matched as characters, with Unicode `\w`, `\b` and `\p{..}`; other lines are matched as bytes. Limits that keep a hostile file or grammar harmless: lines over 1 MiB are not highlighted, the context stack is 256 deep, a push names at most 16 contexts, and a captured closer is cut at 128 bytes.
+
+The built-in grammars highlight JavaScript and CSS inside HTML, the code in Markdown fences that name a language, and strings that begin like an SQL statement; docs/compatibility/builtin-grammars.md says what they approximate.
 
 # EXAMPLES
 
@@ -227,6 +239,15 @@ Force the bat-style view into a pipe (useful for screenshots and tests):
     -----+---------------------------------------------
        1 | one
 
+Show lines 40 to 60 of a source file, with line 50 marked:
+
+    cat -r 40:60 -H 50 main.zig
+
+The last ten lines, then a line with three lines of context around it:
+
+    cat -r -10: log.txt
+    cat -r 120::3 parser.c
+
 Feed names from `ls --json` instead of operands (no quoting problems with odd file names):
 
     ls --json *.txt | cat --json-in > all.txt
@@ -257,6 +278,15 @@ cat: invalid option -- 'x' / cat: unrecognized option '--bogus'
 
 cat: invalid argument 'X' for '--color' (or '--paging', '--decorations')
 : The value must be auto, always or never.
+
+cat: invalid argument 'X' for '--line-range' (or '--highlight-line')
+: The value is not one of the forms listed under --line-range.
+
+cat: FILE: --line-range: the last lines asked for do not fit in 64 MiB
+: `-K:` asked for more than cat keeps. Use `tail -n K`, or a smaller K. Status 1.
+
+cat: N syntax file(s) could not be loaded
+: A grammar in a syntax directory is not valid YAML or not a grammar. The others are used.
 
 cat: write error: No space left on device
 : Standard output failed (full disk, or `> /dev/full`). Status 1; what was written before may be incomplete.
@@ -290,7 +320,7 @@ See docs/compatibility/cat.md for details.
 
 # LIMITATIONS
 
-- The built-in grammars are our own, basic ones (no embedding, e.g. no JavaScript inside HTML; some heuristics are documented in docs/compatibility/builtin-grammars.md); no tmTheme files. Column counting for wrapping and tabs counts bytes, not UTF-8 characters.
+- The built-in grammars are our own, basic ones; their heuristics are documented in docs/compatibility/builtin-grammars.md. No branch_point/fail in grammars, and no tmTheme theme files.
 - Windows: the console is switched to ANSI escape processing and UTF-8 output before the view is drawn; if that fails, color and style escapes are left off. Verified only under wine and by compiling.
 - Does not detect 'input file is output file'.
 - Short options must be separate or clustered; abbreviated long options are not accepted.

@@ -186,6 +186,12 @@ has "a YAML block scalar" a.yaml '{32}      t: 1{0}'
 has "a YAML block scalar ends at the key column" a.yaml '{36}z{0}'
 printf 'q = "SELECT a FROM t"\n' > "$B/a.py"
 has "SQL in a string" a.py '{35}SELECT{0}'
+# A package directory of the user's, inheriting a built-in grammar.
+mkdir -p "$B/syn/Mine"
+printf 'scope: source.mine\nextends: Packages/TypeScript/typescript.sublime-syntax\nfile_extensions: [mine]\ncontexts:\n  main:\n    - meta_prepend: true\n    - match: zzz\n      scope: keyword.mine\n' > "$B/syn/Mine/mine.sublime-syntax"
+printf 'const zzz\n' > "$B/a.mine"
+actual=$(ours --syntax-dir="$B/syn" --decorations=always --color=always --theme=ansi -p "$B/a.mine" 2>&1)
+[ "$actual" = "${ESC}[35mconst${ESC}[0m ${ESC}[35mzzz${ESC}[0m" ] && { PASS=$((PASS+1)); echo "PASS extends, from a package directory"; } || { FAIL=$((FAIL+1)); echo "FAIL extends, from a package directory: $actual"; }
 rm -rf "$B"
 
 printf "\n[ line ranges, highlighted lines, character widths ]\n"
