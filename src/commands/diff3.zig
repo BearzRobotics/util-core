@@ -269,6 +269,7 @@ pub fn main(ctx: cli.Context) u8 {
     const merged = diff3.merge3(gpa, data[0], data[1], data[2], .{
         .strip_trailing_cr = strip_cr,
         .common_middle = letter != null or merge,
+        .newline_optional = letter != null and !merge,
         .external = if (external) .{ .context = &ext, .func = Ext.run } else null,
     });
     copies.remove();

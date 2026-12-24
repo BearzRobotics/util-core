@@ -124,5 +124,13 @@ for args in '- - y' 'y - -' '- y -' '- - -' '-m - - y' '-e - y -' '-x - y -' '- 
 done
 rm -rf "$I"
 
+# Ed scripts when files differ in a final newline only.
+N=$(mktemp -d); printf 'b\nb' > "$N/x"; printf 'b\nb\nb' > "$N/y"; printf 'b\nb\n' > "$N/z"
+printf 'a\n' > "$N/a"; printf 'b\n' > "$N/b"; printf 'a' > "$N/c"
+for opt in "" -e -E -A -x -X -3 -m "-m -e"; do
+    run_cmp "final newline $opt" $opt "$N/x" "$N/y" "$N/z"
+    run_cmp "final newline, old differs $opt" $opt "$N/a" "$N/b" "$N/c"
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]
