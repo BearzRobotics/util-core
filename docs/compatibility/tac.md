@@ -31,7 +31,6 @@ None.
 - With `-r` every input is read whole into memory. GNU reads in pieces.
 - With `-r`, an alternation takes its longest branch only up to 512 bytes past the first one that matches.
 - A named regular file is read backwards in 64 KiB windows (memory stays proportional to the window and the longest record). Standard input, pipes and size-0 pseudo files are read fully into memory; GNU spools those to a temporary file.
-- Error text for unreadable files follows GNU (`failed to open 'X' for reading`) but read errors mid-file are reported more generically.
 
 ## Tests
 
