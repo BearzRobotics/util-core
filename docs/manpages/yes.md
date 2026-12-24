@@ -124,4 +124,4 @@ true(1), head(1), timeout(1), printf(1), docs/compatibility/yes.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

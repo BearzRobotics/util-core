@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 Closes the differences from GNU listed in the issues (#1 to #10) and the
 compatibility records, and the syntax highlighting gaps of `cat`. Needs
@@ -16,6 +16,13 @@ regex-zig 0.9.0.
 
 ### Commands
 
+- Messages quote by the locale's codeset as GNU's do: ‘ ’ and printable non-ASCII names in UTF-8 locales.
+- `factor`: elliptic-curve factoring; 2^128+1 and products of two 64-bit primes take under a second.
+- `date --debug` writes GNU's parse trace (differences remain for absurdly large dates).
+- `env` accepts an empty variable name; no tool aborts when the environment holds one.
+- `paste` takes lines of any length; `seq` rounds large values as GNU does; `seq`, `printf`, `numfmt` and `sort -g` read numbers of more than 19 digits correctly.
+- `less`: `:e`, `s`, bracket matching and `-P` prompts; `%f`, `%F` and `%x` are now shell-escaped in `#` commands and `LESSEDIT`.
+- `head`, `tail`, `sort`, `sed` write and read errors, and `updatedb --output=DIR`, match GNU.
 - `grep -P` takes PCRE2 syntax as GNU does, rejects what GNU rejects, and takes one pattern (#2, #5).
 - `grep`: `-l`/`-L` override `-c`; directories, context after binary files, `-T`, `-i` with characters sharing a capital, and many diagnostics match GNU (#5).
 - `sed`: `--posix` turns GNU extensions off; escapes such as `\x2e` act as operators; `$`, `a\`, `0r` and error messages match GNU (#4).
@@ -37,6 +44,9 @@ regex-zig 0.9.0.
 
 ### Library (`util_core`)
 
+- `pager.Request` has four new variants (`examine`, `complete`, `save`, `answer`) for an exhaustive `switch`.
+- Added: `datetime.parseTraced`, `lines.LineReader.nextPiece`, `cli.quoteArg`, `cli.quoteMarks`, opt-in `utf8` fields for quoting, `pager.Options.prompts`, `Pager.insertFile`, `ask` and `expandPrompt`.
+- Behaviour: `env.applyAssignments` keeps empty names; `ls`/`stat` `locale` quoting styles give ‘ ’ in UTF-8; the pager has bracket keys and GNU's `-m`/`-M` wording.
 - An exhaustive `switch` needs new cases: `sed.Event.readlink_failed`, `date.Event.time_out_of_range`, `rm.Event.preserve_all`.
 - Additions include `pager.Options.host_commands` and `pager.Request` (programs are run only by hosts that opt in), `cat.LineRange`, `Options.line_ranges` and `View.highlight_lines`.
 - Behaviour: `paste -s` goes on after a bad file, `fmt` streams, `tail` follows FIFOs, `xargs.parseDelimiter` accepts what GNU does.

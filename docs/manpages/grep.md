@@ -701,5 +701,5 @@ egrep(1), fgrep(1), find(1), xargs(1), sed(1), diff(1), docs/compatibility/grep.
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

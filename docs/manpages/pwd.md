@@ -141,4 +141,4 @@ realpath(1), readlink(1), cd(1), env(1), docs/compatibility/pwd.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

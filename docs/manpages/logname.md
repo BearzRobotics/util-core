@@ -113,4 +113,4 @@ whoami(1), users(1), id(1), docs/compatibility/logname.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -450,5 +450,5 @@ df(1), ls(1), find(1), stat(1), sort(1), tree(1), truncate(1), docs/compatibilit
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

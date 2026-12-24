@@ -424,5 +424,5 @@ locate(1), updatedb(8), ls(1), stat(1), du(1), xargs(1), tree(1), test(1), sort(
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

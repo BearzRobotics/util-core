@@ -128,4 +128,4 @@ The page of each command (ls(1), cp(1), grep(1), ...); util-core-library(3) for 
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

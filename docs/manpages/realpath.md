@@ -278,5 +278,5 @@ readlink(1), pwd(1), ln(1), dirname(1), basename(1), pathchk(1), symlink(7), doc
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

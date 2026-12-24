@@ -63,7 +63,7 @@ Exactly one encoding is selected. If several are given the last one wins. With n
 : Print usage to standard output, exit 0.
 
 --version
-: Print `basenc (util-core) 0.6.3` and exit 0.
+: Print `basenc (util-core) 0.7.0` and exit 0.
 
 Option interactions
 
@@ -203,4 +203,4 @@ base64(1), base32(1), docs/compatibility/basenc.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

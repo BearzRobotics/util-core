@@ -125,4 +125,4 @@ dd(1), shred(1), fsync(2), sync(2), syncfs(2), docs/compatibility/sync.md, docs/
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

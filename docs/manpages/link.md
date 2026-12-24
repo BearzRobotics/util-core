@@ -112,4 +112,4 @@ ln(1), unlink(1), cp(1), link(2), docs/compatibility/link.md, docs/architecture.
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

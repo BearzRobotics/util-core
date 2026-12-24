@@ -324,5 +324,5 @@ ls(1), dir(1), dircolors(1), find(1), stat(1), docs/compatibility/vdir.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

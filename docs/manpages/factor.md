@@ -154,4 +154,4 @@ seq(1), expr(1), bc(1), docs/compatibility/factor.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

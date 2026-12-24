@@ -140,4 +140,4 @@ timeout(1), date(1), true(1), usleep(3), docs/compatibility/sleep.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

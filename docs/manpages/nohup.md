@@ -166,4 +166,4 @@ nice(1), timeout(1), env(1), setsid(1), disown(1), signal(7), docs/compatibility
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

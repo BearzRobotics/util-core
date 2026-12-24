@@ -257,5 +257,5 @@ locate(1), find(1), nice(1), locatedb(5), docs/compatibility/updatedb.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

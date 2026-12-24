@@ -177,4 +177,4 @@ util-core(1), docs/architecture.md, docs/decisions/0004-library-first-architectu
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -222,4 +222,4 @@ sleep(1), nice(1), nohup(1), kill(1), signal(7), docs/compatibility/timeout.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

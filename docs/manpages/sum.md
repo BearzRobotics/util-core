@@ -36,7 +36,7 @@ If both **-r** and **-s** appear the last one wins.
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file (read as `./-`), not standard input. Nothing is read as JSON without this option. Not in GNU.
 
 --help, --version
-: Print usage or `sum (util-core) 0.6.3` to standard output; exit 0.
+: Print usage or `sum (util-core) 0.7.0` to standard output; exit 0.
 
 # OPERANDS
 
@@ -150,4 +150,4 @@ cksum(1), md5sum(1), sha256sum(1), b2sum(1), docs/compatibility/sum.md, docs/arc
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

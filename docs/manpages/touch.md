@@ -183,4 +183,4 @@ date(1), stat(1), ls(1), truncate(1), utimensat(2), docs/compatibility/touch.md,
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

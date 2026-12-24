@@ -164,4 +164,4 @@ printf(1), cat(1), yes(1), docs/compatibility/echo.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

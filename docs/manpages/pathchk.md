@@ -167,5 +167,5 @@ basename(1), dirname(1), realpath(1), find(1), getconf(1), docs/compatibility/pa
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

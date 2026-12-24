@@ -156,4 +156,4 @@ arch(1), taskset(1), make(1), docs/compatibility/nproc.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

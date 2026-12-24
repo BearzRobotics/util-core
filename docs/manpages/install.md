@@ -311,4 +311,4 @@ cp(1), mv(1), mkdir(1), chmod(1), chown(1), strip(1), docs/compatibility/install
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

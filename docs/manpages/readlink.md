@@ -262,5 +262,5 @@ realpath(1), ls(1), ln(1), stat(1), find(1), dirname(1), basename(1), symlink(7)
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

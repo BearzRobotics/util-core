@@ -251,4 +251,4 @@ link(1), unlink(1), ls(1), readlink(1), cp(1), mv(1), rm(1), symlink(7), link(2)
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

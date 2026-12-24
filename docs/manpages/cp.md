@@ -446,4 +446,4 @@ mv(1), ln(1), install(1), rm(1), dd(1), docs/compatibility/cp.md, docs/architect
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

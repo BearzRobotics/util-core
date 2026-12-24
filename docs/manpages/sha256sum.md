@@ -280,4 +280,4 @@ docs/compatibility/sha256sum.md, docs/architecture.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

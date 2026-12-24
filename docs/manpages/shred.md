@@ -170,4 +170,4 @@ rm(1), dd(1), truncate(1), sync(1), find(1), docs/compatibility/shred.md, docs/a
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

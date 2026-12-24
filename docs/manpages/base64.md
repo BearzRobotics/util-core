@@ -34,7 +34,7 @@ FILE of **-**, or no FILE, is standard input. **--** ends option processing. Sho
 : Print usage to standard output, exit 0.
 
 --version
-: Print `base64 (util-core) 0.6.3` and exit 0.
+: Print `base64 (util-core) 0.7.0` and exit 0.
 
 Option interactions
 
@@ -172,4 +172,4 @@ basenc(1), base32(1), cksum(1), md5sum(1), docs/compatibility/base64.md, docs/ar
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

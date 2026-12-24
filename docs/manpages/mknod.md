@@ -127,4 +127,4 @@ mkfifo(1), chroot(1), mknod(2), fifo(7), docs/compatibility/mknod.md, docs/archi
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

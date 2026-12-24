@@ -64,7 +64,7 @@ FILE of **-**, or no FILE, is standard input. **--** ends option processing. Lon
 : Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU cksum. It cannot be combined with `--check`.
 
 --help, --version
-: Print help (stdout, exit 0) or version (`cksum (util-core) 0.6.3`) and exit.
+: Print help (stdout, exit 0) or version (`cksum (util-core) 0.7.0`) and exit.
 
 Option interactions and precedence
 
@@ -236,4 +236,4 @@ sum(1), md5sum(1), sha1sum(1), sha224sum(1), sha256sum(1), sha384sum(1), sha512s
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -279,5 +279,5 @@ updatedb(8), find(1), xargs(1), ls(1), locatedb(5), fnmatch(3), regex(7), docs/c
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

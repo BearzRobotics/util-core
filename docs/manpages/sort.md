@@ -440,5 +440,5 @@ uniq(1), comm(1), join(1), shuf(1), cut(1), awk(1), docs/compatibility/sort.md, 
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

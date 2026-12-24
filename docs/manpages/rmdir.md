@@ -133,4 +133,4 @@ mkdir(1), rm(1), unlink(1), rmdir(2), docs/compatibility/rmdir.md, docs/architec
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

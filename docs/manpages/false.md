@@ -94,4 +94,4 @@ true(1), test(1), timeout(1), env(1), docs/compatibility/false.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

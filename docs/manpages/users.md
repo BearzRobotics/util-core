@@ -144,4 +144,4 @@ logname(1), whoami(1), who(1), id(1), utmp(5), docs/compatibility/users.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

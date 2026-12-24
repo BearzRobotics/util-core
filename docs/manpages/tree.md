@@ -630,5 +630,5 @@ ls(1), find(1), du(1), dircolors(1), git-ls-files(1), docs/compatibility/tree.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

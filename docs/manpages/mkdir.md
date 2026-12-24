@@ -160,4 +160,4 @@ rmdir(1), mkfifo(1), install(1), chmod(1), umask(2), mkdir(2), docs/compatibilit
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -304,4 +304,4 @@ cp(1), rm(1), ln(1), install(1), rename(2), docs/compatibility/mv.md, docs/archi
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -228,4 +228,4 @@ expr(1), find(1), true(1), false(1), sh(1), docs/compatibility/test.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

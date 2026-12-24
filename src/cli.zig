@@ -11,7 +11,7 @@ const builtin = @import("builtin");
 const sys = @import("sys.zig");
 const Io = std.Io;
 
-pub const version = "0.6.3";
+pub const version = "0.7.0";
 
 /// Everything a command frontend needs for one invocation.
 pub const Context = struct {

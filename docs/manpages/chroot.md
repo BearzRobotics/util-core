@@ -166,4 +166,4 @@ env(1), nohup(1), unshare(1), mount(8), chroot(2), pivot_root(8), mknod(1), docs
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

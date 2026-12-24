@@ -232,4 +232,4 @@ cp(1), truncate(1), shred(1), head(1), od(1), sync(1), mkfifo(1), docs/compatibi
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

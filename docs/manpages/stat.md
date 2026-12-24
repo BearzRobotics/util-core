@@ -292,5 +292,5 @@ ls(1), find(1), df(1), du(1), readlink(1), realpath(1), chmod(1), touch(1), stat
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

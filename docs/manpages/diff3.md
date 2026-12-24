@@ -281,4 +281,4 @@ diff(1), sdiff(1), cmp(1), ed(1), patch(1), docs/compatibility/diff3.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

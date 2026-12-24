@@ -213,4 +213,4 @@ dd(1), fallocate(1), shred(1), touch(1), cp(1), ftruncate(2), docs/compatibility
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

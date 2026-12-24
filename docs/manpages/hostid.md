@@ -122,4 +122,4 @@ arch(1), uname(1), whoami(1), docs/compatibility/hostid.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

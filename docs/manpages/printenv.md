@@ -136,4 +136,4 @@ env(1), pwd(1), xargs(1), docs/compatibility/printenv.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

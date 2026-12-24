@@ -214,4 +214,4 @@ printf(1), shuf(1), yes(1), head(1), docs/compatibility/seq.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

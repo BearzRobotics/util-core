@@ -220,4 +220,4 @@ test(1), printf(1), sed(1), grep(1), docs/compatibility/expr.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

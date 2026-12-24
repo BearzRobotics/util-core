@@ -237,4 +237,4 @@ See docs/compatibility/join.md for details.
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

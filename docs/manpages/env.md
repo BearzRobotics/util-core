@@ -230,4 +230,4 @@ printenv(1), nice(1), nohup(1), timeout(1), stdbuf(1), execve(2), environ(7), do
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

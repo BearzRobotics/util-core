@@ -598,5 +598,5 @@ dir(1), vdir(1), dircolors(1), find(1), stat(1), tree(1), du(1), chmod(1), readl
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
 

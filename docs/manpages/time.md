@@ -282,4 +282,4 @@ timeout(1), nice(1), env(1), getrusage(2), wait4(2), perf(1), docs/compatibility
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

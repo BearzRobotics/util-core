@@ -169,4 +169,4 @@ nohup(1), timeout(1), env(1), renice(1), ionice(1), setpriority(2), docs/compati
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

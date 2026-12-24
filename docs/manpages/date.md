@@ -304,4 +304,4 @@ strftime(3), hwclock(8), cal(1), touch(1), stat(1), timeout(1), sleep(1), docs/c
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

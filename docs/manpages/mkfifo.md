@@ -132,4 +132,4 @@ mknod(1), mkdir(1), pipe(7), fifo(7), mkfifo(3), docs/compatibility/mkfifo.md, d
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -106,4 +106,4 @@ rm(1), rmdir(1), link(1), ln(1), unlink(2), docs/compatibility/unlink.md, docs/a
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

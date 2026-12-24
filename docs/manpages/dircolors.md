@@ -221,4 +221,4 @@ ls(1), dir(1), vdir(1), tree(1), console_codes(4), docs/compatibility/dircolors.
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

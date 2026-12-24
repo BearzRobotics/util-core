@@ -212,4 +212,4 @@ rmdir(1), unlink(1), shred(1), find(1), ls(1), mv(1), docs/compatibility/rm.md, 
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

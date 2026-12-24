@@ -170,4 +170,4 @@ env(1), nohup(1), timeout(1), setvbuf(3), ld.so(8), docs/compatibility/stdbuf.md
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

@@ -216,4 +216,4 @@ sort(1), comm(1), cut(1), awk(1), docs/compatibility/uniq.md, docs/architecture.
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.

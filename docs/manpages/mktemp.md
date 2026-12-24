@@ -152,4 +152,4 @@ mkdir(1), install(1), touch(1), mkstemp(3), docs/compatibility/mktemp.md, docs/a
 
 # VERSION
 
-This manual describes util-core 0.6.3.
+This manual describes util-core 0.7.0.
