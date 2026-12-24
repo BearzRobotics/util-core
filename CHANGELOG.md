@@ -14,6 +14,8 @@ regex-zig 0.9.0.
 - `od -N`/`-j` no longer consume more shared input than asked (#9).
 - `sed`: labels end at `}` and `#`, `\n` works in brackets, and several patterns that edited the wrong text are fixed (#4).
 
+Not tested: `rm --preserve-root=all`, which changed in this release; its cases need mounts that the test sandbox does not allow.
+
 ### Commands
 
 - Messages quote by the locale's codeset as GNU's do: ‘ ’ and printable non-ASCII names in UTF-8 locales.

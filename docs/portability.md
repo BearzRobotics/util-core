@@ -24,7 +24,8 @@ failure status; it never silently succeeds. WASI is not supported.
 compares them with the Linux build. On 2026-12-09, on Windows 11, with the
 0.6.0 build (`cmd.exe` and PowerShell 7.7.0 gave the same counts as 0.5.0, and
 `windows_init_test.ps1` passed 53 of 53 with the 0.6.0 binaries; the 5.1 row is the
-run of 2026-11-29 with 0.3.1):
+run of 2026-11-29 with 0.3.1). On 2026-12-24 the 0.7.0 build gave the same
+`cmd.exe`, PowerShell 7.7.0 and `init.ps1` counts; 5.1 was not run:
 
 | Shell | Passed | Not run |
 |---|---|---|
