@@ -132,8 +132,7 @@ through `std.Io` except the documented exceptions. Read `ai/AGENTS.md` first
 ## Known gaps (also in each compatibility doc)
 sort: --debug is C-locale only. tail: following polls instead of using inotify (GNU says "has been replaced"
 where we say "has become inaccessible"/"has appeared" for a just-appeared file
-that is deleted and re-created). factor: no elliptic-curve method
-(very hard numbers are reported, not factored). users: no systemd-logind
+that is deleted and re-created). users: no systemd-logind
 fallback. printf/seq: f80
 approximations of `long double` beyond x87 range. Locale: C everywhere except sed, grep, find, tree and locate (UTF-8 vs C only).
 tree lacks -R and --selinux;
