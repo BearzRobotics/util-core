@@ -62,7 +62,7 @@ The name shown is `$HOME/nohup.out` (as a full path) when the fallback was used.
 
 | Status | Meaning |
 |---|---|
-| 125 | **nohup** failed: missing operand, invalid option, cannot open nohup.out (in both places) or /dev/null, unsupported platform. |
+| 125 | **nohup** failed: missing operand, invalid option, cannot open nohup.out (in both places) or /dev/null, unsupported platform. With the environment variable POSIXLY_CORRECT set these are 127, as in GNU. |
 | 126 | COMMAND was found but cannot be executed. |
 | 127 | COMMAND was not found. |
 | other | The exit status of COMMAND. |

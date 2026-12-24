@@ -73,5 +73,10 @@ if command -v script >/dev/null 2>&1; then
     done
 fi
 
+# POSIXLY_CORRECT: nohup's own failures are 127.
+POSIXLY_CORRECT=1; export POSIXLY_CORRECT
+run_cmp "posix no command"
+run_cmp "posix unknown option" --bogus
+unset POSIXLY_CORRECT
 print_summary
 [ "$FAIL" -eq 0 ]
