@@ -222,7 +222,7 @@ pub fn main(ctx: cli.Context) u8 {
             return 1;
         },
         error.ReadFailed => {
-            cli.warn(ctx, "error reading input", .{});
+            cli.warn(ctx, "error reading input: {s}", .{cli.errText(stdin.err orelse error.ReadFailed)});
             return 1;
         },
         error.WriteFailed => {
