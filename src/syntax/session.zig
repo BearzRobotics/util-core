@@ -221,11 +221,13 @@ test "built-in grammars take any mixture of openers and closers" {
     defer s.deinit();
     _ = try s.loadBuiltin();
     const pieces = [_][]const u8{
-        "<<EOF",  "EOF",   "<<-'X'", "X",    "R\"ab(", ")ab\"", "r#\"",  "\"#",  "[==[",    "]==]",
-        "<script>", "</script>", "<style>", "</style>", "```py", "```",   "~~~",   "\"SELECT a FROM t", "\"\"\"", "'",
-        "\"",     "`",     "${",     "}",    "{",       "(",      ")",     "[",     "]",       "/*",
-        "*/",     "- k: |", "  ",    "<div a=", ">",   "</",     "?>",    "<?php", " ",       "x",
-        "é",      "日",    "\xff",   "$((",  "))",      "=",      "#",     "\\",    "%w[",     ";",
+        "<<EOF",    "EOF",       "<<-'X'",  "X",        "R\"ab(", ")ab\"", "r#\"", "\"#",               "[==[",   "]==]",
+        "<script>", "</script>", "<style>", "</style>", "```py",  "```",   "~~~",  "\"SELECT a FROM t", "\"\"\"", "'",
+        "\"",       "`",         "${",      "}",        "{",      "(",     ")",    "[",                 "]",      "/*",
+        "*/",       "- k: |",    "  ",      "<div a=",  ">",      "</",    "?>",   "<?php",             " ",      "x",
+        "é",
+        "日",
+        "\xff",     "$((",       "))",      "=",        "#",      "\\",    "%w[",  ";",
     };
     const Cover = struct {
         at: usize = 0,
