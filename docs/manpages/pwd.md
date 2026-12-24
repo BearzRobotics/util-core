@@ -134,7 +134,7 @@ See docs/compatibility/pwd.md for details.
 
 - Default is -P as in the GNU manual; POSIX.1-2024 says the default is -L. With POSIXLY_CORRECT set we default to -L.
 - Extra operands print `pwd: ignoring non-option arguments` and are otherwise ignored (as GNU).
-- --help text is shorter than GNU's; error messages use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
+- Error messages use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
 - $PWD validity is checked by comparing resolved paths, GNU compares device/inode; they differ only if two distinct directories resolve identically.
 - Paths longer than PATH_MAX are not handled.
 

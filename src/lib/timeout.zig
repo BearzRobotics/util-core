@@ -76,7 +76,9 @@ pub const Observer = common.Observer(Event);
 
 /// Parse a DURATION: a non-negative decimal number with an optional suffix
 /// s, m, h or d. Returns nanoseconds, saturating; null if invalid.
-pub fn parseDuration(text: []const u8) ?u64 {
+pub fn parseDuration(operand: []const u8) ?u64 {
+    // As strtod: white space may precede the number.
+    const text = std.mem.trimStart(u8, operand, &std.ascii.whitespace);
     if (text.len == 0) return null;
     var num = text;
     var mult: f64 = 1;

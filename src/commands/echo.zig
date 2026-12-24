@@ -8,16 +8,13 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/echo.txt");
 const lib = @import("../lib/echo.zig");
 
 pub fn main(ctx: cli.Context) u8 {
     var args = ctx.args;
     if (cli.soleArg(args, "--help")) {
-        return if (cli.writeStdout(ctx.io, "Usage: echo [SHORT-OPTION]... [STRING]...\n" ++
-            "Echo the STRING(s) to standard output.\n\n" ++
-            "  -n     do not output the trailing newline\n" ++
-            "  -e     enable interpretation of backslash escapes\n" ++
-            "  -E     disable interpretation of backslash escapes (default)\n")) 0 else 1;
+        return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1;
     }
     if (cli.soleArg(args, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
 

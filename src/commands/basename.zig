@@ -6,77 +6,44 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/basename.txt");
 const lib = @import("../lib/basename.zig");
+const getopt = @import("../getopt.zig");
 
 pub fn main(ctx: cli.Context) u8 {
-    const args = ctx.args;
-    if (cli.soleArg(args, "--help")) {
-        return if (cli.writeStdout(ctx.io, "Usage: basename NAME [SUFFIX]\n" ++
-            "  or:  basename OPTION... NAME...\n" ++
-            "Print NAME with any leading directory components removed.\n\n" ++
-            "  -a, --multiple       support multiple arguments\n" ++
-            "  -s, --suffix=SUFFIX  remove a trailing SUFFIX; implies -a\n" ++
-            "  -z, --zero           end each output line with NUL, not newline\n")) 0 else 1;
-    }
-    if (cli.soleArg(args, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
-
     var multiple = false;
     var suffix: ?[]const u8 = null;
     var terminator: u8 = '\n';
+    // "+": options end at the first name, as in GNU.
+    var parser = getopt.Parser.init(ctx, "+as:z", &.{
+        .{ .name = "multiple", .id = 'a' },
+        .{ .name = "suffix", .arg = .required, .id = 's' },
+        .{ .name = "zero", .id = 'z' },
+    });
+    defer parser.deinit();
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 1,
+        .opt => |o| switch (o.id) {
+            'a' => multiple = true,
+            's' => {
+                suffix = o.arg;
+                multiple = true;
+            },
+            'z' => terminator = 0,
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
+            else => return if (cli.printVersion(ctx)) 0 else 1,
+        },
+    };
 
-    // Option parsing (GNU getopt_long style, with permutation of operands).
-    var operands: std.ArrayList([]const u8) = .empty;
-    defer operands.deinit(ctx.gpa);
-    var only_operands = false;
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const a = args[i];
-        if (only_operands or a.len < 2 or a[0] != '-') {
-            operands.append(ctx.gpa, a) catch return oom(ctx);
-        } else if (std.mem.eql(u8, a, "--")) {
-            only_operands = true;
-        } else if (std.mem.eql(u8, a, "--multiple")) {
-            multiple = true;
-        } else if (std.mem.eql(u8, a, "--zero")) {
-            terminator = 0;
-        } else if (std.mem.eql(u8, a, "--suffix")) {
-            i += 1;
-            if (i == args.len) return missingArg(ctx, "--suffix");
-            suffix = args[i];
-            multiple = true;
-        } else if (std.mem.startsWith(u8, a, "--suffix=")) {
-            suffix = a["--suffix=".len..];
-            multiple = true;
-        } else if (a[1] != '-') {
-            // Cluster of short options.
-            var j: usize = 1;
-            while (j < a.len) : (j += 1) switch (a[j]) {
-                'a' => multiple = true,
-                'z' => terminator = 0,
-                's' => {
-                    multiple = true;
-                    if (j + 1 < a.len) {
-                        suffix = a[j + 1 ..];
-                    } else {
-                        i += 1;
-                        if (i == args.len) return missingArg(ctx, "-s");
-                        suffix = args[i];
-                    }
-                    break;
-                },
-                else => return badOption(ctx, a[j .. j + 1]),
-            };
-        } else return badOption(ctx, a);
-    }
-
-    var names = operands.items;
+    var names = parser.operands.items;
     if (names.len == 0) {
         cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
     if (!multiple) {
         if (names.len > 2) {
-            cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ names[2], ctx.name });
+            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(names[2])});
             return 1;
         }
         if (names.len == 2) {
@@ -93,19 +60,4 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     };
     return if (cli.flushWriter(&stdout)) 0 else 1;
-}
-
-fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
-    return 1;
-}
-
-fn missingArg(ctx: cli.Context, opt: []const u8) u8 {
-    cli.warn(ctx, "option '{s}' requires an argument\nTry '{s} --help' for more information.", .{ opt, ctx.name });
-    return 1;
-}
-
-fn badOption(ctx: cli.Context, opt: []const u8) u8 {
-    cli.warn(ctx, "invalid option -- '{s}'\nTry '{s} --help' for more information.", .{ opt, ctx.name });
-    return 1;
 }

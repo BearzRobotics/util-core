@@ -42,5 +42,11 @@ rm -f "$TEST_TMP/nohup.out"
 if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); echo "PASS script without a #! line"
 else FAIL=$((FAIL + 1)); echo "FAIL script without a #! line: GNU $exp, ours $act"; fi
 
+# White space before a number, as GNU reads it (issue #10).
+run_cmp "leading blank mode" -o ' 1' true
+run_cmp "leading blank and sign" -o ' +1' true
+run_cmp "leading blank L" -o ' L' true
+run_cmp "trailing blank mode" -o '1 ' true
+
 print_summary
 [ "$FAIL" -eq 0 ]

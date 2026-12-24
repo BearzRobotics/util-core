@@ -27,4 +27,10 @@ printf "\n[ Errors ]\n"
 run_cmp "invalid option"     -x
 run_cmp "unrecognized long"  --nope
 
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+
 print_summary

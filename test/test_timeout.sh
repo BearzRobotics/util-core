@@ -193,5 +193,11 @@ else
     echo "SKIP a signal during startup (no strace)"
 fi
 
+# White space before a number, as GNU reads it (issue #10).
+run_cmp "leading blank duration" ' 1' true
+run_cmp "leading blank kill-after" -k ' 1' 1 true
+run_cmp "leading blank inf" ' inf' true
+run_cmp "trailing blank" '1 ' true
+
 print_summary
 [ "$FAIL" -eq 0 ]

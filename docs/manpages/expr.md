@@ -210,7 +210,6 @@ See docs/compatibility/expr.md for details.
 
 # LIMITATIONS
 
-- `--help` prints `expr` instead of GNU's argv[0] path.
 - Regex errors are classified into glibc's common messages (unmatched parenthesis, bracket, brace; trailing backslash); other bad patterns say `Invalid regular expression`.
 - Alternation and `*` backtracking follow the regex package (leftmost-first), not POSIX leftmost-longest, for BRE extensions such as `\\|`.
 - Locale is C only: lengths and indexes count bytes.

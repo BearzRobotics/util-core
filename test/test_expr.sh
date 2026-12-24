@@ -135,5 +135,6 @@ for L in C C.UTF-8; do
     CMP_LOCALE=$L run_cmp "$L group" '日本語' : '.\(.\)'
 done
 
+help_cmp
 print_summary
 [ "$FAIL" -eq 0 ]

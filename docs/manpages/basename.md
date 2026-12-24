@@ -42,15 +42,15 @@ Two calling forms exist:
 : Terminate each output line with a NUL byte instead of a newline. Use with `xargs -0` or `read -d ''` when file names may contain newlines.
 
 --help
-: Print usage to standard output and exit 0. Recognised only as the sole argument.
+: Print usage to standard output and exit 0. Recognised anywhere before the first name.
 
 --version
-: Print version information and exit 0. Sole argument only.
+: Print version information and exit 0.
 
 --
 : End of options; later words are operands even if they begin with `-`.
 
-Short options can be bundled (`-az`, `-zs.c`). Long options must be written in full; abbreviations such as `--mult` are rejected. A lone `-` is just a name (basename does not read standard input).
+Short options can be bundled (`-az`, `-zs.c`). Long options can be abbreviated (`--mult`). Options end at the first name: in `basename a -z`, `-z` is a suffix. A lone `-` is just a name (basename does not read standard input).
 
 # SUFFIX RULES
 
@@ -150,7 +150,7 @@ basename: option '-s' requires an argument
 
 # DIFFERENCES FROM GNU
 
-Long-option abbreviations are not accepted (GNU accepts unique prefixes). **--help** and **--version** are recognised only as the sole argument, as in GNU.
+None known.
 
 # COMPATIBILITY
 
@@ -161,7 +161,6 @@ See docs/compatibility/basename.md for details.
 # LIMITATIONS
 
 - Only / is a path separator, including on Windows.
-- Abbreviated long options (e.g. --mult) are not accepted.
 
 # SEE ALSO
 

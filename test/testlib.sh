@@ -294,7 +294,7 @@ can_inject() {
 # help_cmp: ours --help must equal GNU's --help minus the "GNU coreutils online
 # help" footer (that footer names the GNU project, which we are not).
 help_cmp() {
-    exp=$(PATH="${GNU_BIN:-/usr/bin}:/usr/bin" LC_ALL=C "$UTIL" --help | awk '/^GNU coreutils online help/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }' | without_gnu_footer)
+    exp=$(PATH="${GNU_BIN:-/usr/bin}:/usr/bin" LC_ALL=C env "$UTIL" --help | awk '/^GNU coreutils online help/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }' | without_gnu_footer)
     # The --json lines are our documented extension (decision 0003, 0005); GNU has none.
     # HELP_SED undoes, for this comparison, the lines for options newer than the
     # system's GNU tools.
@@ -319,7 +319,7 @@ version_ours() {
 
 # without_gnu_footer: drop a help text's trailing lines that point at GNU.
 without_gnu_footer() {
-    awk '/^(Please see also the documentation|Report bugs to:|GNU [a-z]+ home page:|Report \(and track|You can report)/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }'
+    awk '/^(Please see also the documentation|GNU coreutils online help:|Report bugs to:|GNU [a-z]+ home page:|Report \(and track|You can report)/ { exit } { lines[n++] = $0 } END { while (n > 0 && lines[n-1] == "") n--; for (i = 0; i < n; i++) print lines[i] }'
 }
 
 # usage_cmp DESC ARG...: for cases that print the whole usage text; all must

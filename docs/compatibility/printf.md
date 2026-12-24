@@ -23,7 +23,6 @@ GNU coreutils 9.7 (`/usr/bin/printf --version` on the development machine, insta
 
 ## Known deviations and gaps
 
-- `--help`/`--version` print util-core text (GNU prints its argv[0] path).
 - Width and precision count bytes.
 - The glibc `I` flag is accepted for `d i u f F g G` and prints ASCII digits. GNU printf in the C locale prints only the decimal point (or nothing) for `%If` and `%Ig`, a glibc defect we do not copy.
 - `1e400` and other values beyond x87 range are `inf` only past f80, as in GNU.

@@ -28,5 +28,8 @@ run_cmp "-e NUL"                  -e 'a\0000b'
 run_cmp "trailing newlines kept"  "$(printf 'a\n\nx')" ""
 run_cmp "--help is literal here"  hello --help
 
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+
 print_summary
 [ "$FAIL" -eq 0 ]

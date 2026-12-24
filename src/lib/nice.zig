@@ -33,7 +33,9 @@ pub fn obsoleteAdjustment(args: []const [:0]const u8) ?Obsolete {
 
 /// Parse an adjustment: an optionally signed decimal integer, saturating at
 /// the 32-bit range like GNU.
-pub fn parseAdjustment(text: []const u8) error{Invalid}!i64 {
+pub fn parseAdjustment(operand: []const u8) error{Invalid}!i64 {
+    // As strtol: white space may precede the number.
+    const text = std.mem.trimStart(u8, operand, &std.ascii.whitespace);
     const plus = text.len > 0 and text[0] == '+';
     const body = if (plus) text[1..] else text;
     // One sign only: "+-5" is not a number.

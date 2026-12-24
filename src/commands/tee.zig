@@ -15,55 +15,48 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/tee.txt");
 const sys = @import("../sys.zig");
+const getopt = @import("../getopt.zig");
+const argmatch = @import("../argmatch.zig");
 const tee = @import("../lib/tee.zig");
 
-const long_names = [_][]const u8{ "append", "ignore-interrupts", "output-error", "help", "version" };
+const mode_table = [_]argmatch.Entry{
+    .{ .name = "warn", .value = @backingInt(tee.Mode.warn) },
+    .{ .name = "warn-nopipe", .value = @backingInt(tee.Mode.warn_nopipe) },
+    .{ .name = "exit", .value = @backingInt(tee.Mode.exit) },
+    .{ .name = "exit-nopipe", .value = @backingInt(tee.Mode.exit_nopipe) },
+};
 
 pub fn main(ctx: cli.Context) u8 {
     var append = false;
     var ignore_int = false;
     var mode: tee.Mode = .default;
-    var i: usize = 0;
-    while (i < ctx.args.len) : (i += 1) {
-        const a: []const u8 = ctx.args[i];
-        if (std.mem.eql(u8, a, "--")) {
-            i += 1;
-            break;
-        }
-        if (a.len < 2 or a[0] != '-') break;
-        if (a[1] == '-') {
-            const eq = std.mem.indexOfScalar(u8, a, '=');
-            const m = cli.matchLong(a[2 .. eq orelse a.len], &long_names);
-            switch (m) {
-                .found => |k| switch (k) {
-                    0 => append = true,
-                    1 => ignore_int = true,
-                    2 => mode = if (eq) |e| tee.parseMode(a[e + 1 ..]) orelse {
-                        cli.warn(ctx, "invalid argument '{s}' for '--output-error'\n" ++
-                            "Valid arguments are:\n  - 'warn'\n  - 'warn-nopipe'\n  - 'exit'\n  - 'exit-nopipe'\n" ++
-                            "Try '{s} --help' for more information.", .{ a[e + 1 ..], ctx.name });
-                        return 1;
-                    } else .warn_nopipe,
-                    3 => return help(ctx),
-                    else => return if (cli.printVersion(ctx)) 0 else 1,
-                },
-                else => {
-                    cli.badLong(ctx, a, m);
-                    return 1;
-                },
-            }
-        } else for (a[1..]) |c| switch (c) {
+    var parser = getopt.Parser.init(ctx, "aip", &.{
+        .{ .name = "append", .id = 'a' },
+        .{ .name = "ignore-interrupts", .id = 'i' },
+        .{ .name = "output-error", .arg = .optional, .id = 'E' },
+    });
+    defer parser.deinit();
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 1,
+        .opt => |o| switch (o.id) {
             'a' => append = true,
             'i' => ignore_int = true,
             'p' => mode = .warn_nopipe,
-            else => {
-                cli.invalidShort(ctx, c);
-                return 1;
-            },
-        };
-    }
-    const paths = ctx.args[i..];
+            'E' => mode = if (o.arg) |text| switch (argmatch.match(text, &mode_table)) {
+                .ok => |v| @fromBackingInt(@intCast(v)),
+                else => |r| {
+                    argmatch.die(ctx, text, "--output-error", &mode_table, r);
+                    return 1;
+                },
+            } else .warn_nopipe,
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
+            else => return if (cli.printVersion(ctx)) 0 else 1,
+        },
+    };
+    const paths = parser.operands.items;
 
     if (ignore_int) sys.ignoreSignal(.int);
     // SIGPIPE is as tee was started with it, normally the default action;
@@ -93,16 +86,4 @@ fn report(context: ?*anyopaque, ev: tee.Event) void {
 fn oom(ctx: cli.Context) u8 {
     cli.warn(ctx, "out of memory", .{});
     return 1;
-}
-
-fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: tee [OPTION]... [FILE]...\n" ++
-        "Copy standard input to each FILE, and also to standard output.\n\n" ++
-        "  -a, --append              append to the given FILEs, do not overwrite\n" ++
-        "  -i, --ignore-interrupts   ignore interrupt signals\n" ++
-        "  -p                        operate in a more appropriate manner with pipes\n" ++
-        "      --output-error[=MODE] set behavior on write error: warn, warn-nopipe,\n" ++
-        "                            exit, exit-nopipe\n" ++
-        "      --help                display this help and exit\n" ++
-        "      --version             output version information and exit\n")) 0 else 1;
 }

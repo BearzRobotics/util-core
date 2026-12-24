@@ -35,4 +35,12 @@ run_cmp "-- then operand"     -- extra
 run_test_exit "--help exit status"  --help
 
 rm -rf "$W"
+# Options, diagnostics and help as GNU (issue #10).
+cd /
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "abbreviated" --log
+
 print_summary

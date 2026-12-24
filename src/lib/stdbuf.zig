@@ -40,12 +40,14 @@ pub const ModeError = error{
 
 /// Parse the MODE of -i, -o or -e.
 pub fn parseMode(stream: Stream, text: []const u8) ModeError!Mode {
-    if (std.mem.eql(u8, text, "L")) {
+    // As strtoumax: white space may precede the number (GNU drops it first).
+    const number = std.mem.trimStart(u8, text, &std.ascii.whitespace);
+    if (std.mem.eql(u8, number, "L")) {
         if (stream == .input) return error.LineBufferedInput;
         return .line;
     }
-    const c = count_arg.parse(text);
-    if (c == null or c.?.sign != .none or text.len == 0 or !std.ascii.isDigit(text[0])) return error.InvalidMode;
+    const c = count_arg.parse(if (number.len > 0 and number[0] == '+') number[1..] else number);
+    if (c == null or c.?.sign != .none or number.len == 0 or !(std.ascii.isDigit(number[0]) or number[0] == '+')) return error.InvalidMode;
     if (c.?.value == std.math.maxInt(u64)) return error.ValueTooLarge;
     return .{ .size = c.?.value };
 }

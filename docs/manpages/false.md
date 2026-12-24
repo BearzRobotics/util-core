@@ -17,7 +17,7 @@ All arguments are ignored, except that a sole **--help** or **--version** prints
 # OPTIONS
 
 --help
-: Print a two-line usage text to standard output, then exit 1. Sole argument only.
+: Print the usage text to standard output, then exit 1. Sole argument only.
 
 --version
 : Print version and licence text to standard output, then exit 1. Sole argument only.

@@ -20,15 +20,15 @@ To make this fast the line is repeated inside an 8192-byte buffer and the buffer
 # OPTIONS
 
 --help
-: Print usage to standard output and exit 0. Recognised only as the sole argument; `yes --help x` is an error.
+: Print usage to standard output and exit 0. Recognised anywhere before `--`, and may be abbreviated (`yes a --hel` prints help).
 
 --version
-: Print version information to standard output and exit 0. Sole argument only.
+: Print version information to standard output and exit 0. Same placement as **--help**.
 
 --
-: If it is the first operand, end option processing. The remaining operands are used as the text. Use it to print text that starts with a dash, for example `yes -- -n`.
+: The first one ends option processing and is not printed. The remaining operands are used as the text. Use it to print text that starts with a dash, for example `yes -- -n`.
 
-Other arguments that start with `-` and have more than one character (`-n`, `-x`, `--bogus`) are rejected. Only the first operand is examined: `yes a -n` prints `a -n`. A single `-` is ordinary text. Abbreviations like `--ver` are not accepted.
+Any other argument before `--` that starts with `-` and has more than one character (`-n`, `-x`, `--bogus`) is rejected, wherever it stands: `yes a -n` is an error, `yes -- a -n` prints `a -n`. `yes a -- b` prints `a b`. A single `-` is ordinary text. With POSIXLY_CORRECT set, options end at the first operand.
 
 # OPERANDS
 
@@ -55,7 +55,7 @@ When the reader closes the pipe the process is normally ended by SIGPIPE (a shel
 
 # ENVIRONMENT
 
-No environment variable is consulted.
+POSIXLY_CORRECT, when set, ends option processing at the first operand.
 
 # EXAMPLES
 
@@ -86,10 +86,10 @@ Endless output in a test must be bounded in memory and time:
 # DIAGNOSTICS
 
 yes: invalid option -- 'n'
-: An operand like `-n` was given first. Put `--` before it: `yes -- -n`. Status 1.
+: An operand like `-n` was given. Put `--` before it: `yes -- -n`. Status 1.
 
-yes: invalid option -- '-'
-: A long-looking unknown option such as `--bogus` was given first. Note the message names the character `-`, not the whole option; the cause is the same, use `--` before text that begins with a dash.
+yes: unrecognized option '--bogus'
+: An unknown long option was given. Use `--` before text that begins with a dash.
 
 yes: standard output: No space left on device
 : The destination is full or closed (for example `yes >/dev/full`). Status 1. For a closed pipe the process is usually killed by SIGPIPE before it can print anything.
@@ -116,8 +116,7 @@ See docs/compatibility/yes.md for details.
 
 # LIMITATIONS
 
-- Any other argument starting with - is rejected as an invalid option (matches the system yes here; GNU yes treats only --help/--version specially, so this may differ from GNU).
-- On a closed pipe the process exits 1 after a failed write; whether the shell sees SIGPIPE depends on the runtime.
+None known.
 
 # SEE ALSO
 

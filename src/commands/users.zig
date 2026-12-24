@@ -4,52 +4,34 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/users.txt");
 const lib = @import("../lib/users.zig");
+const getopt = @import("../getopt.zig");
+
+const json_id = 2000;
+const help_extensions = "      --json        print {\"users\":[...],\"count\":N} as JSON (not in GNU)\n";
 
 pub fn main(ctx: cli.Context) u8 {
-    var file_arg: ?[]const u8 = null;
-    var only_operands = false;
     var as_json = false;
-    for (ctx.args) |a_z| {
-        const a: []const u8 = a_z;
-        if (only_operands or a.len < 2 or a[0] != '-') {
-            if (file_arg != null) {
-                cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ a, ctx.name });
-                return 1;
-            }
-            file_arg = a;
-            continue;
-        }
-        if (std.mem.eql(u8, a, "--")) {
-            only_operands = true;
-            continue;
-        }
-        if (a[1] == '-') {
-            const m = cli.matchLong(a[2..], &.{ "help", "version", "json" });
-            switch (m) {
-                .found => |k| switch (k) {
-                    0 => return help(ctx),
-                    2 => {
-                        if (std.mem.indexOfScalar(u8, a, '=') != null) {
-                            cli.warn(ctx, "option '--json' doesn't allow an argument\nTry '{s} --help' for more information.", .{ctx.name});
-                            return 1;
-                        }
-                        as_json = true;
-                        continue;
-                    },
-                    else => return if (cli.printVersion(ctx)) 0 else 1,
-                },
-                else => {
-                    cli.badLong(ctx, a, m);
-                    return 1;
-                },
-            }
-        }
-        cli.invalidShort(ctx, a[1]);
+    var parser = getopt.Parser.init(ctx, "", &.{.{ .name = "json", .id = json_id }});
+    defer parser.deinit();
+    parser.ext_min = json_id;
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 1,
+        .opt => |o| switch (o.id) {
+            json_id => as_json = true,
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n" ++ help_extensions)) 0 else 1,
+            else => return if (cli.printVersion(ctx)) 0 else 1,
+        },
+    };
+    const operands = parser.operands.items;
+    if (operands.len > 1) {
+        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(operands[1])});
         return 1;
     }
     var opts: lib.Options = .{ .json = as_json };
-    if (file_arg) |p| opts.path = p;
+    if (operands.len == 1) opts.path = operands[0];
 
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
@@ -62,13 +44,4 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     return if (cli.flushWriter(&stdout)) 0 else 1;
-}
-
-fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: users [OPTION]... [FILE]\n" ++
-        "Output who is currently logged in according to FILE.\n" ++
-        "If FILE is not specified, use /var/run/utmp.  /var/log/wtmp as FILE is common.\n\n" ++
-        "      --json        print {\"users\":[...],\"count\":N} as JSON (not in GNU)\n" ++
-        "      --help        display this help and exit\n" ++
-        "      --version     output version information and exit\n")) 0 else 1;
 }

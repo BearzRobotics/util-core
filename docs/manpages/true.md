@@ -17,7 +17,7 @@ Every argument is ignored, including arguments that look like options. The only 
 # OPTIONS
 
 --help
-: Print a two-line usage text to standard output and exit 0. Recognised only when it is the sole argument; `true --help x` prints nothing.
+: Print the usage text to standard output and exit 0. Recognised only when it is the sole argument; `true --help x` prints nothing.
 
 --version
 : Print version and licence information to standard output and exit 0. Sole argument only.
@@ -79,7 +79,7 @@ true: write error: No space left on device
 
 # DIFFERENCES FROM GNU
 
-Help text is shorter than GNU's. Like GNU, only a sole **--help** or **--version** is special and the abbreviations `--hel` and `--vers` are not accepted.
+Like GNU, only a sole **--help** or **--version** is special and the abbreviations `--hel` and `--vers` are not accepted.
 
 # COMPATIBILITY
 
@@ -89,8 +89,7 @@ See docs/compatibility/true.md for details.
 
 # LIMITATIONS
 
-- --help text is abbreviated compared with GNU's.
-- Argument-ignoring and sole-argument rules follow GNU true.c from memory; not verified against the source.
+- Argument-ignoring and sole-argument rules were observed from the GNU program.
 
 # SEE ALSO
 

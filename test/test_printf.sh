@@ -290,4 +290,5 @@ for f in '%5Id' '%Ix' '%Is' '%Ic' '%#Id' '%lq' '%lb' '%zq' '%l%'; do pf "$f" 1; 
 pf '%lls %Lc %hf|\n' a b 1
 for c in ':' 'a:b' "'a" "a'" "' " " '" "'#" "#'" "a'#" "'{" "a' b" "']" "'!" '{' '}' "$(printf '\001')'" "'$(printf '\001')" "a'$(printf '\001')" "$(printf '\001')'a"; do pf '%q\n' "$c"; done
 
+help_cmp
 print_summary

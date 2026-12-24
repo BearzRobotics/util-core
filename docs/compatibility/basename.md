@@ -11,7 +11,7 @@ GNU coreutils 9.7 (`/usr/bin/basename --version` on the development machine, ins
 - `-a, --multiple`: Treat every operand as a NAME.
 - `-s, --suffix=SUFFIX`: Remove SUFFIX; implies -a.
 - `-z, --zero`: End each output line with NUL instead of newline.
-- `--help, --version`: Sole argument only.
+- `--help, --version`: Print help or version and exit. Long options can be abbreviated.
 
 ## Library
 
@@ -24,7 +24,6 @@ None.
 ## Known deviations and gaps
 
 - Only / is a path separator, including on Windows.
-- Abbreviated long options (e.g. --mult) are not accepted.
 
 ## Tests
 

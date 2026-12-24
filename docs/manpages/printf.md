@@ -226,7 +226,7 @@ printf: write error: field width or precision too large
 
 # DIFFERENCES FROM GNU
 
-Follows GNU printf 9.7 including `%b`, `%q`, `\e`, `\c`, and numbered `%N$` arguments, except that `%If` and `%Ig` print the number (GNU in the C locale prints only the point). `--help` text names util-core. The shell built-in printf of your shell may not support `%q`, `%b`, `'` or 80-bit floats.
+Follows GNU printf 9.7 including `%b`, `%q`, `\e`, `\c`, and numbered `%N$` arguments, except that `%If` and `%Ig` print the number (GNU in the C locale prints only the point). The shell built-in printf of your shell may not support `%q`, `%b`, `'` or 80-bit floats.
 
 # COMPATIBILITY
 
@@ -236,7 +236,6 @@ See docs/compatibility/printf.md for details.
 
 # LIMITATIONS
 
-- `--help`/`--version` print util-core text (GNU prints its argv[0] path).
 - Width and precision count bytes.
 - `1e400` and other values beyond x87 range are `inf` only past f80, as in GNU.
 - A width or precision of 2147483647 or more cannot be printed, as in C: the conversion is left out and the status is 1. The diagnostic gives the reason (`write error: field width or precision too large`; GNU: `write error`). Running out of memory is reported as `memory exhausted`.

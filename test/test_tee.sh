@@ -84,4 +84,15 @@ fi
 rm -rf "$CW"
 
 rm -rf "$W"
+# Options, diagnostics and help as GNU (issue #10).
+cd /
+CMP_STDIN=/dev/null
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "--output-error abbreviation" --output-error=warn-n
+run_cmp "--output-error ambiguous" --output-error=e
+run_cmp "--output-error invalid" --output-error=zz
+
 print_summary
