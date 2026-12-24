@@ -91,7 +91,7 @@ pub const Names = struct {
 /// An empty list means there is nothing to do.
 pub fn readNames(ctx: cli.Context, operands: []const []const u8, changes: bool) ?Names {
     if (operands.len > 0) {
-        cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --json-in\nTry '{s} --help' for more information.", .{ cli.quoteA(operands[0]), ctx.name });
+        cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --json-in\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, operands[0]), ctx.name });
         return null;
     }
     var arena = std.heap.ArenaAllocator.init(ctx.gpa);
@@ -253,7 +253,7 @@ pub fn wrap(ctx: cli.Context, comptime spec: Spec, inner: cli.CommandFn) u8 {
     const allowed: usize = if (seen.supplied) 0 else spec.leading;
     if (seen.operands > allowed) {
         const extra = seen.ops[@min(allowed, 1)];
-        cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --json-in\nTry '{s} --help' for more information.", .{ cli.quoteA(extra), ctx.name });
+        cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --json-in\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, extra), ctx.name });
         return 1;
     }
     if (spec.needs_target and !seen.target) {

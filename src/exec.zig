@@ -49,6 +49,8 @@ pub const Style = enum {
     env,
     /// `nohup: failed to run command 'prog': No such file or directory`
     run,
+    /// As `run`, with the name quoted as nohup does (ASCII quotes).
+    nohup,
 };
 
 pub fn exec(ctx: cli.Context, prog: []const u8, argv: []const []const u8, env: ?*const std.process.Environ.Map) u8 {
@@ -62,7 +64,7 @@ pub fn execStyled(ctx: cli.Context, prog: []const u8, argv: []const []const u8, 
 /// `execStyled` in nohup's style for a caller that has redirected standard
 /// error: a failure is reported on `terminal`, the stream it had before.
 pub fn execRestoring(ctx: cli.Context, prog: []const u8, argv: []const []const u8, terminal: ?sys.Handle) u8 {
-    return execReporting(ctx, prog, argv, null, .run, terminal);
+    return execReporting(ctx, prog, argv, null, .nohup, terminal);
 }
 
 fn execReporting(ctx: cli.Context, prog: []const u8, argv: []const []const u8, env: ?*const std.process.Environ.Map, style: Style, terminal: ?sys.Handle) u8 {
@@ -128,8 +130,9 @@ fn runInstead(ctx: cli.Context, path: []const u8, argv: []const []const u8, env:
 
 fn report(ctx: cli.Context, style: Style, prog: []const u8, text: []const u8) void {
     switch (style) {
-        .env => cli.warn(ctx, "{f}: {s}", .{ cli.quoteC(prog), text }),
-        .run => cli.warn(ctx, "failed to run command {f}: {s}", .{ cli.quoteC(prog), text }),
+        .env => cli.warn(ctx, "{f}: {s}", .{ cli.quoteArg(ctx, prog), text }),
+        .run => cli.warn(ctx, "failed to run command {f}: {s}", .{ cli.quoteArg(ctx, prog), text }),
+        .nohup => cli.warn(ctx, "failed to run command {f}: {s}", .{ cli.quoteNameA(ctx, prog), text }),
     }
 }
 

@@ -47,7 +47,7 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
     if (ops.len == 1) {
-        getopt.usageError(ctx, "missing operand after {f}", .{cli.quoteC(ops[0])});
+        getopt.usageError(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, ops[0])});
         return 1;
     }
     const name = ops[0];
@@ -61,36 +61,36 @@ pub fn main(ctx: cli.Context) u8 {
     if (is_fifo and rest.len > 0) {
         // GNU adds the explanation only when exactly MAJOR and MINOR were given.
         if (rest.len == 2)
-            getopt.usageError(ctx, "extra operand {f}\nFifos do not have major and minor device numbers.", .{cli.quoteC(rest[0])})
+            getopt.usageError(ctx, "extra operand {f}\nFifos do not have major and minor device numbers.", .{cli.quoteArg(ctx, rest[0])})
         else
-            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(rest[0])});
+            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, rest[0])});
         return 1;
     }
     if (!is_fifo) {
         if (rest.len == 0) {
-            getopt.usageError(ctx, "missing operand after {f}\nSpecial files require major and minor device numbers.", .{cli.quoteC(type_text)});
+            getopt.usageError(ctx, "missing operand after {f}\nSpecial files require major and minor device numbers.", .{cli.quoteArg(ctx, type_text)});
             return 1;
         }
         if (rest.len == 1) {
-            getopt.usageError(ctx, "missing operand after {f}", .{cli.quoteC(rest[0])});
+            getopt.usageError(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, rest[0])});
             return 1;
         }
         if (rest.len > 2) {
-            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(rest[2])});
+            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, rest[2])});
             return 1;
         }
     }
     const node_kind = kind orelse {
-        getopt.usageError(ctx, "invalid device type {f}", .{cli.quoteC(type_text)});
+        getopt.usageError(ctx, "invalid device type {f}", .{cli.quoteArg(ctx, type_text)});
         return 1;
     };
     if (!is_fifo) {
         const major = mknod.parseNumber(rest[0]) orelse {
-            cli.warn(ctx, "invalid major device number {f}", .{cli.quoteC(rest[0])});
+            cli.warn(ctx, "invalid major device number {f}", .{cli.quoteArg(ctx, rest[0])});
             return 1;
         };
         const minor = mknod.parseNumber(rest[1]) orelse {
-            cli.warn(ctx, "invalid minor device number {f}", .{cli.quoteC(rest[1])});
+            cli.warn(ctx, "invalid minor device number {f}", .{cli.quoteArg(ctx, rest[1])});
             return 1;
         };
         dev = mknod.makedev(major, minor);
@@ -105,12 +105,12 @@ pub fn main(ctx: cli.Context) u8 {
     if (failure) |fl| switch (fl) {
         .create => |e| {
             if (sys.mknod_unsupported and e == .NOSYS) {
-                cli.warn(ctx, "error: {f}: {s}", .{ cli.quote(name), sys.mknod_unsupported_text });
-            } else cli.warn(ctx, "{f}: {s}", .{ cli.quote(name), sys.errnoText(e) });
+                cli.warn(ctx, "error: {f}: {s}", .{ cli.quoteName(ctx, name), sys.mknod_unsupported_text });
+            } else cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, name), sys.errnoText(e) });
             return 1;
         },
         .permissions => |e| {
-            cli.warn(ctx, "cannot set permissions of {f}: {s}", .{ cli.quoteA(name), sys.errnoText(e) });
+            cli.warn(ctx, "cannot set permissions of {f}: {s}", .{ cli.quoteNameA(ctx, name), sys.errnoText(e) });
             return 1;
         },
     };

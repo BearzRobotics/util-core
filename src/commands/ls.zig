@@ -54,10 +54,10 @@ const Report = struct {
                     .errno => |e| sys.errnoText(e),
                     .err => |e| cli.errText(e),
                 };
-                cli.warn(ctx, "{s} {f}: {s}", .{ msg, cli.quoteA(f.name), text });
+                cli.warn(ctx, "{s} {f}: {s}", .{ msg, cli.quoteNameA(ctx, f.name), text });
             },
-            .already_listed => |name| cli.warn(ctx, "{f}: not listing already-listed directory", .{cli.quote(name)}),
-            .unrecognized_prefix => |lab| cli.warn(ctx, "unrecognized prefix: {f}", .{cli.quoteC(&lab)}),
+            .already_listed => |name| cli.warn(ctx, "{f}: not listing already-listed directory", .{cli.quoteName(ctx, name)}),
+            .unrecognized_prefix => |lab| cli.warn(ctx, "unrecognized prefix: {f}", .{cli.quoteArg(ctx, &lab)}),
             .out_of_memory => cli.warn(ctx, "memory exhausted: the listing is incomplete", .{}),
             .unparsable_ls_colors => cli.warn(ctx, "unparsable value for LS_COLORS environment variable", .{}),
         }
@@ -151,9 +151,9 @@ fn decodeLineLength(spec: []const u8) ?usize {
 
 fn xstrtolFatal(ctx: cli.Context, e: human.StrtolError, option: []const u8, arg: []const u8) void {
     switch (e) {
-        .invalid => cli.warn(ctx, "invalid {s} argument {f}", .{ option, cli.quoteC(arg) }),
-        .invalid_suffix_char, .invalid_suffix_char_with_overflow => cli.warn(ctx, "invalid suffix in {s} argument {f}", .{ option, cli.quoteC(arg) }),
-        .overflow => cli.warn(ctx, "{s} argument {f} too large", .{ option, cli.quoteC(arg) }),
+        .invalid => cli.warn(ctx, "invalid {s} argument '{s}'", .{ option, arg }),
+        .invalid_suffix_char, .invalid_suffix_char_with_overflow => cli.warn(ctx, "invalid suffix in {s} argument '{s}'", .{ option, arg }),
+        .overflow => cli.warn(ctx, "{s} argument '{s}' too large", .{ option, arg }),
         .ok => {},
     }
 }
@@ -272,7 +272,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
             'v' => sort_opt = @intFromEnum(SortType.version),
             'w' => {
                 const v = decodeLineLength(o.arg.?) orelse {
-                    cli.warn(ctx, "invalid line width: {f}", .{cli.quoteC(o.arg.?)});
+                    cli.warn(ctx, "invalid line width: {f}", .{cli.quoteArg(ctx, o.arg.?)});
                     return 2;
                 };
                 width_opt = @intCast(v);
@@ -308,11 +308,11 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                 switch (r.err) {
                     .ok => tabsize_opt = @intCast(@min(r.value, std.math.maxInt(i64))),
                     .overflow => {
-                        cli.warn(ctx, "invalid tab size: {f}: Value too large for defined data type", .{cli.quoteC(arg)});
+                        cli.warn(ctx, "invalid tab size: {f}: Value too large for defined data type", .{cli.quoteArg(ctx, arg)});
                         return 2;
                     },
                     else => {
-                        cli.warn(ctx, "invalid tab size: {f}", .{cli.quoteC(arg)});
+                        cli.warn(ctx, "invalid tab size: {f}", .{cli.quoteArg(ctx, arg)});
                         return 2;
                     },
                 }
@@ -432,7 +432,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                     if (decodeLineLength(c)) |v| {
                         linelen = @intCast(v);
                     } else {
-                        cli.warn(ctx, "ignoring invalid width in environment variable COLUMNS: {f}", .{cli.quoteC(c)});
+                        cli.warn(ctx, "ignoring invalid width in environment variable COLUMNS: {f}", .{cli.quoteArg(ctx, c)});
                     }
                 }
             }
@@ -449,7 +449,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                 if (r.err == .ok) {
                     opts.tabsize = @intCast(r.value);
                 } else {
-                    cli.warn(ctx, "ignoring invalid tab size in environment variable TABSIZE: {f}", .{cli.quoteC(t)});
+                    cli.warn(ctx, "ignoring invalid tab size in environment variable TABSIZE: {f}", .{cli.quoteArg(ctx, t)});
                 }
             }
         }
@@ -464,7 +464,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
         if (cli.getenv(ctx, "QUOTING_STYLE")) |q| {
             switch (argmatch.match(q, &quoting_table)) {
                 .ok => |v| qs = @intCast(v),
-                else => cli.warn(ctx, "ignoring invalid value of environment variable QUOTING_STYLE: {f}", .{cli.quoteC(q)}),
+                else => cli.warn(ctx, "ignoring invalid value of environment variable QUOTING_STYLE: {f}", .{cli.quoteArg(ctx, q)}),
             }
         }
     }
@@ -501,7 +501,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                 if (std.mem.indexOfScalar(u8, p0, '\n')) |nl| {
                     const rest = p0[nl + 1 ..];
                     if (std.mem.indexOfScalar(u8, rest, '\n') != null) {
-                        cli.warn(ctx, "invalid time style format {f}", .{cli.quoteC(p0)});
+                        cli.warn(ctx, "invalid time style format {f}", .{cli.quoteArg(ctx, p0)});
                         return 2;
                     }
                     opts.long_time_format = .{ p0[0..nl], rest };
@@ -516,9 +516,7 @@ fn realMain(ctx: cli.Context, mode: Mode) u8 {
                         else => {},
                     },
                     else => {
-                        const q = quotearg.quoteAlloc(ctx.gpa, style, .locale, null) catch return 2;
-                        defer ctx.gpa.free(q);
-                        cli.warn(ctx, "{s} argument {s} for 'time style'\nValid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n  - +FORMAT (e.g., +%H:%M) for a 'date'-style format\nTry '{s} --help' for more information.", .{ if (r == .ambiguous) "ambiguous" else "invalid", q, ctx.name });
+                        cli.warn(ctx, "{s} argument {f} for {f}\nValid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n  - +FORMAT (e.g., +%H:%M) for a 'date'-style format\nTry '{s} --help' for more information.", .{ if (r == .ambiguous) "ambiguous" else "invalid", cli.quoteArg(ctx, style), cli.quoteArg(ctx, "time style"), ctx.name });
                         return 2;
                     },
                 }

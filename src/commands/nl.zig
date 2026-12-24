@@ -185,13 +185,13 @@ fn parseStyle(ctx: cli.Context, val: []const u8, what: []const u8, style: *nl.St
         },
         else => {},
     };
-    cli.warn(ctx, "invalid {s} numbering style: '{s}'\nTry '{s} --help' for more information.", .{ what, val, ctx.name });
+    cli.warn(ctx, "invalid {s} numbering style: {f}\nTry '{s} --help' for more information.", .{ what, cli.quoteArg(ctx, val), ctx.name });
     return false;
 }
 
 fn parseInt(ctx: cli.Context, val: []const u8, what: []const u8) ?i64 {
     return numparse.parseInt(i64, val, 10) catch |e| {
-        cli.warn(ctx, "invalid {s}: '{s}'{s}", .{ what, val, if (e == error.Overflow) ": Value too large for defined data type" else "" });
+        cli.warn(ctx, "invalid {s}: {f}{s}", .{ what, cli.quoteArg(ctx, val), if (e == error.Overflow) ": Value too large for defined data type" else "" });
         return null;
     };
 }
@@ -210,29 +210,29 @@ fn setOption(ctx: cli.Context, cfg: *nl.Options, patterns: *Patterns, letter: u8
         'l' => {
             // A group too large to be counted is one that is never filled.
             const v = numparse.parseInt(u64, val, 10) catch |e| if (e == error.Overflow and val[0] != '-') std.math.maxInt(u64) else {
-                cli.warn(ctx, "invalid line number of blank lines: '{s}'{s}", .{ val, rangeSuffix(val) });
+                cli.warn(ctx, "invalid line number of blank lines: {f}{s}", .{ cli.quoteArg(ctx, val), rangeSuffix(val) });
                 return false;
             };
             cfg.join_blank = v;
         },
         'w' => {
             const v = numparse.parseInt(usize, val, 10) catch {
-                cli.warn(ctx, "invalid line number field width: '{s}'{s}", .{ val, rangeSuffix(val) });
+                cli.warn(ctx, "invalid line number field width: {f}{s}", .{ cli.quoteArg(ctx, val), rangeSuffix(val) });
                 return false;
             };
             if (v == 0) {
-                cli.warn(ctx, "invalid line number field width: '{s}': Numerical result out of range", .{val});
+                cli.warn(ctx, "invalid line number field width: {f}: Numerical result out of range", .{cli.quoteArg(ctx, val)});
                 return false;
             }
             if (v > std.math.maxInt(i32)) {
-                cli.warn(ctx, "invalid line number field width: '{s}': Value too large for defined data type", .{val});
+                cli.warn(ctx, "invalid line number field width: {f}: Value too large for defined data type", .{cli.quoteArg(ctx, val)});
                 return false;
             }
             cfg.width = v;
         },
         'n' => {
             if (std.mem.eql(u8, val, "ln")) cfg.format = .ln else if (std.mem.eql(u8, val, "rn")) cfg.format = .rn else if (std.mem.eql(u8, val, "rz")) cfg.format = .rz else {
-                cli.warn(ctx, "invalid line numbering format: '{s}'\nTry '{s} --help' for more information.", .{ val, ctx.name });
+                cli.warn(ctx, "invalid line numbering format: {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, val), ctx.name });
                 return false;
             }
         },

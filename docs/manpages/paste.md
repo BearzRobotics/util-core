@@ -153,7 +153,7 @@ See docs/compatibility/paste.md for details.
 
 # LIMITATIONS
 
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 - Windows and macOS untested.
 
 # VERSION

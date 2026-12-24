@@ -10,7 +10,6 @@ const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const copy = @import("../copy.zig");
 const backup = @import("../backup.zig");
-const quote = @import("../quote.zig");
 const sys = @import("../sys.zig");
 const posixacl = @import("../posixacl.zig");
 const dirat = @import("../dirat.zig");
@@ -329,11 +328,11 @@ fn restore(c: *copy.Copier, step: Step) bool {
 // unlike the copying's own.
 
 fn report(c: *copy.Copier, what: []const u8, name: []const u8, e: sys.E) bool {
-    return diagnose(c, "{s} {f}: {s}", .{ what, quote.quoteA(name), sys.errnoText(e) });
+    return diagnose(c, "{s} {f}: {s}", .{ what, c.qa(name), sys.errnoText(e) });
 }
 
 fn notDirectory(c: *copy.Copier, name: []const u8) bool {
-    return diagnose(c, "{f} exists but is not a directory", .{quote.quoteA(name)});
+    return diagnose(c, "{f} exists but is not a directory", .{c.qa(name)});
 }
 
 fn diagnose(c: *copy.Copier, comptime fmt: []const u8, args: anytype) bool {

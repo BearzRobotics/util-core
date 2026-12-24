@@ -230,7 +230,7 @@ fn parseList(ctx: cli.Context, text: []const u8, fields: bool) ?[]cut.Range {
         if (std.mem.indexOfNone(u8, n, "0123456789") != null) break;
         const v = std.fmt.parseInt(usize, n, 10) catch std.math.maxInt(usize);
         if (v == std.math.maxInt(usize)) {
-            cli.warn(ctx, "{s} '{s}' is too large\nTry '{s} --help' for more information.", .{ if (fields) "field number" else "byte/character offset", n, ctx.name });
+            cli.warn(ctx, "{s} {f} is too large\nTry '{s} --help' for more information.", .{ if (fields) "field number" else "byte/character offset", cli.quoteArg(ctx, n), ctx.name });
             return null;
         }
     }
@@ -240,8 +240,8 @@ fn parseList(ctx: cli.Context, text: []const u8, fields: bool) ?[]cut.Range {
             .no_endpoint => cli.warn(ctx, "invalid range with no endpoint: -\nTry '{s} --help' for more information.", .{ctx.name}),
             .zero_position => cli.warn(ctx, "{s} are numbered from 1\nTry '{s} --help' for more information.", .{ if (fields) "fields" else "byte/character positions", ctx.name }),
             .bad_value => |tok| if (fields) {
-                cli.warn(ctx, "invalid field value '{s}'\nTry '{s} --help' for more information.", .{ tok, ctx.name });
-            } else cli.warn(ctx, "invalid byte/character position '{s}'\nTry '{s} --help' for more information.", .{ tok, ctx.name }),
+                cli.warn(ctx, "invalid field value {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, tok), ctx.name });
+            } else cli.warn(ctx, "invalid byte/character position {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, tok), ctx.name }),
             .decreasing => cli.warn(ctx, "invalid decreasing range\nTry '{s} --help' for more information.", .{ctx.name}),
         }
         return null;

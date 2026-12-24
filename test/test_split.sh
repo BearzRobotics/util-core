@@ -4,6 +4,8 @@
 # suffixes). --filter and -u need processes; they are tested through a file.
 UTIL="split"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 TREE_CONTENT=1
 help_cmp
 S='seq 1 25 > in; seq 1 105 > in105; printf "no newline at end" > nonl; : > empty; printf "aaaa\nbb\ncccccc\nd\neeeeeeeeee\nf\n" > words; printf "a\0b\0cc\0ddd\0" > nul; printf "one\ntwo\nthree\nfour\nfive\nsix\nseven\n" > seven; awk "BEGIN{srand(7); for(i=0;i<300;i++){n=int(rand()*30); s=\"\"; for(j=0;j<n;j++) s=s sprintf(\"%c\",97+int(rand()*26)); print s}}" > rnd; awk "BEGIN{srand(3); for(i=0;i<5000;i++) printf \"%c\", 1+int(rand()*254)}" | tr "\n" "x" > bin; echo >> bin'

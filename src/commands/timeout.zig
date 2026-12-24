@@ -40,11 +40,11 @@ pub fn main(ctx: cli.Context) u8 {
             'p' => preserve = true,
             'v' => verbose = true,
             'k' => kill_after = timeout.parseDuration(o.arg.?) orelse {
-                getopt.usageError(ctx, "invalid time interval {f}", .{cli.quoteC(o.arg.?)});
+                getopt.usageError(ctx, "invalid time interval {f}", .{cli.quoteArg(ctx, o.arg.?)});
                 return 125;
             },
             's' => signal = sys.signalNumber(o.arg.?) orelse {
-                getopt.usageError(ctx, "{f}: invalid signal", .{cli.quoteC(o.arg.?)});
+                getopt.usageError(ctx, "{f}: invalid signal", .{cli.quoteArg(ctx, o.arg.?)});
                 return 125;
             },
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 125,
@@ -59,7 +59,7 @@ pub fn main(ctx: cli.Context) u8 {
         return 125;
     }
     const duration = timeout.parseDuration(ops[0]) orelse {
-        getopt.usageError(ctx, "invalid time interval {f}", .{cli.quoteC(ops[0])});
+        getopt.usageError(ctx, "invalid time interval {f}", .{cli.quoteArg(ctx, ops[0])});
         return 125;
     };
     const command = ops[1..];
@@ -95,7 +95,7 @@ pub fn main(ctx: cli.Context) u8 {
             error.NotDir => "Not a directory",
             else => @errorName(e),
         };
-        cli.warn(ctx, "failed to run command {f}: {s}", .{ cli.quoteC(command[0]), text });
+        cli.warn(ctx, "failed to run command {f}: {s}", .{ cli.quoteArg(ctx, command[0]), text });
         return timeout.spawnFailureStatus(e);
     };
     const pid = child.id.?;
@@ -143,7 +143,7 @@ fn report(context: ?*anyopaque, ev: timeout.Event) void {
         .sending_signal => |sig| {
             var nb: [16]u8 = undefined;
             const sn = sys.signalName(sig, &nb) orelse "?";
-            cli.warn(r.ctx.*, "sending signal {s} to command {f}", .{ sn, cli.quoteC(r.name) });
+            cli.warn(r.ctx.*, "sending signal {s} to command {f}", .{ sn, cli.quoteArg(r.ctx.*, r.name) });
         },
     }
 }

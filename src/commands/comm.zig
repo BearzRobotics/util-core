@@ -89,11 +89,11 @@ pub fn main(ctx: cli.Context) u8 {
     if (operands.items.len < 2) {
         if (operands.items.len == 0) {
             cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
-        } else cli.warn(ctx, "missing operand after '{s}'\nTry '{s} --help' for more information.", .{ operands.items[0], ctx.name });
+        } else cli.warn(ctx, "missing operand after {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, operands.items[0]), ctx.name });
         return 1;
     }
     if (operands.items.len > 2) {
-        cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ operands.items[2], ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, operands.items[2]), ctx.name });
         return 1;
     }
     var dashes: usize = 0;

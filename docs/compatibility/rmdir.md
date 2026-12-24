@@ -29,7 +29,7 @@ None. Behaviour that is not GNU's is listed under "Known deviations and gaps".
 ## Known deviations and gaps
 
 - `rmdir .` is refused by our code before calling the OS (the standard library treats EINVAL from rmdir as a programmer bug and panics); the message matches GNU's.
-- `--help` omits the "GNU coreutils online help" footer; ASCII quotes in diagnostics, also in a UTF-8 locale.
+- `--help` omits the "GNU coreutils online help" footer.
 
 ## Tests
 

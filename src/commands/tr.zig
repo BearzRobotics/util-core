@@ -83,16 +83,16 @@ pub fn main(ctx: cli.Context) u8 {
     if (n > 2 or (delete and !squeeze and n > 1)) {
         const extra = operands.items[if (delete and !squeeze) 1 else 2];
         if (delete and !squeeze and n == 2) {
-            cli.warn(ctx, "extra operand '{s}'\nOnly one string may be given when deleting without squeezing repeats.\n" ++ try_line, .{ extra, ctx.name });
-        } else cli.warn(ctx, "extra operand '{s}'\n" ++ try_line, .{ extra, ctx.name });
+            cli.warn(ctx, "extra operand {f}\nOnly one string may be given when deleting without squeezing repeats.\n" ++ try_line, .{ cli.quoteArg(ctx, extra), ctx.name });
+        } else cli.warn(ctx, "extra operand {f}\n" ++ try_line, .{ cli.quoteArg(ctx, extra), ctx.name });
         return 1;
     }
     if (n == 1 and !delete and !squeeze) {
-        cli.warn(ctx, "missing operand after '{s}'\nTwo strings must be given when translating.\n" ++ try_line, .{ operands.items[0], ctx.name });
+        cli.warn(ctx, "missing operand after {f}\nTwo strings must be given when translating.\n" ++ try_line, .{ cli.quoteArg(ctx, operands.items[0]), ctx.name });
         return 1;
     }
     if (n == 1 and delete and squeeze) {
-        cli.warn(ctx, "missing operand after '{s}'\nTwo strings must be given when both deleting and squeezing repeats.\n" ++ try_line, .{ operands.items[0], ctx.name });
+        cli.warn(ctx, "missing operand after {f}\nTwo strings must be given when both deleting and squeezing repeats.\n" ++ try_line, .{ cli.quoteArg(ctx, operands.items[0]), ctx.name });
         return 1;
     }
     var buf: [8192]u8 = undefined;
@@ -120,6 +120,7 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: tr.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
+    var shown: [1024]u8 = undefined;
     switch (ev) {
         .trailing_backslash => cli.warn(ctx.*, "warning: an unescaped backslash at end of string is not portable", .{}),
         .ambiguous_octal => |d| cli.warn(ctx.*, "warning: the ambiguous octal escape \\{s} is being\n\tinterpreted as the 2-byte sequence \\0{c}{c}, {c}", .{ d[0..3], d[0], d[1], d[2] }),
@@ -131,8 +132,8 @@ fn report(context: ?*anyopaque, ev: tr.Event) void {
         .invalid_class => |s| if (s.len == 0)
             cli.warn(ctx.*, "missing character class name '[::]'", .{})
         else
-            cli.warn(ctx.*, "invalid character class '{s}'", .{s}),
-        .invalid_repeat => |s| cli.warn(ctx.*, "invalid repeat count '{s}' in [c*n] construct", .{s}),
+            cli.warn(ctx.*, "invalid character class {f}", .{printable(ctx.*, &shown, s)}),
+        .invalid_repeat => |s| cli.warn(ctx.*, "invalid repeat count {f} in [c*n] construct", .{printable(ctx.*, &shown, s)}),
         .repeat_in_string1 => cli.warn(ctx.*, "the [c*] repeat construct may not appear in string1", .{}),
         .several_fills => cli.warn(ctx.*, "only one [c*] repeat construct may appear in string2", .{}),
         .equiv_in_string2 => cli.warn(ctx.*, "[=c=] expressions may not appear in string2 when translating", .{}),
@@ -161,4 +162,17 @@ fn help(ctx: cli.Context) u8 {
         "  -t, --truncate-set1     first truncate STRING1 to length of STRING2\n" ++
         "      --help        display this help and exit\n" ++
         "      --version     output version information and exit\n")) 0 else 1;
+}
+
+/// GNU tr writes each unprintable byte of a set as \ooo before quoting it, so
+/// that the message shows the escape with its backslash doubled. A set too long
+/// for `buf` is cut short.
+fn printable(ctx: cli.Context, buf: []u8, text: []const u8) cli.QuotedC {
+    var w: std.Io.Writer = .fixed(buf);
+    for (text) |c| {
+        if (c >= 0x80 or c < 0x20 or c == 0x7f) {
+            w.print("\\{o:0>3}", .{c}) catch break;
+        } else w.writeByte(c) catch break;
+    }
+    return cli.quoteArg(ctx, w.buffered());
 }

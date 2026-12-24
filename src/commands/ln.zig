@@ -167,11 +167,11 @@ pub fn main(ctx: cli.Context) u8 {
         dest_dir = d;
     } else if (cfg.no_target_dir) {
         if (n == 1) {
-            cli.warn(ctx, "missing destination file operand after {f}\nTry '{s} --help' for more information.", .{ cli.quoteA(files.items[0]), ctx.name });
+            cli.warn(ctx, "missing destination file operand after {f}\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, files.items[0]), ctx.name });
             return 1;
         }
         if (n > 2) {
-            cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteA(files.items[2]), ctx.name });
+            cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, files.items[2]), ctx.name });
             return 1;
         }
     } else if (n == 1) {
@@ -183,8 +183,8 @@ pub fn main(ctx: cli.Context) u8 {
             sources = files.items[0 .. n - 1];
         } else if (n > 2) {
             if (Io.Dir.cwd().statFile(ctx.io, last, .{})) |_| {
-                cli.warn(ctx, "target {f} is not a directory", .{cli.quoteA(last)});
-            } else |e| cli.warn(ctx, "target {f}: {s}", .{ cli.quoteA(last), cli.errText(e) });
+                cli.warn(ctx, "target {f} is not a directory", .{cli.quoteNameA(ctx, last)});
+            } else |e| cli.warn(ctx, "target {f}: {s}", .{ cli.quoteNameA(ctx, last), cli.errText(e) });
             return 1;
         }
     }
@@ -215,8 +215,8 @@ fn setTargetDir(ctx: cli.Context, cfg: *Config, d: []const u8) bool {
     }
     if (!isDir(ctx, d, true)) {
         if (Io.Dir.cwd().statFile(ctx.io, d, .{})) |_| {
-            cli.warn(ctx, "target {f} is not a directory", .{cli.quoteA(d)});
-        } else |e| cli.warn(ctx, "failed to access {f}: {s}", .{ cli.quoteA(d), cli.errText(e) });
+            cli.warn(ctx, "target {f} is not a directory", .{cli.quoteNameA(ctx, d)});
+        } else |e| cli.warn(ctx, "failed to access {f}: {s}", .{ cli.quoteNameA(ctx, d), cli.errText(e) });
         return false;
     }
     cfg.target_dir = d;
@@ -231,25 +231,25 @@ fn report(context: ?*anyopaque, ev: ln.Event) void {
             var buf: [8192]u8 = undefined;
             const arrow: []const u8 = if (l.symbolic) "->" else "=>";
             const line = if (l.backup) |b|
-                std.fmt.bufPrint(&buf, "{f} ~ {f} {s} {f}\n", .{ cli.quoteA(b), cli.quoteA(l.dest), arrow, cli.quoteA(l.src) }) catch return
+                std.fmt.bufPrint(&buf, "{f} ~ {f} {s} {f}\n", .{ cli.quoteNameA(ctx.*, b), cli.quoteNameA(ctx.*, l.dest), arrow, cli.quoteNameA(ctx.*, l.src) }) catch return
             else
-                std.fmt.bufPrint(&buf, "{f} {s} {f}\n", .{ cli.quoteA(l.dest), arrow, cli.quoteA(l.src) }) catch return;
+                std.fmt.bufPrint(&buf, "{f} {s} {f}\n", .{ cli.quoteNameA(ctx.*, l.dest), arrow, cli.quoteNameA(ctx.*, l.src) }) catch return;
             _ = cli.writeStdout(ctx.io, line);
         },
-        .cannot_access => |f| cli.warn(ctx.*, "failed to access {f}: {s}", .{ cli.quoteA(f.path), cli.errText(f.err) }),
-        .directory_source => |p| cli.warn(ctx.*, "{f}: hard link not allowed for directory", .{cli.quote(p)}),
-        .exists => |f| cli.warn(ctx.*, "failed to create {s} {f}: File exists", .{ kindName(f.symbolic), cli.quoteA(f.dest) }),
-        .same_file => |f| cli.warn(ctx.*, "{f} and {f} are the same file", .{ cli.quoteA(f.src), cli.quoteA(f.dest) }),
-        .backup_failed => |f| cli.warn(ctx.*, "cannot backup {f}: {s}", .{ cli.quoteA(f.dest), sys.errnoText(f.errno) }),
-        .remove_failed => |f| cli.warn(ctx.*, "cannot remove {f}: {s}", .{ cli.quoteA(f.dest), cli.errText(f.err) }),
+        .cannot_access => |f| cli.warn(ctx.*, "failed to access {f}: {s}", .{ cli.quoteNameA(ctx.*, f.path), cli.errText(f.err) }),
+        .directory_source => |p| cli.warn(ctx.*, "{f}: hard link not allowed for directory", .{cli.quoteName(ctx.*, p)}),
+        .exists => |f| cli.warn(ctx.*, "failed to create {s} {f}: File exists", .{ kindName(f.symbolic), cli.quoteNameA(ctx.*, f.dest) }),
+        .same_file => |f| cli.warn(ctx.*, "{f} and {f} are the same file", .{ cli.quoteNameA(ctx.*, f.src), cli.quoteNameA(ctx.*, f.dest) }),
+        .backup_failed => |f| cli.warn(ctx.*, "cannot backup {f}: {s}", .{ cli.quoteNameA(ctx.*, f.dest), sys.errnoText(f.errno) }),
+        .remove_failed => |f| cli.warn(ctx.*, "cannot remove {f}: {s}", .{ cli.quoteNameA(ctx.*, f.dest), cli.errText(f.err) }),
         // GNU names the target of a symbolic link only when it can be at fault.
         .link_failed => |f| if (f.symbolic and (f.errno == .NAMETOOLONG or f.src.len == 0))
-            cli.warn(ctx.*, "failed to create {s} {f} -> {f}: {s}", .{ kindName(true), cli.quoteA(f.dest), cli.quoteA(f.src), sys.errnoText(f.errno) })
+            cli.warn(ctx.*, "failed to create {s} {f} -> {f}: {s}", .{ kindName(true), cli.quoteNameA(ctx.*, f.dest), cli.quoteNameA(ctx.*, f.src), sys.errnoText(f.errno) })
         else if (f.symbolic)
-            cli.warn(ctx.*, "failed to create {s} {f}: {s}", .{ kindName(true), cli.quoteA(f.dest), sys.errnoText(f.errno) })
+            cli.warn(ctx.*, "failed to create {s} {f}: {s}", .{ kindName(true), cli.quoteNameA(ctx.*, f.dest), sys.errnoText(f.errno) })
         else
-            cli.warn(ctx.*, "failed to create {s} {f} => {f}: {s}", .{ kindName(false), cli.quoteA(f.dest), cli.quoteA(f.src), sys.errnoText(f.errno) }),
-        .unbackup_failed => |f| cli.warn(ctx.*, "cannot un-backup {f}: {s}", .{ cli.quoteA(f.dest), sys.errnoText(f.errno) }),
+            cli.warn(ctx.*, "failed to create {s} {f} => {f}: {s}", .{ kindName(false), cli.quoteNameA(ctx.*, f.dest), cli.quoteNameA(ctx.*, f.src), sys.errnoText(f.errno) }),
+        .unbackup_failed => |f| cli.warn(ctx.*, "cannot un-backup {f}: {s}", .{ cli.quoteNameA(ctx.*, f.dest), sys.errnoText(f.errno) }),
     }
 }
 
@@ -260,7 +260,7 @@ fn kindName(symbolic: bool) []const u8 {
 /// The -i question: "ln: replace 'dest'? " on stderr, a line of stdin as the answer.
 fn confirm(context: ?*anyopaque, dest: []const u8) bool {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.writeStderrNoNl(ctx.*, "{s}: replace {f}? ", .{ ctx.name, cli.quoteA(dest) });
+    cli.writeStderrNoNl(ctx.*, "{s}: replace {f}? ", .{ ctx.name, cli.quoteNameA(ctx.*, dest) });
     return cli.readYes(ctx.io, Io.File.stdin());
 }
 

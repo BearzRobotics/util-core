@@ -32,9 +32,9 @@ fn confirm(context: ?*anyopaque, p: copy.Prompt) bool {
     const r: *Routing = @ptrCast(@alignCast(context.?));
     const ctx = r.ctx;
     switch (p.kind) {
-        .replace_override => cli.writeStderrNoNl(ctx, "{s}: replace {f}, overriding mode {o:0>4} ({s})? ", .{ ctx.name, cli.quoteA(p.path), p.mode, &p.perms }),
-        .unwritable => cli.writeStderrNoNl(ctx, "{s}: unwritable {f} (mode {o:0>4}, {s}); try anyway? ", .{ ctx.name, cli.quoteA(p.path), p.mode, &p.perms }),
-        .overwrite => cli.writeStderrNoNl(ctx, "{s}: overwrite {f}? ", .{ ctx.name, cli.quoteA(p.path) }),
+        .replace_override => cli.writeStderrNoNl(ctx, "{s}: replace {f}, overriding mode {o:0>4} ({s})? ", .{ ctx.name, cli.quoteNameA(ctx, p.path), p.mode, &p.perms }),
+        .unwritable => cli.writeStderrNoNl(ctx, "{s}: unwritable {f} (mode {o:0>4}, {s}); try anyway? ", .{ ctx.name, cli.quoteNameA(ctx, p.path), p.mode, &p.perms }),
+        .overwrite => cli.writeStderrNoNl(ctx, "{s}: overwrite {f}? ", .{ ctx.name, cli.quoteNameA(ctx, p.path) }),
     }
     return cli.readYes(ctx.io, Io.File.stdin());
 }

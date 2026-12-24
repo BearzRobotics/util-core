@@ -3,6 +3,8 @@
 # "dd invocation", POSIX dd. The timing/rate line of the statistics is masked.
 UTIL="dd"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 W="$(mktemp -d)"; cd "$W"
 printf 'hello world\nsecond line  \nthird\n' > text

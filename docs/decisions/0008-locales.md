@@ -54,3 +54,13 @@ decimal comma anywhere but in `'` output and in `sort`; eras and alternative
 digits (`%E`, `%O`); translated messages and the translated `ls` time layouts.
 `%^` upper-cases non-ASCII letters, which GNU leaves alone. In `ls` columns a
 separator of several bytes (as in fr_FR) is counted by bytes.
+
+## Quoting follows the codeset (2026-12-24)
+
+Messages stay English, but their quoting follows the locale's codeset, as
+GNU's does: in a UTF-8 locale GNU's `quote()` puts ‘ and ’ around a string
+(as do the `locale` and `clocale` quoting styles), and printable non-ASCII
+characters of a name are written as they are. In the C locale the marks are
+ASCII and other bytes are escaped. This needs no locale data. The programs
+pass the locale down; a library caller keeps the C-locale form unless it sets
+the `utf8` field of the options or quoting value it passes.

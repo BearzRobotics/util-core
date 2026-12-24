@@ -3,6 +3,8 @@
 # invocation"; POSIX.1-2024 rmdir.
 UTIL="rmdir"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 
 printf "\n[ Basic ]\n"
 run_tree "one empty directory"     'mkdir a' a

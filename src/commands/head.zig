@@ -172,7 +172,7 @@ fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *head.Options, header: *h
     // A size letter directly after the digits belongs to the count.
     if (i < a.len and std.mem.indexOfScalar(u8, "bkm", a[i]) != null) digits_end = i + 1;
     const num = count_arg.parse(a[1..digits_end]) orelse {
-        cli.warn(ctx, "invalid number of lines: '{s}'", .{a[1..digits_end]});
+        cli.warn(ctx, "invalid number of lines: {f}", .{cli.quoteArg(ctx, a[1..digits_end])});
         return false;
     };
     cfg.count = num.value;
@@ -190,7 +190,7 @@ fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *head.Options, header: *h
 
 fn setCount(ctx: cli.Context, cfg: *head.Options, bytes: bool, text: []const u8) bool {
     const c = count_arg.parse(text) orelse {
-        cli.warn(ctx, "invalid number of {s}: '{s}'", .{ if (bytes) "bytes" else "lines", text });
+        cli.warn(ctx, "invalid number of {s}: {f}", .{ if (bytes) "bytes" else "lines", cli.quoteArg(ctx, text) });
         return false;
     };
     cfg.bytes = bytes;

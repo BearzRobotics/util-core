@@ -58,7 +58,7 @@ const Ext = struct {
         }
         if (res.status >= 2) {
             var b: [512]u8 = undefined;
-            cli.warn(x.ctx, "{s}", .{subprog.describe(&b, x.program, res.status)});
+            cli.warn(x.ctx, "{s}", .{subprog.describe(&b, x.program, res.status, cli.utf8Locale(x.ctx.environ, false))});
             x.failed = true;
             return error.SubsidiaryFailed;
         }
@@ -173,9 +173,9 @@ pub fn main(ctx: cli.Context) u8 {
     const ops = parser.operands.items;
     if (ops.len < 3) {
         const last: []const u8 = if (ctx.args.len > 0) ctx.args[ctx.args.len - 1] else ctx.name;
-        return usage(ctx, "missing operand after '{s}'", .{last});
+        return usage(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, last)});
     }
-    if (ops.len > 3) return usage(ctx, "extra operand '{s}'", .{ops[3]});
+    if (ops.len > 3) return usage(ctx, "extra operand {f}", .{cli.quoteArg(ctx, ops[3])});
     if (as_json and (letter != null or merge or write_quit or o.initial_tab)) return usage(ctx, "option --json is incompatible with output style options", .{});
     for (0..3) |i| o.labels[i] = if (i < nlabels) labels[i] else ops[i];
     if (letter) |l| switch (l) {
@@ -231,7 +231,7 @@ pub fn main(ctx: cli.Context) u8 {
             };
         }
         if (failed) {
-            cli.warn(ctx, "subsidiary program 'diff' failed (exit status 2)", .{});
+            cli.warn(ctx, "subsidiary program {f} failed (exit status 2)", .{cli.quoteArg(ctx, "diff")});
             return 2;
         }
         // The first pair that is binary and differs is named.

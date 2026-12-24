@@ -55,9 +55,9 @@ fn report(context: ?*anyopaque, ev: mkfifo.Event) void {
     switch (ev.failure) {
         .create => |e| {
             if (sys.mknod_unsupported and e == .NOSYS) {
-                cli.warn(ctx.*, "error: cannot create fifo {f}: {s}", .{ cli.quoteA(ev.name), sys.mknod_unsupported_text });
-            } else cli.warn(ctx.*, "cannot create fifo {f}: {s}", .{ cli.quoteA(ev.name), sys.errnoText(e) });
+                cli.warn(ctx.*, "error: cannot create fifo {f}: {s}", .{ cli.quoteNameA(ctx.*, ev.name), sys.mknod_unsupported_text });
+            } else cli.warn(ctx.*, "cannot create fifo {f}: {s}", .{ cli.quoteNameA(ctx.*, ev.name), sys.errnoText(e) });
         },
-        .permissions => |e| cli.warn(ctx.*, "cannot set permissions of {f}: {s}", .{ cli.quoteA(ev.name), sys.errnoText(e) }),
+        .permissions => |e| cli.warn(ctx.*, "cannot set permissions of {f}: {s}", .{ cli.quoteNameA(ctx.*, ev.name), sys.errnoText(e) }),
     }
 }

@@ -22,7 +22,7 @@ pub fn main(ctx: cli.Context) u8 {
         .opt => |o| switch (o.id) {
             'a' => opts.all = true,
             'i' => opts.ignore = parseIgnore(o.arg.?) orelse {
-                cli.warn(ctx, "invalid number: {f}", .{cli.quoteC(o.arg.?)});
+                cli.warn(ctx, "invalid number: {f}", .{cli.quoteArg(ctx, o.arg.?)});
                 return 1;
             },
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
@@ -30,7 +30,7 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     if (parser.operands.items.len > 0) {
-        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(parser.operands.items[0])});
+        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, parser.operands.items[0])});
         return 1;
     }
     var buf: [64]u8 = undefined;

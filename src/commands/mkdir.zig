@@ -100,7 +100,7 @@ pub fn main(ctx: cli.Context) u8 {
     var decided: u16 = 0;
     if (mode_text) |t| {
         final_mode = mode_mod.applyTracked(t, 0o777, true, umask, &decided) orelse {
-            cli.warn(ctx, "invalid mode {f}", .{cli.quoteC(t)});
+            cli.warn(ctx, "invalid mode {f}", .{cli.quoteArg(ctx, t)});
             return 1;
         };
     }
@@ -117,11 +117,11 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: mkdir.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .created => |p| cli.say(ctx.*, "created directory {f}", .{cli.quoteA(p)}),
-        .not_a_directory => |p| cli.warn(ctx.*, "cannot create directory {f}: Not a directory", .{cli.quoteC(p)}),
-        .exists => |p| cli.warn(ctx.*, "cannot create directory {f}: File exists", .{cli.quoteC(p)}),
-        .create_failed => |f| cli.warn(ctx.*, "cannot create directory {f}: {s}", .{ cli.quoteC(f.path), sys.errnoText(f.errno) }),
-        .chmod_failed => |f| cli.warn(ctx.*, "cannot set permissions of {f}: {s}", .{ cli.quoteC(f.path), sys.errnoText(f.errno) }),
+        .created => |p| cli.say(ctx.*, "created directory {f}", .{cli.quoteNameA(ctx.*, p)}),
+        .not_a_directory => |p| cli.warn(ctx.*, "cannot create directory {f}: Not a directory", .{cli.quoteArg(ctx.*, p)}),
+        .exists => |p| cli.warn(ctx.*, "cannot create directory {f}: File exists", .{cli.quoteArg(ctx.*, p)}),
+        .create_failed => |f| cli.warn(ctx.*, "cannot create directory {f}: {s}", .{ cli.quoteArg(ctx.*, f.path), sys.errnoText(f.errno) }),
+        .chmod_failed => |f| cli.warn(ctx.*, "cannot set permissions of {f}: {s}", .{ cli.quoteArg(ctx.*, f.path), sys.errnoText(f.errno) }),
     }
 }
 

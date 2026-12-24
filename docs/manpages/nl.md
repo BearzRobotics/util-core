@@ -190,7 +190,7 @@ See docs/compatibility/nl.md for details.
 # LIMITATIONS
 
 - Characters are bytes; no multibyte handling.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 # VERSION
 

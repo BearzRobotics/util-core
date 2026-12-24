@@ -40,10 +40,7 @@ fn parseSymbols(ctx: cli.Context, str_in: []const u8, table: []const dd.Sym, exc
             }
         }
         if (found == null) {
-            if (@import("../quotearg.zig").quoteAlloc(ctx.gpa, piece, .locale, null)) |q| {
-                defer ctx.gpa.free(q);
-                cli.warn(ctx, "{s}: {s}", .{ msg, q });
-            } else |_| cli.warn(ctx, "{s}", .{msg});
+            cli.warn(ctx, "{s}: {f}", .{ msg, cli.quoteArg(ctx, piece) });
             return usageFail(ctx);
         }
         if (exclusive) value = found.? else value |= found.?;
@@ -81,7 +78,7 @@ fn parseInteger(ctx: cli.Context, str: []const u8, err: *IntErr) i64 {
             return std.math.maxInt(i64);
         }
         if (prod[0] == 0 and std.mem.startsWith(u8, str, "0x")) {
-            cli.warn(ctx, "warning: {f} is a zero multiplier; use {f} if that is intended", .{ cli.quoteC("0x"), cli.quoteC("00x") });
+            cli.warn(ctx, "warning: {f} is a zero multiplier; use {f} if that is intended", .{ cli.quoteArg(ctx, "0x"), cli.quoteArg(ctx, "00x") });
         }
         return prod[0];
     }
@@ -118,7 +115,7 @@ fn scanArgs(ctx: cli.Context, d: *dd.Job, args: []const []const u8) Bad!void {
     for (args) |name| {
         const eq = std.mem.indexOfScalar(u8, name, '=');
         if (eq == null) {
-            cli.warn(ctx, "unrecognized operand {f}", .{cli.quoteA(name)});
+            cli.warn(ctx, "unrecognized operand {f}", .{cli.quoteNameA(ctx, name)});
             return usageFail(ctx);
         }
         const val = name[eq.? + 1 ..];
@@ -168,7 +165,7 @@ fn scanArgs(ctx: cli.Context, d: *dd.Job, args: []const []const u8) Bad!void {
                 count = n;
                 count_b = has_b;
             } else {
-                cli.warn(ctx, "unrecognized operand {f}", .{cli.quoteA(name)});
+                cli.warn(ctx, "unrecognized operand {f}", .{cli.quoteNameA(ctx, name)});
                 return usageFail(ctx);
             }
             if (invalid == .ok) {
@@ -176,8 +173,8 @@ fn scanArgs(ctx: cli.Context, d: *dd.Job, args: []const []const u8) Bad!void {
             }
             if (invalid != .ok) {
                 if (invalid == .overflow) {
-                    cli.warn(ctx, "invalid number: {f}: Value too large for defined data type", .{cli.quoteA(val)});
-                } else cli.warn(ctx, "invalid number: {f}", .{cli.quoteA(val)});
+                    cli.warn(ctx, "invalid number: {f}: Value too large for defined data type", .{cli.quoteNameA(ctx, val)});
+                } else cli.warn(ctx, "invalid number: {f}", .{cli.quoteNameA(ctx, val)});
                 return error.BadOperand;
             }
             if (target) |t| t.* = @intCast(n);
@@ -192,7 +189,7 @@ fn scanArgs(ctx: cli.Context, d: *dd.Job, args: []const []const u8) Bad!void {
     if (d.conversion_blocksize == 0) d.conv &= ~(dd.C_BLOCK | dd.C_UNBLOCK);
     if (d.iflags & (dd.O_DSYNC | dd.O_SYNC) != 0) d.iflags |= dd.O_RSYNC;
     if (d.oflags & dd.O_FULLBLOCK != 0) {
-        cli.warn(ctx, "invalid output flag: {f}", .{cli.quoteC("fullblock")});
+        cli.warn(ctx, "invalid output flag: {f}", .{cli.quoteArg(ctx, "fullblock")});
         return usageFail(ctx);
     }
     if (skip_b) d.iflags |= dd.O_SKIP_BYTES;
@@ -228,6 +225,7 @@ fn fatal(ctx: cli.Context, msg: []const u8) Bad {
 
 pub fn main(ctx: cli.Context) u8 {
     var d = dd.Job.init(.{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ }, .{ .context = @constCast(&ctx), .func = report });
+    d.utf8 = cli.utf8Locale(ctx.environ, false);
 
     // Only --help and --version are options (getopt with a leading "+").
     var list: std.ArrayList([]const u8) = .empty;

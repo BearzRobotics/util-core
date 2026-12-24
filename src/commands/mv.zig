@@ -34,7 +34,7 @@ pub fn main(ctx: cli.Context) u8 {
 }
 
 fn run(ctx: cli.Context, out: *cli.Out) u8 {
-    var x: copy.Opts = .{};
+    var x: copy.Opts = .{ .utf8 = cli.utf8Locale(ctx.environ, false) };
     x.copy_as_regular = false;
     x.dereference = .never;
     x.move_mode = true;
@@ -138,7 +138,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     if (n_files <= @intFromBool(target_directory == null)) {
         if (n_files == 0) {
             cli.warn(ctx, "missing file operand", .{});
-        } else cli.warn(ctx, "missing destination file operand after {f}", .{cli.quoteA(operands[0])});
+        } else cli.warn(ctx, "missing destination file operand after {f}", .{cli.quoteNameA(ctx, operands[0])});
         return usageFail(ctx);
     }
     var e: E = .SUCCESS;
@@ -148,13 +148,13 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             return 1;
         }
         if (n_files > 2) {
-            cli.warn(ctx, "extra operand {f}", .{cli.quoteA(operands[2])});
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteNameA(ctx, operands[2])});
             return usageFail(ctx);
         }
     } else if (target_directory) |t| {
         const st = sys.fileStat(t, true, &e);
         if (st == null or !st.?.isDir()) {
-            cli.warn(ctx, "target directory {f}: {s}", .{ cli.quoteA(t), sys.errnoText(if (st == null) e else .NOTDIR) });
+            cli.warn(ctx, "target directory {f}: {s}", .{ cli.quoteNameA(ctx, t), sys.errnoText(if (st == null) e else .NOTDIR) });
             return 1;
         }
     } else {
@@ -171,7 +171,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             } else {
                 const err: E = if (st == null) e else .NOTDIR;
                 if (n_files > 2) {
-                    cli.warn(ctx, "target {f}: {s}", .{ cli.quoteA(last), sys.errnoText(err) });
+                    cli.warn(ctx, "target {f}: {s}", .{ cli.quoteNameA(ctx, last), sys.errnoText(err) });
                     return 1;
                 }
             }

@@ -56,14 +56,14 @@ pub fn die(ctx: cli.Context, arg: []const u8, context: []const u8, table: []cons
 /// Like `die`, with a usage line (GNU grep prints one) before the hint.
 pub fn dieEx(ctx: cli.Context, arg: []const u8, context: []const u8, table: []const Entry, r: Result, usage_line: ?[]const u8) void {
     const problem = if (r == .ambiguous) "ambiguous" else "invalid";
-    cli.warn(ctx, "{s} argument {f} for '{s}'", .{ problem, cli.quoteC(arg), context });
+    cli.warn(ctx, "{s} argument {f} for {f}", .{ problem, cli.quoteArg(ctx, arg), cli.quoteArg(ctx, context) });
     cli.writeStderr(ctx, "Valid arguments are:", .{});
     for (table, 0..) |entry, i| {
         const starts_line = i == 0 or table[i - 1].value != entry.value;
         const ends_line = i + 1 == table.len or table[i + 1].value != entry.value;
-        cli.writeStderrNoNl(ctx, "{s}'{s}'{s}", .{
+        cli.writeStderrNoNl(ctx, "{s}{f}{s}", .{
             if (starts_line) "  - " else ", ",
-            entry.name,
+            cli.quoteArg(ctx, entry.name),
             if (ends_line) "\n" else "",
         });
     }

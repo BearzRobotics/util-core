@@ -85,7 +85,7 @@ fn report(context: ?*anyopaque, ev: tee.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     const text = if (ev.errno) |e| sys.errnoText(e) else cli.errText(ev.err);
     if (ev.read) return cli.warn(ctx.*, "read error: {s}", .{text});
-    cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(ev.name), text });
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), text });
 }
 
 fn oom(ctx: cli.Context) u8 {

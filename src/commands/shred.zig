@@ -25,7 +25,7 @@ fn usageFail(ctx: cli.Context) u8 {
 }
 
 pub fn main(ctx: cli.Context) u8 {
-    var o: shred.Options = .{};
+    var o: shred.Options = .{ .utf8 = cli.utf8Locale(ctx.environ, false) };
     var random_source: ?[]const u8 = null;
     var json_in = false;
     var p = getopt.Parser.init(ctx, "fn:s:uvxz", &.{
@@ -49,9 +49,9 @@ pub fn main(ctx: cli.Context) u8 {
                 const r = human.strtoumaxBase(opt.arg.?, "", true);
                 if (r.err != .ok or r.value > std.math.maxInt(usize) / 4) {
                     if (r.err == .overflow)
-                        cli.warn(ctx, "invalid number of passes: {f}: Value too large for defined data type", .{cli.quoteC(opt.arg.?)})
+                        cli.warn(ctx, "invalid number of passes: {f}: Value too large for defined data type", .{cli.quoteArg(ctx, opt.arg.?)})
                     else
-                        cli.warn(ctx, "invalid number of passes: {f}", .{cli.quoteC(opt.arg.?)});
+                        cli.warn(ctx, "invalid number of passes: {f}", .{cli.quoteArg(ctx, opt.arg.?)});
                     return 1;
                 }
                 o.n_iterations = r.value;
@@ -78,7 +78,7 @@ pub fn main(ctx: cli.Context) u8 {
             's' => {
                 const r = human.strtoumaxBase(opt.arg.?, "cbBkKMGTPEZYRQ0", true);
                 if (r.err != .ok or r.value > std.math.maxInt(i64)) {
-                    cli.warn(ctx, "invalid file size: {f}", .{cli.quoteC(opt.arg.?)});
+                    cli.warn(ctx, "invalid file size: {f}", .{cli.quoteArg(ctx, opt.arg.?)});
                     return 1;
                 }
                 o.size = @intCast(r.value);
@@ -103,7 +103,7 @@ pub fn main(ctx: cli.Context) u8 {
     var random_file: ?Io.File = null;
     if (random_source) |rs| {
         random_file = Io.Dir.cwd().openFile(ctx.io, rs, .{}) catch |err| {
-            cli.warn(ctx, "{f}: {s}", .{ cli.quote(rs), cli.errText(err) });
+            cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, rs), cli.errText(err) });
             return 1;
         };
     }
@@ -114,7 +114,7 @@ pub fn main(ctx: cli.Context) u8 {
     const ok = shred.run(env, o, files, .{ .context = @constCast(&ctx), .func = report }) catch |err| switch (err) {
         error.OutOfMemory => return 1,
         error.RandomSourceExhausted => {
-            cli.warn(ctx, "{f}: end of file", .{cli.quoteA(random_source orelse "getrandom")});
+            cli.warn(ctx, "{f}: end of file", .{cli.quoteNameA(ctx, random_source orelse "getrandom")});
             return 1;
         },
     };

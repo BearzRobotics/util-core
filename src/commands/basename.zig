@@ -43,7 +43,7 @@ pub fn main(ctx: cli.Context) u8 {
     }
     if (!multiple) {
         if (names.len > 2) {
-            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(names[2])});
+            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, names[2])});
             return 1;
         }
         if (names.len == 2) {

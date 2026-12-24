@@ -31,7 +31,7 @@ None.
 ## Known deviations and gaps
 
 - Comparison is bytewise (C locale); LC_COLLATE is not consulted.
-- `--help` text and diagnostic quoting are ASCII; wording follows GNU 9.7.
+- `--help` text is ASCII; wording follows GNU 9.7.
 - `-z` and `--total` are GNU extensions; POSIX specifies only `-1 -2 -3`.
 
 ## Tests

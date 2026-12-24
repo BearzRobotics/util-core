@@ -9,7 +9,8 @@
 //!
 //! The styles fall into three families: as is (`literal`), words for a shell
 //! (`shell*`) and backslash escapes (`c`, `c_maybe`, `escape`, `locale`,
-//! `clocale`). The locale styles use ASCII quote marks.
+//! `clocale`). The locale styles use ASCII quote marks in the C locale and
+//! ‘ and ’ when the caller says the locale is UTF-8.
 
 const std = @import("std");
 const unicode = @import("unicode.zig");
@@ -243,6 +244,23 @@ fn backslashed(out: *std.ArrayList(u8), gpa: Allocator, name: []const u8, mark: 
 
 const windows = @import("builtin").os.tag == .windows;
 
+/// The locale styles in a UTF-8 locale: between ‘ and ’, where a ’ in the name
+/// gets a backslash.
+fn curly(out: *std.ArrayList(u8), gpa: Allocator, name: []const u8, extra: ?*const ExtraSet) Allocator.Error!void {
+    try out.appendSlice(gpa, "\u{2018}");
+    var chars: Chars = .{ .name = name, .utf8 = true };
+    while (chars.next()) |ch| {
+        if (!ch.printable) {
+            try appendEscapes(out, gpa, ch.bytes);
+            continue;
+        }
+        if ((ch.ascii() == '\\' and !windows) or inExtra(extra, ch) or std.mem.eql(u8, ch.bytes, "\u{2019}"))
+            try out.append(gpa, '\\');
+        try out.appendSlice(gpa, ch.bytes);
+    }
+    try out.appendSlice(gpa, "\u{2019}");
+}
+
 /// Append the quoted form of `arg`.
 pub fn quote(out: *std.ArrayList(u8), gpa: Allocator, arg: []const u8, style: Style, extra: ?*const ExtraSet) Allocator.Error!void {
     return quoteIn(out, gpa, arg, style, extra, false);
@@ -260,8 +278,14 @@ pub fn quoteIn(out: *std.ArrayList(u8), gpa: Allocator, arg: []const u8, style: 
         .c => try backslashed(out, gpa, arg, '"', extra, true, utf8, false),
         // The two styles of messages. On Windows a backslash separates the
         // names in a path, so a message shows it as it was typed.
-        .clocale => try backslashed(out, gpa, arg, '"', extra, true, utf8, windows),
-        .locale => try backslashed(out, gpa, arg, '\'', extra, true, utf8, windows),
+        .clocale => if (utf8)
+            try curly(out, gpa, arg, extra)
+        else
+            try backslashed(out, gpa, arg, '"', extra, true, utf8, windows),
+        .locale => if (utf8)
+            try curly(out, gpa, arg, extra)
+        else
+            try backslashed(out, gpa, arg, '\'', extra, true, utf8, windows),
         .escape => try backslashed(out, gpa, arg, null, extra, true, utf8, false),
         // The quotes are what protect an extra character here.
         .c_maybe => if (cNeedsQuotes(arg, extra, utf8))

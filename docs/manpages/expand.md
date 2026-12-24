@@ -145,7 +145,7 @@ See docs/compatibility/expand.md for details.
 # LIMITATIONS
 
 - Columns count bytes (C locale); multibyte and wide characters are not measured.
-- `--help` text is GNU's, ASCII quotes in diagnostics.
+- `--help` text is GNU's.
 
 # VERSION
 

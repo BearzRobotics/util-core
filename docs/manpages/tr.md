@@ -232,7 +232,7 @@ See docs/compatibility/tr.md for details.
 # LIMITATIONS
 
 - Bytes only (C locale): no multibyte characters, no collation order, equivalence classes contain just their one character.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 
 # VERSION

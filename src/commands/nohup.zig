@@ -77,20 +77,20 @@ pub fn main(ctx: cli.Context) u8 {
                     shown = path;
                     break :blk f;
                 } else |e2| {
-                    cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteA(nohup.output_name), cli.errText(e1) });
-                    cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteA(path), cli.errText(e2) });
+                    cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteNameA(ctx, nohup.output_name), cli.errText(e1) });
+                    cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteNameA(ctx, path), cli.errText(e2) });
                     return failure;
                 }
             }
-            cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteA(nohup.output_name), cli.errText(e1) });
+            cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteNameA(ctx, nohup.output_name), cli.errText(e1) });
             return failure;
         };
         _ = sys.setUmask(mask);
         _ = sys.dup2(file.handle, 1);
         if (file.handle != Io.File.stdout().handle) file.close(ctx.io);
         switch (plan.stdout_notice) {
-            .ignoring_input_and_appending_output => cli.warn(ctx, "ignoring input and appending output to {f}", .{cli.quoteA(shown)}),
-            .appending_output => cli.warn(ctx, "appending output to {f}", .{cli.quoteA(shown)}),
+            .ignoring_input_and_appending_output => cli.warn(ctx, "ignoring input and appending output to {f}", .{cli.quoteNameA(ctx, shown)}),
+            .appending_output => cli.warn(ctx, "appending output to {f}", .{cli.quoteNameA(ctx, shown)}),
         }
     }
     var saved_stderr: ?sys.Handle = null;

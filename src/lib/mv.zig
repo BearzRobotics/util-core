@@ -11,7 +11,6 @@ const builtin = @import("builtin");
 const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const copy = @import("../copy.zig");
-const quote = @import("../quote.zig");
 const sys = @import("../sys.zig");
 const dirat = @import("../dirat.zig");
 
@@ -168,14 +167,14 @@ const Remover = struct {
     }
 
     fn fail(r: *Remover, path: []const u8, e: sys.E) bool {
-        r.c.errPrint("cannot remove {f}: {s}", .{ quote.quoteA(path), sys.errnoText(e) });
+        r.c.errPrint("cannot remove {f}: {s}", .{ r.c.qa(path), sys.errnoText(e) });
         return false;
     }
 
     fn say(r: *Remover, what: []const u8, path: []const u8) void {
         if (!r.c.x.verbose) return;
         _ = r.scratch.reset(.retain_capacity);
-        const line = std.fmt.allocPrint(r.scratch.allocator(), "{s} {f}\n", .{ what, quote.quoteA(path) }) catch return;
+        const line = std.fmt.allocPrint(r.scratch.allocator(), "{s} {f}\n", .{ what, r.c.qa(path) }) catch return;
         r.c.emit(.{ .out = line });
     }
 };

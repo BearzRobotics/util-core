@@ -78,7 +78,7 @@ pub fn main(ctx: cli.Context) u8 {
 }
 
 fn run(ctx: cli.Context, out: *cli.Out) u8 {
-    var x: copy.Opts = .{};
+    var x: copy.Opts = .{ .utf8 = cli.utf8Locale(ctx.environ, false) };
     x.copy_as_regular = true;
     x.open_dangling_dest_symlink = cli.getenv(ctx, "POSIXLY_CORRECT") != null;
     x.chown_privileges = sys.identity().euid == 0;
@@ -286,7 +286,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     if (n_files <= @intFromBool(tgt == null)) {
         if (n_files == 0) {
             cli.warn(ctx, "missing file operand", .{});
-        } else cli.warn(ctx, "missing destination file operand after {f}", .{cli.quoteA(operands[0])});
+        } else cli.warn(ctx, "missing destination file operand after {f}", .{cli.quoteNameA(ctx, operands[0])});
         return usageFail(ctx);
     }
 
@@ -296,14 +296,14 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             return 1;
         }
         if (n_files > 2) {
-            cli.warn(ctx, "extra operand {f}", .{cli.quoteA(operands[2])});
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteNameA(ctx, operands[2])});
             return usageFail(ctx);
         }
     } else if (tgt) |t| {
         const st = sys.fileStat(t, true, &e);
         if (st == null or !st.?.isDir()) {
             const ee: E = if (st == null) e else .NOTDIR;
-            cli.warn(ctx, "target directory {f}: {s}", .{ cli.quoteA(t), sys.errnoText(ee) });
+            cli.warn(ctx, "target directory {f}: {s}", .{ cli.quoteNameA(ctx, t), sys.errnoText(ee) });
             return 1;
         }
     } else {
@@ -316,7 +316,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             const err: E = if (st == null) e else .NOTDIR;
             if (err == .NOENT) new_dst = true;
             if (n_files > 2) {
-                cli.warn(ctx, "target {f}: {s}", .{ cli.quoteA(last), sys.errnoText(err) });
+                cli.warn(ctx, "target {f}: {s}", .{ cli.quoteNameA(ctx, last), sys.errnoText(err) });
                 return 1;
             }
         }

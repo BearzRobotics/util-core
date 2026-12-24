@@ -192,7 +192,7 @@ pub fn main(ctx: cli.Context) u8 {
             },
             'C', O.context => {
                 if (!setStyle(ctx, &opts, &style_set, .context)) return 2;
-                if (o.arg) |a| context_given = parseCount(a) orelse return usage(ctx, "invalid context length '{s}'", .{a});
+                if (o.arg) |a| context_given = parseCount(a) orelse return usage(ctx, "invalid context length {f}", .{cli.quoteArg(ctx, a)});
             },
             'u' => {
                 if (!setStyle(ctx, &opts, &style_set, .unified)) return 2;
@@ -200,7 +200,7 @@ pub fn main(ctx: cli.Context) u8 {
             },
             'U', O.unified => {
                 if (!setStyle(ctx, &opts, &style_set, .unified)) return 2;
-                if (o.arg) |a| context_given = parseCount(a) orelse return usage(ctx, "invalid context length '{s}'", .{a});
+                if (o.arg) |a| context_given = parseCount(a) orelse return usage(ctx, "invalid context length {f}", .{cli.quoteArg(ctx, a)});
             },
             'e' => {
                 if (!setStyle(ctx, &opts, &style_set, .ed)) return 2;
@@ -242,17 +242,17 @@ pub fn main(ctx: cli.Context) u8 {
             },
             'W' => {
                 const v = parseCount(o.arg.?) orelse 0;
-                if (v == 0) return usage(ctx, "invalid width '{s}'", .{o.arg.?});
+                if (v == 0) return usage(ctx, "invalid width {f}", .{cli.quoteArg(ctx, o.arg.?)});
                 opts.width = v;
             },
             O.tabsize => {
                 const v = parseCount(o.arg.?) orelse 0;
                 // As GNU, which takes any width but no such tab size.
-                if (v == 0 or v == max_count) return usage(ctx, "invalid tabsize '{s}'", .{o.arg.?});
+                if (v == 0 or v == max_count) return usage(ctx, "invalid tabsize {f}", .{cli.quoteArg(ctx, o.arg.?)});
                 opts.tab_size = v;
             },
             O.horizon => {
-                opts.flags.horizon_lines = parseCount(o.arg.?) orelse return usage(ctx, "invalid horizon length '{s}'", .{o.arg.?});
+                opts.flags.horizon_lines = parseCount(o.arg.?) orelse return usage(ctx, "invalid horizon length {f}", .{cli.quoteArg(ctx, o.arg.?)});
             },
             O.left_column => opts.left_column = true,
             O.suppress_common => opts.suppress_common_lines = true,
@@ -292,7 +292,7 @@ pub fn main(ctx: cli.Context) u8 {
             's' => opts.report_identical = true,
             O.color => {
                 if (o.arg) |a| {
-                    if (std.mem.eql(u8, a, "always") or std.mem.eql(u8, a, "yes") or std.mem.eql(u8, a, "force")) opts.color = true else if (std.mem.eql(u8, a, "never") or std.mem.eql(u8, a, "no") or std.mem.eql(u8, a, "none")) opts.color = false else if (std.mem.eql(u8, a, "auto") or std.mem.eql(u8, a, "tty") or std.mem.eql(u8, a, "if-tty")) opts.color = stdoutIsTty(ctx) else return usage(ctx, "invalid color '{s}'", .{a});
+                    if (std.mem.eql(u8, a, "always") or std.mem.eql(u8, a, "yes") or std.mem.eql(u8, a, "force")) opts.color = true else if (std.mem.eql(u8, a, "never") or std.mem.eql(u8, a, "no") or std.mem.eql(u8, a, "none")) opts.color = false else if (std.mem.eql(u8, a, "auto") or std.mem.eql(u8, a, "tty") or std.mem.eql(u8, a, "if-tty")) opts.color = stdoutIsTty(ctx) else return usage(ctx, "invalid color {f}", .{cli.quoteArg(ctx, a)});
                 } else opts.color = stdoutIsTty(ctx);
             },
             O.palette => palette = o.arg.?,
@@ -355,9 +355,9 @@ pub fn main(ctx: cli.Context) u8 {
     } else {
         if (ops.len < 2) {
             const last: []const u8 = if (ctx.args.len > 0) ctx.args[ctx.args.len - 1] else ctx.name;
-            return usage(ctx, "missing operand after '{s}'", .{last});
+            return usage(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, last)});
         }
-        if (ops.len > 2) return usage(ctx, "extra operand '{s}'", .{ops[2]});
+        if (ops.len > 2) return usage(ctx, "extra operand {f}", .{cli.quoteArg(ctx, ops[2])});
         pairs.append(arena, .{ ops[0], ops[1] }) catch return oom(ctx);
     }
 

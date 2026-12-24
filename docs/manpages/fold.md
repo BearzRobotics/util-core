@@ -147,7 +147,7 @@ See docs/compatibility/fold.md for details.
 # LIMITATIONS
 
 - Characters are bytes (C locale): wide and multibyte characters are not measured or kept whole.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 # VERSION
 

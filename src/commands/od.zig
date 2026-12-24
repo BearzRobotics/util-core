@@ -45,9 +45,9 @@ fn parseBytes(text: []const u8, allow_suffix: bool) ByteError!u64 {
 
 fn badBytes(ctx: cli.Context, option: u8, text: []const u8, e: ByteError) u8 {
     switch (e) {
-        error.Invalid => cli.warn(ctx, "invalid -{c} argument {f}", .{ option, cli.quoteC(text) }),
-        error.Suffix => cli.warn(ctx, "invalid suffix in -{c} argument {f}", .{ option, cli.quoteC(text) }),
-        error.TooLarge => cli.warn(ctx, "-{c} argument {f} too large", .{ option, cli.quoteC(text) }),
+        error.Invalid => cli.warn(ctx, "invalid -{c} argument '{s}'", .{ option, text }),
+        error.Suffix => cli.warn(ctx, "invalid suffix in -{c} argument '{s}'", .{ option, text }),
+        error.TooLarge => cli.warn(ctx, "-{c} argument '{s}' too large", .{ option, text }),
     }
     return 1;
 }
@@ -85,7 +85,7 @@ pub fn main(ctx: cli.Context) u8 {
                 modern = true;
                 const a = o.arg.?;
                 if (a.len == 0 or std.mem.indexOfScalar(u8, "doxn", a[0]) == null) {
-                    cli.warn(ctx, "invalid output address radix {f}; it must be one character from [doxn]", .{cli.quoteC(a)});
+                    cli.warn(ctx, "invalid output address radix '{s}'; it must be one character from [doxn]", .{a[0..@min(a.len, 1)]});
                     return 1;
                 }
                 radix = a[0];
@@ -137,7 +137,7 @@ pub fn main(ctx: cli.Context) u8 {
             1201 => {
                 const v = o.arg.?;
                 if (std.mem.eql(u8, v, "big")) big_endian = true else if (std.mem.eql(u8, v, "little")) big_endian = false else {
-                    cli.warn(ctx, "invalid argument {f} for '--endian'\nValid arguments are:\n  - 'little'\n  - 'big'\nTry '{s} --help' for more information.", .{ cli.quoteC(v), ctx.name });
+                    cli.warn(ctx, "invalid argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, v), cli.quoteArg(ctx, "--endian"), cli.quoteMarks(ctx, "\n  - 'little'\n  - 'big'"), ctx.name });
                     return 1;
                 }
             },
@@ -169,7 +169,7 @@ pub fn main(ctx: cli.Context) u8 {
             have_label = true;
             files.shrinkRetainingCapacity(1);
         } else if (n > 1) {
-            cli.warn(ctx, "extra operand {f}", .{cli.quoteC(files.items[1])});
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteArg(ctx, files.items[1])});
             cli.warn(ctx, "compatibility mode supports at most one file\nTry '{s} --help' for more information.", .{ctx.name});
             return 1;
         }
@@ -281,7 +281,7 @@ fn parseType(ctx: cli.Context, text: []const u8, fmts: *std.ArrayList(Fmt)) bool
                     while (j < text.len and std.ascii.isDigit(text[j])) : (j += 1) v = v *| 10 +| (text[j] - '0');
                     // As in GNU, a size beyond an int is only "invalid".
                     if (v > std.math.maxInt(i32)) {
-                        cli.warn(ctx, "invalid type string {f}", .{cli.quoteC(text)});
+                        cli.warn(ctx, "invalid type string {f}", .{cli.quoteArg(ctx, text)});
                         return false;
                     }
                     size = v;
@@ -296,7 +296,7 @@ fn parseType(ctx: cli.Context, text: []const u8, fmts: *std.ArrayList(Fmt)) bool
                     i += 1;
                 } else size = 4;
                 if (size != 1 and size != 2 and size != 4 and size != 8) {
-                    cli.warn(ctx, "invalid type string {f};\nthis system doesn't provide a {d}-byte integral type", .{ cli.quoteC(text), size });
+                    cli.warn(ctx, "invalid type string {f};\nthis system doesn't provide a {d}-byte integral type", .{ cli.quoteArg(ctx, text), size });
                     return false;
                 }
                 f = .{ .kind = switch (c) {
@@ -315,7 +315,7 @@ fn parseType(ctx: cli.Context, text: []const u8, fmts: *std.ArrayList(Fmt)) bool
                     while (j < text.len and std.ascii.isDigit(text[j])) : (j += 1) v = v *| 10 +| (text[j] - '0');
                     // As in GNU, a size beyond an int is only "invalid".
                     if (v > std.math.maxInt(i32)) {
-                        cli.warn(ctx, "invalid type string {f}", .{cli.quoteC(text)});
+                        cli.warn(ctx, "invalid type string {f}", .{cli.quoteArg(ctx, text)});
                         return false;
                     }
                     size = v;
@@ -337,14 +337,14 @@ fn parseType(ctx: cli.Context, text: []const u8, fmts: *std.ArrayList(Fmt)) bool
                     i += 1;
                 }
                 if (size != 2 and size != 4 and size != 8 and size != 16) {
-                    cli.warn(ctx, "invalid type string {f};\nthis system doesn't provide a {d}-byte floating point type", .{ cli.quoteC(text), size });
+                    cli.warn(ctx, "invalid type string {f};\nthis system doesn't provide a {d}-byte floating point type", .{ cli.quoteArg(ctx, text), size });
                     return false;
                 }
                 if (size == 2 and half == 0) half = 'H';
                 f = .{ .kind = .f, .size = @intCast(size), .half = half };
             },
             else => {
-                cli.warn(ctx, "invalid character '{c}' in type string {f}", .{ c, cli.quoteC(text) });
+                cli.warn(ctx, "invalid character '{c}' in type string {f}", .{ c, cli.quoteArg(ctx, text) });
                 return false;
             },
         }

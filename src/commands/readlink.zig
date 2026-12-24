@@ -112,8 +112,8 @@ fn report(context: ?*anyopaque, ev: readlink.Event) void {
     if (!r.verbose) return;
     r.out.flush() catch {};
     switch (ev.failure) {
-        .link => |e| cli.warn(r.ctx.*, "{f}: {s}", .{ cli.quote(ev.name), if (e == error.NotLink) "Invalid argument" else cli.errText(e) }),
-        .path => |e| cli.warn(r.ctx.*, "{f}: {s}", .{ cli.quote(ev.name), paths.errorText(e) }),
+        .link => |e| cli.warn(r.ctx.*, "{f}: {s}", .{ cli.quoteName(r.ctx.*, ev.name), if (e == error.NotLink) "Invalid argument" else cli.errText(e) }),
+        .path => |e| cli.warn(r.ctx.*, "{f}: {s}", .{ cli.quoteName(r.ctx.*, ev.name), paths.errorText(e) }),
     }
 }
 

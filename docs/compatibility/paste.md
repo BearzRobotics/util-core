@@ -30,7 +30,7 @@ None.
 
 ## Known deviations and gaps
 
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 - Windows and macOS untested.
 
 ## Tests

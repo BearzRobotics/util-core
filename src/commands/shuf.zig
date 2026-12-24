@@ -75,7 +75,7 @@ pub fn main(ctx: cli.Context) u8 {
                 }
                 const n = hi -% lo +% 1;
                 if (!ok or (lo <= hi) == (n == 0)) {
-                    cli.warn(ctx, "invalid input range: {f}{s}", .{ cli.quoteC(a), if (overflow) ": Value too large for defined data type" else "" });
+                    cli.warn(ctx, "invalid input range: {f}{s}", .{ cli.quoteArg(ctx, a), if (overflow) ": Value too large for defined data type" else "" });
                     return 1;
                 }
                 input_range = .{ lo, hi };
@@ -83,7 +83,7 @@ pub fn main(ctx: cli.Context) u8 {
             'n' => {
                 const v = parseU64(o.arg.?) catch |e| {
                     if (e == error.Overflow) continue;
-                    cli.warn(ctx, "invalid line count: {f}", .{cli.quoteC(o.arg.?)});
+                    cli.warn(ctx, "invalid line count: {f}", .{cli.quoteArg(ctx, o.arg.?)});
                     return 1;
                 };
                 head_lines = @min(head_lines, v);
@@ -114,7 +114,7 @@ pub fn main(ctx: cli.Context) u8 {
     }
     if (if (input_range != null) operands.len > 0 else (!echo and operands.len > 1)) {
         const idx: usize = if (input_range != null) 0 else 1;
-        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(operands[idx])});
+        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, operands[idx])});
         return 1;
     }
 
@@ -162,13 +162,13 @@ fn report(context: ?*anyopaque, ev: shuf.Event) void {
     switch (ev) {
         .open_input => |e| {
             // GNU opens a directory fine and fails on the first read.
-            if (e.err == error.IsDir) cli.warn(ctx.*, "read error: Is a directory", .{}) else cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) });
+            if (e.err == error.IsDir) cli.warn(ctx.*, "read error: Is a directory", .{}) else cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) });
         },
         .read_input => cli.warn(ctx.*, "read error{s}", .{if (cli.stdinClosed()) ": Bad file descriptor" else ""}),
         .no_lines_to_repeat => cli.warn(ctx.*, "no lines to repeat", .{}),
-        .open_random => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
-        .random_read_error => |n| cli.warn(ctx.*, "{f}: read error", .{cli.quoteC(n)}),
-        .random_eof => |n| cli.warn(ctx.*, "{f}: end of file", .{cli.quoteC(n)}),
-        .open_output => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
+        .open_random => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
+        .random_read_error => |n| cli.warn(ctx.*, "{f}: read error", .{cli.quoteArg(ctx.*, n)}),
+        .random_eof => |n| cli.warn(ctx.*, "{f}: end of file", .{cli.quoteArg(ctx.*, n)}),
+        .open_output => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
     }
 }

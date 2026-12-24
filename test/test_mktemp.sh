@@ -6,6 +6,8 @@
 # and suffixes are checked separately below.
 UTIL="mktemp"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 mask() { sed 's/[A-Za-z0-9]/x/g'; }
 # run_mask DESC SETUP ARGS... : like run_tree with masked names.

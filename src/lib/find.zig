@@ -779,7 +779,7 @@ const Parser = struct {
             .daystart => p.daystart = true,
             .regextype => {
                 const v = try p.argument(tok);
-                p.syntax = RegexSyntax.parse(v) orelse return p.fail("Unknown regular expression type {s}; valid types are 'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'.", .{try p.quoted(v)});
+                p.syntax = RegexSyntax.parse(v) orelse return p.fail("Unknown regular expression type {s}; valid types are {s}.", .{ try p.quoted(v), if (p.options.utf8) comptime quote.curlyMarks("'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'") else "'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'" });
             },
             .@"files0-from" => {
                 if (!p.options.files0_from) return p.unknown(tok);

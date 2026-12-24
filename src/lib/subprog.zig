@@ -4,6 +4,7 @@
 //! find and xargs start commands.
 
 const std = @import("std");
+const quote = @import("../quote.zig");
 const mktemp = @import("mktemp.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -129,11 +130,12 @@ pub fn inherit(env: Env, argv: []const []const u8) u32 {
 
 /// The wording of GNU's check_child_status for a status that is not OK, as
 /// "subsidiary program 'X' failed (exit status N)" and its variants.
-pub fn describe(buf: []u8, program: []const u8, status: u32) []const u8 {
+pub fn describe(buf: []u8, program: []const u8, status: u32, utf8: bool) []const u8 {
+    const name: quote.QuotedC = .{ .text = program, .utf8 = utf8 };
     return switch (status) {
-        126 => std.fmt.bufPrint(buf, "subsidiary program '{s}' could not be invoked", .{program}) catch "subsidiary program could not be invoked",
-        127 => std.fmt.bufPrint(buf, "subsidiary program '{s}' not found", .{program}) catch "subsidiary program not found",
-        abnormal => std.fmt.bufPrint(buf, "subsidiary program '{s}' failed", .{program}) catch "subsidiary program failed",
-        else => std.fmt.bufPrint(buf, "subsidiary program '{s}' failed (exit status {d})", .{ program, status }) catch "subsidiary program failed",
+        126 => std.fmt.bufPrint(buf, "subsidiary program {f} could not be invoked", .{name}) catch "subsidiary program could not be invoked",
+        127 => std.fmt.bufPrint(buf, "subsidiary program {f} not found", .{name}) catch "subsidiary program not found",
+        abnormal => std.fmt.bufPrint(buf, "subsidiary program {f} failed", .{name}) catch "subsidiary program failed",
+        else => std.fmt.bufPrint(buf, "subsidiary program {f} failed (exit status {d})", .{ name, status }) catch "subsidiary program failed",
     };
 }

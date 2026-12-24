@@ -4,6 +4,8 @@
 # yields 1755 for `-m +t` (and o+t, a+t); we yield 1777.
 UTIL="mkdir"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 
 printf "\n[ Basic ]\n"
 run_tree "one directory"            : a

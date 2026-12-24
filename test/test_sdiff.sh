@@ -4,6 +4,8 @@
 # NPAIRS (default 60) sets how many generated pairs are run.
 UTIL="sdiff"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 . "$(dirname "$0")/difflib.sh"
 [ -n "$DIFF_BIN_DIR" ] && BIN_DIR="$DIFF_BIN_DIR"
 

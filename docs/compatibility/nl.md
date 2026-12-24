@@ -36,7 +36,7 @@ None.
 ## Known deviations and gaps
 
 - Characters are bytes; no multibyte handling.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 ## Tests
 

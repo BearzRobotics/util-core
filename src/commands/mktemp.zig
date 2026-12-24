@@ -74,11 +74,11 @@ pub fn main(ctx: cli.Context) u8 {
         .ok => |pl| pl,
         .bad => |problem| {
             switch (problem) {
-                .suffix_has_slash => |s| cli.warn(ctx, "invalid suffix {f}, contains directory separator", .{cli.quoteC(s)}),
-                .suffix_needs_x => |t| cli.warn(ctx, "with --suffix, template {f} must end in X", .{cli.quoteC(t)}),
-                .too_few_x => |t| cli.warn(ctx, "too few X's in template {f}", .{cli.quoteC(t)}),
-                .template_has_slash => |t| cli.warn(ctx, "invalid template, {f}, contains directory separator", .{cli.quoteC(t)}),
-                .template_absolute => |t| cli.warn(ctx, "invalid template, {f}; with --tmpdir, it may not be absolute", .{cli.quoteC(t)}),
+                .suffix_has_slash => |s| cli.warn(ctx, "invalid suffix {f}, contains directory separator", .{cli.quoteArg(ctx, s)}),
+                .suffix_needs_x => |t| cli.warn(ctx, "with --suffix, template {f} must end in X", .{cli.quoteArg(ctx, t)}),
+                .too_few_x => |t| cli.warn(ctx, "too few X's in template {f}", .{cli.quoteArg(ctx, t)}),
+                .template_has_slash => |t| cli.warn(ctx, "invalid template, {f}, contains directory separator", .{cli.quoteArg(ctx, t)}),
+                .template_absolute => |t| cli.warn(ctx, "invalid template, {f}; with --tmpdir, it may not be absolute", .{cli.quoteArg(ctx, t)}),
             }
             return 1;
         },
@@ -87,7 +87,7 @@ pub fn main(ctx: cli.Context) u8 {
     const created = mktemp.create(env, a, plan) catch return 1;
     switch (created) {
         .failed => |e| {
-            if (!quiet) cli.warn(ctx, "failed to create {s} via template {f}: {s}", .{ if (make_dir) "directory" else "file", cli.quoteC(plan.full), cli.errText(e) });
+            if (!quiet) cli.warn(ctx, "failed to create {s} via template {f}: {s}", .{ if (make_dir) "directory" else "file", cli.quoteArg(ctx, plan.full), cli.errText(e) });
             return 1;
         },
         .name => |name| {

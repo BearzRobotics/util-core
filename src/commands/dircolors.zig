@@ -59,9 +59,9 @@ pub fn main(ctx: cli.Context) u8 {
     if (n_operands > allowed) {
         const extra = operands[allowed].?;
         if (opts.print_database) {
-            cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --print-database (-p)\nTry '{s} --help' for more information.", .{ cli.quoteC(extra), ctx.name });
+            cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --print-database (-p)\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, extra), ctx.name });
         } else {
-            cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteC(extra), ctx.name });
+            cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, extra), ctx.name });
         }
         return 1;
     }
@@ -94,14 +94,14 @@ fn report(context: ?*anyopaque, ev: dc.Event) void {
     switch (ev) {
         .no_shell => cli.warn(ctx.*, "no SHELL environment variable, and no shell type option given", .{}),
         // A directory opens but cannot be read, which GNU says is what failed.
-        .read_failed => |r| cli.warn(ctx.*, "{f}: {s}{s}", .{ cli.quote(r.path), if (r.err == error.IsDir or r.err == error.InputOutput) "read error: " else "", cli.errText(r.err) }),
+        .read_failed => |r| cli.warn(ctx.*, "{f}: {s}{s}", .{ cli.quoteName(ctx.*, r.path), if (r.err == error.IsDir or r.err == error.InputOutput) "read error: " else "", cli.errText(r.err) }),
         .problem => |p| {
             var internal = false;
             const path = p.path orelse blk: {
                 internal = true;
                 break :blk "<internal>";
             };
-            const name: cli.Quoted = if (internal) .{ .name = "" } else cli.quote(path);
+            const name: cli.Quoted = if (internal) .{ .name = "" } else cli.quoteName(ctx.*, path);
             var buf: [4200]u8 = undefined;
             const shown = if (internal) path else std.fmt.bufPrint(&buf, "{f}", .{name}) catch path;
             switch (p.problem.kind) {

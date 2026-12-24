@@ -32,11 +32,11 @@ const Report = struct {
         const ctx = self.ctx;
         switch (ev) {
             .cannot_access => |e| if (e.errno) |errno|
-                cli.warn(ctx, "cannot access {f}: {s}", .{ cli.quoteA(e.path), sys.errnoText(errno) })
+                cli.warn(ctx, "cannot access {f}: {s}", .{ cli.quoteNameA(ctx, e.path), sys.errnoText(errno) })
             else
-                cli.warn(ctx, "cannot access {f}", .{cli.quoteA(e.path)}),
-            .circular => |path| cli.warn(ctx, "WARNING: Circular directory structure.\nThis almost certainly means that you have a corrupted file system.\nNOTIFY YOUR SYSTEM MANAGER.\nThe following directory is part of the cycle:\n  {f}", .{cli.quoteA(path)}),
-            .cannot_read_dir => |e| cli.warn(ctx, "cannot read directory {f}: {s}", .{ cli.quoteA(e.path), sys.errnoText(e.errno) }),
+                cli.warn(ctx, "cannot access {f}", .{cli.quoteNameA(ctx, e.path)}),
+            .circular => |path| cli.warn(ctx, "WARNING: Circular directory structure.\nThis almost certainly means that you have a corrupted file system.\nNOTIFY YOUR SYSTEM MANAGER.\nThe following directory is part of the cycle:\n  {f}", .{cli.quoteNameA(ctx, path)}),
+            .cannot_read_dir => |e| cli.warn(ctx, "cannot read directory {f}: {s}", .{ cli.quoteNameA(ctx, e.path), sys.errnoText(e.errno) }),
         }
     }
 };
@@ -80,9 +80,9 @@ fn xstrtolFatal(ctx: cli.Context, e: human.StrtolError, o: getopt.Opt, long: []c
     var nb: [48]u8 = undefined;
     const name = if (o.is_long) (std.fmt.bufPrint(&nb, "--{s}", .{long}) catch long) else (std.fmt.bufPrint(&nb, "-{c}", .{short}) catch "-?");
     switch (e) {
-        .invalid => cli.warn(ctx, "invalid {s} argument {f}", .{ name, cli.quoteC(arg) }),
-        .invalid_suffix_char, .invalid_suffix_char_with_overflow => cli.warn(ctx, "invalid suffix in {s} argument {f}", .{ name, cli.quoteC(arg) }),
-        .overflow => cli.warn(ctx, "{s} argument {f} too large", .{ name, cli.quoteC(arg) }),
+        .invalid => cli.warn(ctx, "invalid {s} argument '{s}'", .{ name, arg }),
+        .invalid_suffix_char, .invalid_suffix_char_with_overflow => cli.warn(ctx, "invalid suffix in {s} argument '{s}'", .{ name, arg }),
+        .overflow => cli.warn(ctx, "{s} argument '{s}' too large", .{ name, arg }),
         .ok => {},
     }
 }
@@ -284,7 +284,7 @@ fn realMain(s: *S) u8 {
                     s.max_depth = if (neg) 0 else r.value;
                     depth_text = r.value;
                 } else {
-                    cli.warn(ctx, "invalid maximum depth {f}", .{cli.quoteC(arg)});
+                    cli.warn(ctx, "invalid maximum depth {f}", .{cli.quoteArg(ctx, arg)});
                     ok = false;
                 }
             },
@@ -325,7 +325,7 @@ fn realMain(s: *S) u8 {
             'X' => {
                 const from_stdin = std.mem.eql(u8, o.arg.?, "-");
                 const f = if (from_stdin) Io.File.stdin() else Io.Dir.cwd().openFile(ctx.io, o.arg.?, .{}) catch |e| {
-                    cli.warn(ctx, "{f}: {s}", .{ cli.quote(o.arg.?), cli.errText(e) });
+                    cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, o.arg.?), cli.errText(e) });
                     ok = false;
                     continue;
                 };
@@ -340,7 +340,7 @@ fn realMain(s: *S) u8 {
                         return 1;
                     };
                     const n = cli.readChunk(ctx.io, f, data.unusedCapacitySlice()) catch |e| {
-                        cli.warn(ctx, "{f}: {s}\nTry '{s} --help' for more information.", .{ cli.quote(o.arg.?), cli.errText(e), ctx.name });
+                        cli.warn(ctx, "{f}: {s}\nTry '{s} --help' for more information.", .{ cli.quoteName(ctx, o.arg.?), cli.errText(e), ctx.name });
                         return 1;
                     };
                     if (n == 0) break;
@@ -396,7 +396,7 @@ fn realMain(s: *S) u8 {
                 if (o.arg) |a| {
                     chart_rows = std.fmt.parseInt(usize, a, 10) catch 0;
                     if (chart_rows.? == 0) {
-                        cli.warn(ctx, "invalid number of chart rows {f}", .{cli.quoteA(a)});
+                        cli.warn(ctx, "invalid number of chart rows {f}", .{cli.quoteNameA(ctx, a)});
                         return usageFail(ctx);
                     }
                 }
@@ -493,19 +493,19 @@ fn realMain(s: *S) u8 {
     defer if (files0_data) |d| ctx.gpa.free(d);
     if (files_from) |ff| {
         if (operands.len > 0) {
-            cli.warn(ctx, "extra operand {f}", .{cli.quoteC(operands[0])});
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteArg(ctx, operands[0])});
             cli.writeStderr(ctx, "file operands cannot be combined with --files0-from", .{});
             return usageFail(ctx);
         }
         const f: Io.File = if (std.mem.eql(u8, ff, "-")) Io.File.stdin() else Io.Dir.cwd().openFile(ctx.io, ff, .{}) catch |e| {
-            cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteA(ff), cli.errText(e) });
+            cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx, ff), cli.errText(e) });
             return 1;
         };
         var data: std.ArrayList(u8) = .empty;
         while (true) {
             data.ensureUnusedCapacity(ctx.gpa, 8192) catch break;
             const n = cli.readChunk(ctx.io, f, data.unusedCapacitySlice()) catch {
-                cli.warn(ctx, "{f}: read error", .{cli.quote(ff)});
+                cli.warn(ctx, "{f}: read error", .{cli.quoteName(ctx, ff)});
                 ok = false;
                 break;
             };
@@ -554,13 +554,13 @@ fn realMain(s: *S) u8 {
         n_args += 1;
         var skip = false;
         if (files_from != null and std.mem.eql(u8, files_from.?, "-") and std.mem.eql(u8, name, "-")) {
-            cli.warn(ctx, "when reading file names from stdin, no file name of {f} allowed", .{cli.quoteA(name)});
+            cli.warn(ctx, "when reading file names from stdin, no file name of {f} allowed", .{cli.quoteNameA(ctx, name)});
             skip = true;
         }
         if (name.len == 0) {
             if (files_from == null) {
                 cli.warn(ctx, "invalid zero-length file name", .{});
-            } else cli.warn(ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quote(files_from.?), n_args });
+            } else cli.warn(ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quoteName(ctx, files_from.?), n_args });
             skip = true;
         }
         if (skip) {

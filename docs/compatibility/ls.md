@@ -65,7 +65,7 @@ Per decision 0005 every departure from GNU is listed here.
 ## Known deviations and gaps
 
 - User and group names come from `/etc/passwd` and `/etc/group`, then from the name service cache daemon (nscd, nsncd or unscd) if one is running; no NSS module is loaded. GNU asks the C library, which knows more sources. With no such daemon, for accounts that exist only in LDAP, SSSD, systemd-homed or as systemd dynamic users, `ls -l` prints the numbers, and the JSON `user` and `group` fields are null.
-- Only the C locale is modelled: names sort bytewise, only ASCII counts as printable (with `-q` every other byte becomes `?`), `locale` quoting uses `'`, and month names are English. GNU in a UTF-8 locale differs.
+- Only the C locale is modelled: names sort bytewise, only ASCII counts as printable (with `-q` every other byte becomes `?`), and `locale` quoting uses `'`. In a UTF-8 locale see below.
 - Capability colouring (`ca=`) is implemented (a regular file with a `security.capability` attribute gets the `ca` colour, after setuid and setgid and before `ex`), but cannot be compared with the reference binary: the Ubuntu GNU ls 9.7 used here is built without libcap and never colours capabilities. Covered by `test/test_ls_extras.sh` against the documented rule only. A GNU ls built with libcap decides with `cap_get_file`; ours checks only that the attribute exists.
 - SELinux contexts are read from the `security.selinux` attribute only; ACLs are detected through the `system.posix_acl_*` attributes, so `+` appears only when the file system exposes them.
 - The terminal is not put into raw mode. SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGALRM and SIGTSTP are caught while colouring (unless ignored) and the colour is reset before the signal takes its default action; SIGTSTP stops the process and the listing continues after SIGCONT. The handlers record the signal and are acted on between names, as in GNU, so a signal that arrives while output is blocked takes effect when the write returns. Installed only by the command (`Options.restore_color_on_signal`), because they are process-wide; the `sys.catchSignals` family is a new row in decision 0002. The structured API installs none.
@@ -87,4 +87,4 @@ Per decision 0005 every departure from GNU is listed here.
 
 ## Locale
 
-- In a UTF-8 locale printable characters of names are shown and measured in columns. Sorting is by bytes (no locale collation), `--quoting-style=locale` keeps ASCII quotes, and in column output a name that is not valid UTF-8 counts as width 0 where GNU 9.7 pads one column more.
+- In a UTF-8 locale printable characters of names are shown and measured in columns. Sorting is by bytes (no locale collation), `locale` and `clocale` quoting use ‘ ’ as GNU does, and in column output a name that is not valid UTF-8 counts as width 0 where GNU 9.7 pads one column more.

@@ -103,7 +103,7 @@ fn specifyInitial(ctx: cli.Context, text: []const u8, delim: ?u8, skip: *[2]u64,
     const r = parseNumber(text);
     const at_delim = r.ok and r.end < text.len and delim != null and text[r.end] == delim.?;
     if (!r.ok or (r.end < text.len and !at_delim)) {
-        _ = tryHelp(ctx, "invalid --ignore-initial value '{s}'", .{text});
+        _ = tryHelp(ctx, "invalid --ignore-initial value {f}", .{cli.quoteArg(ctx, text)});
         return null;
     }
     if (skip[which] < r.val) skip[which] = r.val;
@@ -111,7 +111,7 @@ fn specifyInitial(ctx: cli.Context, text: []const u8, delim: ?u8, skip: *[2]u64,
 }
 
 pub fn main(ctx: cli.Context) u8 {
-    var opts: cmp.Options = .{};
+    var opts: cmp.Options = .{ .utf8 = cli.utf8Locale(ctx.environ, false) };
     var as_json = false;
     var l_seen = false;
     var s_seen = false;
@@ -144,7 +144,7 @@ pub fn main(ctx: cli.Context) u8 {
             },
             'n' => {
                 const r = parseNumber(o.arg.?);
-                if (!r.ok or r.bad_suffix) return tryHelp(ctx, "invalid --bytes value '{s}'", .{o.arg.?});
+                if (!r.ok or r.bad_suffix) return tryHelp(ctx, "invalid --bytes value {f}", .{cli.quoteArg(ctx, o.arg.?)});
                 opts.limit = r.val;
             },
             json_id => as_json = true,
@@ -162,7 +162,7 @@ pub fn main(ctx: cli.Context) u8 {
     const ops = parser.operands.items;
     if (ops.len == 0) {
         const last: []const u8 = if (ctx.args.len > 0) ctx.args[ctx.args.len - 1] else ctx.name;
-        return tryHelp(ctx, "missing operand after '{s}'", .{last});
+        return tryHelp(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, last)});
     }
     const f1 = ops[0];
     const f2: []const u8 = if (ops.len > 1) ops[1] else "-";
@@ -174,7 +174,7 @@ pub fn main(ctx: cli.Context) u8 {
             _ = specifyInitial(ctx, ops[3], 0, &skip, 1) orelse return 2;
             opts.skip[1] = skip[1];
         }
-        if (ops.len > 4) return tryHelp(ctx, "extra operand '{s}'", .{ops[4]});
+        if (ops.len > 4) return tryHelp(ctx, "extra operand {f}", .{cli.quoteArg(ctx, ops[4])});
     }
 
     const inputs: [2]cmp.Input = .{ mkInput(f1), mkInput(f2) };
