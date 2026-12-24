@@ -25,7 +25,7 @@ contexts:
     - match: '^(={1,6}|#{1,6})([ \t]+.*)$'
       captures:
         1: punctuation.definition.heading.asciidoc
-        2: entity.name.section.asciidoc
+        2: markup.heading.asciidoc entity.name.section.asciidoc
     - match: '^(\[\[)([^\]\n]+)(\]\])'
       captures:
         1: punctuation.definition.anchor.begin.asciidoc
@@ -100,9 +100,9 @@ contexts:
     - match: '\+\+\+[^+\n]+\+\+\+|\+\+[^+\n]+\+\+|(?<![\w+])\+[^+\s][^+\n]*\+(?![\w+])'
       scope: string.other.passthrough.asciidoc
     - match: '(?<![\w*])\*\*?[^\s*][^*\n]*\*\*?(?![\w*])'
-      scope: keyword.other.strong.asciidoc
+      scope: markup.bold.asciidoc
     - match: '(?<![\w_])__?[^\s_][^_\n]*__?(?![\w_])'
-      scope: variable.parameter.emphasis.asciidoc
+      scope: markup.italic.asciidoc
     - match: '(?<![\w#])##?[^\s#][^#\n]*##?(?![\w#])'
       scope: constant.other.highlight.asciidoc
     - match: '<<[^>\n]+>>'

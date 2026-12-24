@@ -14,8 +14,12 @@ contexts:
       push: pod
     - match: '#.*$'
       scope: comment.line.number-sign.perl
-    - match: '<<~?(["'']?)([A-Z_][A-Z0-9_]*)\1'
+    - match: '<<(~?)[ \t]*(["''])([A-Za-z_]\w*)\2'
       scope: punctuation.definition.string.begin.perl
+      push: [heredoc, rest-of-line]
+    - match: '<<(~?)()([A-Z_]\w*)'
+      scope: punctuation.definition.string.begin.perl
+      push: [heredoc, rest-of-line]
     - match: '"'
       scope: punctuation.definition.string.begin.perl
       push: dq
@@ -87,3 +91,16 @@ contexts:
       pop: true
     - match: '\\.'
       scope: constant.character.escape.perl
+
+  rest-of-line:
+    # The body's scope, beneath, does not apply to the rest of the line.
+    - clear_scopes: 1
+    - match: '(?=$)'
+      pop: true
+    - include: main
+
+  heredoc:
+    - meta_content_scope: string.unquoted.heredoc.perl
+    - match: '^\s*\3\r?$'
+      scope: punctuation.definition.string.end.perl
+      pop: true

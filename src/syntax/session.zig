@@ -155,6 +155,8 @@ test "every built-in grammar loads without warnings, and common files are detect
         .{ .path = "x.py", .scope = "source.python" },
         .{ .path = "a.c", .scope = "source.c" },
         .{ .path = "a.hpp", .scope = "source.cpp" },
+        .{ .path = "a.ts", .scope = "source.ts" },
+        .{ .path = "a.tsx", .scope = "source.tsx" },
         .{ .path = "Makefile", .scope = "source.makefile" },
         .{ .path = "x.json", .scope = "source.json" },
         .{ .path = "README.md", .scope = "text.html.markdown" },
@@ -169,4 +171,44 @@ test "every built-in grammar loads without warnings, and common files are detect
             return error.WrongGrammar;
         }
     }
+}
+
+// Patterns are compiled, and contexts looked up, only when first used.
+test "every rule of the built-in grammars compiles and finds its contexts" {
+    const gpa = std.testing.allocator;
+    var s = Session.init(gpa);
+    defer s.deinit();
+    _ = try s.loadBuiltin();
+    var bad: usize = 0;
+    var i: usize = 0;
+    while (i < s.reg.rules.items.len) : (i += 1) {
+        const rule = s.reg.rules.items[i];
+        const ok = if (rule.wants_captures) ok: {
+            const made = (try s.reg.substitute(rule, &.{ "", "a", "a", "a", "a" })).?;
+            break :ok try s.reg.runtime(rule, made, s.reg.substitutedPattern(made), false) != null;
+        } else try s.reg.runtime(rule, &rule.compiled, null, false) != null and
+            try s.reg.runtime(rule, &rule.compiled, null, true) != null;
+        if (!ok) bad += 1;
+        const refs: []const def.ContextRef = switch (rule.action) {
+            .none => &.{},
+            .push, .set => |r| r,
+            .embed => |e| &.{e.target},
+        };
+        for (refs) |ref| if (s.reg.resolve(ref, rule.syntax) == null) {
+            std.debug.print("{s}: no context '{s}'\n", .{ rule.syntax.name, ref.name });
+            bad += 1;
+        };
+    }
+    for (s.reg.syntaxes.items) |syn| {
+        var it = syn.contexts.valueIterator();
+        while (it.next()) |ctx| for (ctx.*.rules) |r| switch (r) {
+            .include => |inc| if (s.reg.resolve(inc.ref, syn) == null) {
+                std.debug.print("{s}: no include '{s}'\n", .{ syn.name, inc.ref.name });
+                bad += 1;
+            },
+            .match => {},
+        };
+        for (syn.warnings.items) |w| std.debug.print("{s}: {s}\n", .{ syn.name, w });
+    }
+    try std.testing.expectEqual(@as(usize, 0), bad);
 }

@@ -45,7 +45,7 @@ contexts:
       pop: true
   heredoc:
     - meta_scope: string.unquoted.heredoc.hcl
-    - match: '^\s*[A-Z_][A-Za-z_0-9]*\s*$'
+    - match: '^\s*\1\s*$'
       scope: punctuation.definition.string.end.hcl
       pop: true
     - match: '\$\$\{|%%\{'

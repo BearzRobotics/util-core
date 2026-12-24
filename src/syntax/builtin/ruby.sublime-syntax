@@ -42,13 +42,16 @@ contexts:
 
   # ---- heredocs: body context sits under a rest-of-line context ----
   heredocs:
-    - match: '<<[~-]["`]?[A-Z_][A-Z0-9_]*["`]?'
+    - match: '<<[~-](["`]?)([A-Za-z_]\w*)\1'
       scope: keyword.operator.heredoc.ruby
       push: [heredoc-indented, heredoc-rest]
-    - match: '<<["`]?[A-Z_][A-Z0-9_]*["`]?'
+    - match: '<<(["`])([A-Za-z_]\w*)\1|<<()([A-Z_]\w*)'
       scope: keyword.operator.heredoc.ruby
       push: [heredoc-plain, heredoc-rest]
-    - match: "<<[~-]?'[A-Z_][A-Z0-9_]*'"
+    - match: "<<[~-]'([A-Za-z_]\\w*)'"
+      scope: keyword.operator.heredoc.ruby
+      push: [heredoc-raw-indented, heredoc-rest]
+    - match: "<<'([A-Za-z_]\\w*)'"
       scope: keyword.operator.heredoc.ruby
       push: [heredoc-raw, heredoc-rest]
 
@@ -57,22 +60,28 @@ contexts:
       pop: true
     - include: code
 
-  # The engine has no backreference to the opening match, so a heredoc ends at
-  # the first line holding only an upper-case identifier.
+  # A heredoc ends at the line holding the word that opened it.
   heredoc-indented:
-    - match: '^\s*[A-Z_][A-Z0-9_]*\s*$'
+    - match: '^\s*\2\r?$'
       scope: keyword.operator.heredoc.ruby
       pop: true
     - include: heredoc-text
 
   heredoc-plain:
-    - match: '^[A-Z_][A-Z0-9_]*\s*$'
+    - match: '^\2\4\r?$'
       scope: keyword.operator.heredoc.ruby
       pop: true
     - include: heredoc-text
 
+  heredoc-raw-indented:
+    - match: '^\s*\1\r?$'
+      scope: keyword.operator.heredoc.ruby
+      pop: true
+    - match: '.+'
+      scope: string.unquoted.heredoc.ruby
+
   heredoc-raw:
-    - match: '^\s*[A-Z_][A-Z0-9_]*\s*$'
+    - match: '^\1\r?$'
       scope: keyword.operator.heredoc.ruby
       pop: true
     - match: '.+'
@@ -118,10 +127,10 @@ contexts:
   strings:
     - match: "'"
       scope: punctuation.definition.string.begin.ruby
-      push: single-string
+      push: [single-string, sql-check-sq]
     - match: '"'
       scope: punctuation.definition.string.begin.ruby
-      push: double-string
+      push: [double-string, sql-check-dq]
     - match: '`'
       scope: punctuation.definition.string.begin.ruby
       push: backtick-string
@@ -678,3 +687,23 @@ contexts:
       scope: keyword.operator.ruby
     - match: '<=>|===?|=~|!~|!=|\*\*=?|<<=?|>>=?|<=|>=|&&=?|\|\|=?|[-+*/%&|^]=|[-+*/%<>=!~^&|?]'
       scope: keyword.operator.ruby
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-sq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?='')'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-dq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S|$)'
+      pop: true

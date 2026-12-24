@@ -34,12 +34,15 @@ contexts:
       pop: true
 
   strings:
+    - match: '<<<[ \t]*(["'']?)([A-Za-z_]\w*)\1'
+      scope: punctuation.definition.string.begin.php
+      push: [heredoc, rest-of-line]
     - match: '\$?"'
       scope: punctuation.definition.string.begin.php
-      push: string-body
+      push: [string-body, sql-check-dq]
     - match: "'"
       scope: punctuation.definition.string.begin.php
-      push: sq-body
+      push: [sq-body, sql-check-sq]
 
   sq-body:
     - meta_scope: string.quoted.single.php
@@ -125,3 +128,36 @@ contexts:
       scope: keyword.operator.arrow.php
     - match: '[-+*/%&|^~!<>=?:]+'
       scope: keyword.operator.php
+
+  rest-of-line:
+    # The body's scope, beneath, does not apply to the rest of the line.
+    - clear_scopes: 1
+    - match: '(?=$)'
+      pop: true
+    - include: main
+
+  heredoc:
+    - meta_content_scope: string.unquoted.heredoc.php
+    - match: '^\s*\2(?![A-Za-z0-9_])'
+      scope: punctuation.definition.string.end.php
+      pop: true
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-dq:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S)'
+      pop: true
+  sql-check-sq:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?='')'
+    - match: '(?=\S)'
+      pop: true

@@ -52,13 +52,13 @@ contexts:
 
   block-comment:
     - meta_scope: comment.block.lua
-    - match: '\]=*\]'
+    - match: '\]\1\]'
       scope: punctuation.definition.comment.end.lua
       pop: true
 
   long-string:
     - meta_scope: string.quoted.other.lua
-    - match: '\]=*\]'
+    - match: '\]\1\]'
       scope: punctuation.definition.string.end.lua
       pop: true
 

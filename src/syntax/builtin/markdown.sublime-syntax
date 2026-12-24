@@ -57,49 +57,324 @@ contexts:
       scope: punctuation.definition.comment.end.html
       pop: true
 
+  # A fence closes with the characters that opened it (or more of them). A
+  # known language name embeds that grammar.
   fences:
-    - match: '^[ \t]*(````+)[ \t]*([^\s`]*)[^\n`]*$'
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:sh|bash|shell|zsh|ksh|console))(?![\w+#-])[^`\n]*$'
       captures:
         1: punctuation.definition.raw.begin.markdown
         2: constant.other.language-name.markdown
-      push: fence-backtick4
-    - match: '^[ \t]*(```)(?!`)[ \t]*([^\s`]*)[^\n`]*$'
+      embed: scope:source.shell
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:c|h))(?![\w+#-])[^`\n]*$'
       captures:
         1: punctuation.definition.raw.begin.markdown
         2: constant.other.language-name.markdown
-      push: fence-backtick3
-    - match: '^[ \t]*(~~~~+)[ \t]*([^\s]*).*$'
+      embed: scope:source.c
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:c\+\+|cpp|cc|cxx|hpp))(?![\w+#-])[^`\n]*$'
       captures:
         1: punctuation.definition.raw.begin.markdown
         2: constant.other.language-name.markdown
-      push: fence-tilde4
-    - match: '^[ \t]*(~~~)(?!~)[ \t]*([^\s]*).*$'
+      embed: scope:source.cpp
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:python|py|python3))(?![\w+#-])[^`\n]*$'
       captures:
         1: punctuation.definition.raw.begin.markdown
         2: constant.other.language-name.markdown
-      push: fence-tilde3
+      embed: scope:source.python
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:javascript|js|jsx|mjs))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.js
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:typescript|ts))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.ts
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:tsx))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.tsx
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:json|jsonc))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.json
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:yaml|yml))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.yaml
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:toml))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.toml
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:html))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:text.html.basic
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:xml|svg))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:text.xml
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:css))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.css
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:rust|rs))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.rust
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:go|golang))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.go
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:zig))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.zig
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:java))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.java
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:ruby|rb))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.ruby
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:sql))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.sql
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:diff|patch))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.diff
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:lua))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.lua
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:php))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.php
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:ini))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.ini
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:dockerfile|docker))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.dockerfile
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:make|makefile))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.makefile
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:cmake))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.cmake
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:csharp|c#|cs))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.cs
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:kotlin|kt))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.kotlin
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:swift))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.swift
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:perl|pl))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.perl
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:powershell|ps1))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.powershell
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:nim))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.nim
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:haskell|hs))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:source.haskell
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(```+|~~~+)[ \t]*((?i:markdown|md))(?![\w+#-])[^`\n]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      embed: scope:text.html.markdown
+      embed_scope: markup.raw.block.markdown meta.embedded.markdown
+      escape: '^[ \t]*\1[`~]*[ \t]*\r?$'
+      escape_captures:
+        0: punctuation.definition.raw.end.markdown
+    - match: '^[ \t]*(````*|~~~~*)[ \t]*([^\s`]*)[^\n`]*$'
+      captures:
+        1: punctuation.definition.raw.begin.markdown
+        2: constant.other.language-name.markdown
+      push: fence
 
-  fence-backtick3:
+  fence:
     - meta_content_scope: markup.raw.block.markdown string.unquoted.code.markdown
-    - match: '^[ \t]*```+[ \t]*$'
-      scope: punctuation.definition.raw.end.markdown
-      pop: true
-
-  fence-backtick4:
-    - meta_content_scope: markup.raw.block.markdown string.unquoted.code.markdown
-    - match: '^[ \t]*````+[ \t]*$'
-      scope: punctuation.definition.raw.end.markdown
-      pop: true
-
-  fence-tilde3:
-    - meta_content_scope: markup.raw.block.markdown string.unquoted.code.markdown
-    - match: '^[ \t]*~~~+[ \t]*$'
-      scope: punctuation.definition.raw.end.markdown
-      pop: true
-
-  fence-tilde4:
-    - meta_content_scope: markup.raw.block.markdown string.unquoted.code.markdown
-    - match: '^[ \t]*~~~~+[ \t]*$'
+    - match: '^[ \t]*\1[`~]*[ \t]*\r?$'
       scope: punctuation.definition.raw.end.markdown
       pop: true
 
@@ -135,13 +410,13 @@ contexts:
     - match: '</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>\n]*)?/?>'
       scope: meta.tag.inline.html entity.name.tag.html
     - match: '(?<![\w*\\])\*\*(?=[^\s*])[^\n]*?(?<=[^\s\\])\*\*(?![\w*])'
-      scope: markup.bold.markdown storage.modifier.bold.markdown
+      scope: markup.bold.markdown
     - match: '(?<![\w\\])__(?=[^\s_])[^\n]*?(?<=[^\s\\])__(?!\w)'
-      scope: markup.bold.markdown storage.modifier.bold.markdown
+      scope: markup.bold.markdown
     - match: '(?<![\w*\\])\*(?=[^\s*])[^*\n]*?(?<=[^\s\\*])\*(?![\w*])'
-      scope: markup.italic.markdown variable.parameter.italic.markdown
+      scope: markup.italic.markdown
     - match: '(?<![\w\\])_(?=[^\s_])[^_\n]*?(?<=[^\s\\_])_(?![\w_])'
-      scope: markup.italic.markdown variable.parameter.italic.markdown
+      scope: markup.italic.markdown
     - match: '~~(?=\S)[^\n]*?(?<=\S)~~'
       scope: markup.strikethrough.markdown comment.other.strikethrough.markdown
     - match: 'https?://[^\s<>)\]]+'

@@ -66,6 +66,14 @@ pub const default_rules = [_]Rule{
     pal("meta.preprocessor", 5),
     .{ .prefix = "invalid", .fg = .{ .palette = 15 }, .bg = .{ .palette = 1 } },
     .{ .prefix = "punctuation", .inherit = true },
+} ++ markup_rules;
+
+/// Prose markup: the attribute says it, so no color is taken.
+const markup_rules = [_]Rule{
+    .{ .prefix = "markup.bold", .bold = true },
+    .{ .prefix = "markup.italic", .italic = true },
+    .{ .prefix = "markup.underline", .underline = true },
+    .{ .prefix = "markup.heading", .fg = .{ .palette = 6 }, .bold = true },
 };
 
 const Palette = struct {
@@ -86,7 +94,7 @@ const Palette = struct {
     invalid_bg: u24,
 };
 
-fn fromPalette(comptime p: Palette) [19]Rule {
+fn fromPalette(comptime p: Palette) [23]Rule {
     return .{
         .{ .prefix = "comment", .fg = hex(p.comment), .italic = true },
         .{ .prefix = "string", .fg = hex(p.string) },
@@ -107,6 +115,10 @@ fn fromPalette(comptime p: Palette) [19]Rule {
         .{ .prefix = "meta.preprocessor", .fg = hex(p.preproc) },
         .{ .prefix = "invalid", .fg = hex(p.invalid_fg), .bg = hex(p.invalid_bg) },
         .{ .prefix = "punctuation", .inherit = true },
+        .{ .prefix = "markup.bold", .bold = true },
+        .{ .prefix = "markup.italic", .italic = true },
+        .{ .prefix = "markup.underline", .underline = true },
+        .{ .prefix = "markup.heading", .fg = hex(p.type), .bold = true },
     };
 }
 

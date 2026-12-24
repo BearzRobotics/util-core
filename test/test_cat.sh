@@ -157,6 +157,37 @@ r=$(ours -n "$W/million" | md5sum); g=$(gnu -n "$W/million" | md5sum)
 [ "$r" = "$g" ] && { PASS=$((PASS+1)); echo "PASS -n past 999999 lines"; } || { FAIL=$((FAIL+1)); echo "FAIL -n past 999999 lines"; }
 rm -rf "$W"
 
+printf "\n[ built-in grammars: embedding and closers ]\n"
+B="$(mktemp -d)"
+# has NAME FILE TEXT: the highlighted FILE contains TEXT ({ is an escape
+# sequence start; {35} a color, {0} reset).
+has() {
+    want=$(printf '%s' "$3" | sed "s/{\([0-9;]*\)}/$ESC[\1m/g")
+    if ours --decorations=always --color=always --theme=ansi -p "$B/$2" 2>&1 | grep -qF -- "$want"; then
+        PASS=$((PASS + 1)); printf "PASS %s\n" "$1"
+    else
+        FAIL=$((FAIL + 1)); printf "FAIL %s\n" "$1"
+    fi
+}
+printf '<script>var a;</script><style>p { color: red }</style>\n' > "$B/a.html"
+has "JavaScript in HTML" a.html '{35}var{0}'
+has "the closing tag ends the script" a.html '</{36}script{0}>'
+printf '**bold** *it*\n```python\ndef f(): pass\n```\n```sh\necho hi\n```\nafter\n' > "$B/a.md"
+has "Markdown bold" a.md '{1}**bold**{0}'
+has "Markdown italic" a.md '{3}*it*{0}'
+has "Python in a Markdown fence" a.md '{35}def{0}'
+printf "cat <<'MARK'\nMARKX\n \$x\nMARK\necho\n" > "$B/a.sh"
+has "a heredoc ends only at its own word" a.sh '{32}MARKX{0}'
+has "shell goes on after a heredoc" a.sh '{34}echo{0}'
+printf 'auto s = R"ab(x )" y)ab"; int z;\n' > "$B/a.cpp"
+has "a C++ raw string ends at its delimiter" a.cpp '{32}x )" y{0}'
+printf 'a:\n  - k: |\n      t: 1\n    z: 2\n' > "$B/a.yaml"
+has "a YAML block scalar" a.yaml '{32}      t: 1{0}'
+has "a YAML block scalar ends at the key column" a.yaml '{36}z{0}'
+printf 'q = "SELECT a FROM t"\n' > "$B/a.py"
+has "SQL in a string" a.py '{35}SELECT{0}'
+rm -rf "$B"
+
 printf "\n[ themes and git markers ]\n"
 check_ours "list themes" "ansi	follows the terminal palette
 night	dark

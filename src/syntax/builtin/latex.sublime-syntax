@@ -121,7 +121,7 @@ contexts:
       pop: true
 
   section-title:
-    - meta_content_scope: entity.name.section.latex
+    - meta_content_scope: markup.heading.latex entity.name.section.latex
     - match: '\}'
       scope: punctuation.definition.group.end.latex
       pop: true
@@ -135,7 +135,7 @@ contexts:
       scope: constant.character.escape.latex
 
   section-nested:
-    - meta_content_scope: entity.name.section.latex
+    - meta_content_scope: markup.heading.latex entity.name.section.latex
     - match: '\}'
       pop: true
     - match: '\{'
