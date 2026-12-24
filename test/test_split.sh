@@ -334,5 +334,9 @@ for v in 1 2 1K ' 2' +2 K 0 x '' -1 2146435072 2146435073 99999999999999999999; 
 done
 run_tree "---io abbreviated, separate value" "$S9" ---io 2 -b3 f
 
+for v in A 0A 1F; do
+    run_tree "--hex-suffixes=$v is refused" 'printf "ab" > f' "--hex-suffixes=$v" -b1 f
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

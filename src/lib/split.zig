@@ -146,7 +146,7 @@ pub fn run(env: Env, opts: Options, input: Input, stdout: *Io.Writer, obs: Obser
             return result;
         }
         for (ns, 0..) |ch, i| {
-            const idx = std.mem.indexOfScalar(u8, alphabet, std.ascii.toLower(ch)) orelse {
+            const idx = std.mem.indexOfScalar(u8, alphabet, ch) orelse {
                 obs.emit(.{ .suffix_start_invalid = ns });
                 return result;
             };
