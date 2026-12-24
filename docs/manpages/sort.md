@@ -40,7 +40,7 @@ Comparison is always bytewise in the C locale. Locale variables (LC_ALL, LC_COLL
 : Compare by the leading decimal number: optional blanks, optional `-`, digits with optional `.` fraction. No `+` sign, no exponent, no hex: `+5`, `0x10` and `1e2` read as 0, 0 and 1 respectively. Text that does not start with a number counts as 0 and then falls through to the last-resort comparison.
 
 -g, --general-numeric-sort
-: Compare by the leading number as a C `double`, so `+5`, `1e2` and `0x10` (16) are understood. Slower than **-n**. Text that is not a number sorts before all numbers (`abc` < `-3` < `5`).
+: Compare by the leading number as a C `long double`, so `+5`, `1e2` and `0x10` (16) are understood. Slower than **-n**. Text that is not a number sorts before all numbers (`abc` < `-3` < `5`).
 
 -h, --human-numeric-sort
 : Numbers with a unit suffix: `512`, `2K`, `3M`, `1G` (K, M, G, T, P, E, Z, Y, R, Q, powers of 1024). Compares the suffix first, then the number.
@@ -432,9 +432,7 @@ See docs/compatibility/sort.md for details.
 - `-c`/`-C` and `-m` read one line per input at a time. `-m` with standard input named twice reads everything first.
 - `-S` is approximate: the sorting itself needs some room beyond the lines.
 - Comparison is bytewise (C locale). LC_COLLATE, LC_CTYPE and LC_NUMERIC (thousands separators, multibyte characters) are not consulted; `-f` folds ASCII only.
-- `-g` parses with `double`; GNU uses `long double`, so values that differ only beyond 53 bits compare equal here, and values beyond the range of a double read as zero or infinity (1e-400 equals 0). NaNs compare equal to each other; GNU orders them by representation.
-- An ambiguous long option prints `option '--s' is ambiguous` without GNU's `; possibilities:` list (shared `cli.badLong`).
-- A write failure reports `write failed: 'standard output'` without the strerror text.
+- `-g` compares as `long double`, as GNU does. NaNs compare equal to each other; GNU orders them by representation.
 
 # SEE ALSO
 

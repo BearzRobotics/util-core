@@ -101,7 +101,7 @@ pub const Event = union(enum) {
     disorder: struct { name: []const u8, line: usize, text: []const u8, term: u8 },
     output_open_failed: struct { path: []const u8, err: anyerror },
     /// Writing the result failed; `streaming` for the -m path that writes as it reads.
-    write_failed: struct { output: ?[]const u8, streaming: bool },
+    write_failed: struct { output: ?[]const u8, streaming: bool, err: ?anyerror = null },
     out_of_memory,
     /// No temporary file could be made in `directory`.
     temporary_failed: struct { directory: []const u8, err: anyerror },
@@ -314,7 +314,7 @@ pub fn run(env: Env, opts: Options, inputs: []const []const u8, out_w: *Io.Write
     }
     out.flush();
     if (out.failed or closeFailed(&out_file)) {
-        obs.emit(.{ .write_failed = .{ .output = opts.output, .streaming = false } });
+        obs.emit(.{ .write_failed = .{ .output = opts.output, .streaming = false, .err = out.file_error } });
         return .{ .status = fail_status };
     }
     return .{ .status = 0 };
@@ -990,9 +990,9 @@ fn compareHuman(a: []const u8, b: []const u8, o: Ordering) i32 {
     return compareNum(parseNum(a[i..], o), parseNum(b[j..], o));
 }
 
-// -g: compare as floating point (double here; GNU uses long double).
+// -g: compare as floating point (long double, as GNU).
 
-const General = struct { parsed: bool, value: f64 };
+const General = struct { parsed: bool, value: f80 };
 
 fn isSpaceC(c: u8) bool {
     return c == ' ' or (c >= '\t' and c <= '\r');
@@ -1009,19 +1009,19 @@ fn parseGeneral(s: []const u8, point: u8) General {
         i += 1;
     }
     const rest = s[i..];
-    if (startsWithNoCase(rest, "infinity")) return .{ .parsed = true, .value = if (neg) -std.math.inf(f64) else std.math.inf(f64) };
-    if (startsWithNoCase(rest, "inf")) return .{ .parsed = true, .value = if (neg) -std.math.inf(f64) else std.math.inf(f64) };
-    if (startsWithNoCase(rest, "nan")) return .{ .parsed = true, .value = std.math.nan(f64) };
+    if (startsWithNoCase(rest, "infinity")) return .{ .parsed = true, .value = if (neg) -std.math.inf(f80) else std.math.inf(f80) };
+    if (startsWithNoCase(rest, "inf")) return .{ .parsed = true, .value = if (neg) -std.math.inf(f80) else std.math.inf(f80) };
+    if (startsWithNoCase(rest, "nan")) return .{ .parsed = true, .value = std.math.nan(f80) };
     if (rest.len >= 3 and rest[0] == '0' and (rest[1] == 'x' or rest[1] == 'X') and (std.ascii.isHex(rest[2]) or (rest[2] == '.' and rest.len > 3 and std.ascii.isHex(rest[3])))) {
-        var v: f64 = 0;
+        var v: f80 = 0;
         var k: usize = 2;
-        while (k < rest.len and std.ascii.isHex(rest[k])) : (k += 1) v = v * 16 + @as(f64, @floatFromInt(std.fmt.charToDigit(rest[k], 16) catch 0));
-        var scale: f64 = 1;
+        while (k < rest.len and std.ascii.isHex(rest[k])) : (k += 1) v = v * 16 + @as(f80, @floatFromInt(std.fmt.charToDigit(rest[k], 16) catch 0));
+        var scale: f80 = 1;
         if (k < rest.len and rest[k] == '.') {
             k += 1;
             while (k < rest.len and std.ascii.isHex(rest[k])) : (k += 1) {
                 scale /= 16;
-                v += scale * @as(f64, @floatFromInt(std.fmt.charToDigit(rest[k], 16) catch 0));
+                v += scale * @as(f80, @floatFromInt(std.fmt.charToDigit(rest[k], 16) catch 0));
             }
         }
         if (k < rest.len and (rest[k] == 'p' or rest[k] == 'P')) {
@@ -1068,7 +1068,7 @@ fn parseGeneral(s: []const u8, point: u8) General {
         copy[point_at.?] = '.';
         number = copy[0..k];
     }
-    const v = std.fmt.parseFloat(f64, number) catch 0;
+    const v = std.fmt.parseFloat(f80, number) catch 0;
     return .{ .parsed = true, .value = if (neg) -v else v };
 }
 
@@ -1085,7 +1085,8 @@ fn compareGeneral(a: []const u8, b: []const u8, point: u8) i32 {
 /// number. Ties are settled by compareGen.
 fn generalPrefix(g: General) u64 {
     if (!g.parsed or std.math.isNan(g.value)) return 0;
-    const raw: u64 = @bitCast(g.value + 0.0); // + 0.0 turns -0 into +0
+    // Rounding to double keeps the order; equal prefixes are compared again.
+    const raw: u64 = @bitCast(@as(f64, @floatCast(g.value)) + 0.0); // + 0.0 turns -0 into +0
     return if (raw >> 63 != 0) ~raw else raw | (@as(u64, 1) << 63);
 }
 
@@ -1773,7 +1774,7 @@ const Spill = struct {
         }
         out.flush();
         if (out.failed or closeFailed(&out_file)) {
-            sp.obs.emit(.{ .write_failed = .{ .output = sp.opts.output, .streaming = false } });
+            sp.obs.emit(.{ .write_failed = .{ .output = sp.opts.output, .streaming = false, .err = out.file_error } });
             return .{ .status = fail_status };
         }
         return .{ .status = 0 };
