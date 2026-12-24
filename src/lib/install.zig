@@ -130,7 +130,9 @@ const Job = struct {
 
     /// Make the missing directories of `path` that something follows, with
     /// mode 0755 (the umask is the caller's to clear).
-    fn ancestors(job: *Job, path: []const u8) Error!bool {
+    fn ancestors(job: *Job, given: []const u8) Error!bool {
+        // A trailing separator does not make the last name a directory to make.
+        const path = winpath.trimKeepingRoot(given);
         var i = winpath.rootEnd(path);
         while (winpath.nextSep(path, i)) |sep| {
             const prefix = path[0..sep];
@@ -155,29 +157,29 @@ const Job = struct {
 
         var err: sys.E = .SUCCESS;
         if (sys.fileStatAt(sys.cwdFd(), path, true, &err)) |st| {
-            if (!st.isDir()) return job.fail("cannot create directory", path, .EXIST);
+            if (!st.isDir()) return job.fail("cannot create directory", operand, .EXIST);
         } else {
             // A directory meant for someone else is not open to others
             // before it is theirs.
             const mode = if (o.owner_id != unset or o.group_id != unset) o.dir_mode & 0o700 else o.dir_mode;
             if (sys.mkdirAt(sys.cwdFd(), path, mode)) |e| {
                 // GNU's wording when the directory may not be written to.
-                if (e == .ACCES) return job.fail("cannot change permissions of", path, .NOENT);
-                if (e != .EXIST or !isDirectory(path)) return job.fail("cannot create directory", path, e);
-            } else try job.say(path);
+                if (e == .ACCES) return job.fail("cannot change permissions of", operand, .NOENT);
+                if (e != .EXIST or !isDirectory(path)) return job.fail("cannot create directory", operand, e);
+            } else try job.say(operand);
         }
 
-        const spot = dirat.Spot.open(path, &err) orelse return job.fail("cannot change permissions of", path, err);
+        const spot = dirat.Spot.open(path, &err) orelse return job.fail("cannot change permissions of", operand, err);
         defer spot.close();
-        const entry = sys.fileStatAt(spot.dir, spot.name, false, &err) orelse return job.fail("cannot change permissions of", path, err);
-        if (job.giveAway(spot)) |e| return job.fail("cannot change owner and permissions of", path, e);
+        const entry = sys.fileStatAt(spot.dir, spot.name, false, &err) orelse return job.fail("cannot change permissions of", operand, err);
+        if (job.giveAway(spot)) |e| return job.fail("cannot change owner and permissions of", operand, e);
 
         const keep = 0o7777 & ~o.dir_mode_decided;
         const failed = if (entry.isLink()) through: {
             const seen = sys.fileStatAt(spot.dir, spot.name, true, &err) orelse break :through err;
             break :through spot.setModeThroughLink(o.dir_mode | (seen.mode & keep), seen);
         } else spot.setModeKeeping(0o040000, o.dir_mode, keep);
-        if (failed) |e| return job.fail("cannot change permissions of", path, e);
+        if (failed) |e| return job.fail("cannot change permissions of", operand, e);
         return true;
     }
 
