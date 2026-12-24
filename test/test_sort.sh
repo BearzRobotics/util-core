@@ -550,4 +550,9 @@ run_shell_cmp 'sort --compress-program=false -S 32b f' 'sort --compress-program=
 run_shell_cmp 'printf '\''1e-400\n0\n1.00000000000000000001\n1\n'\'' | sort -g' 'printf '\''1e-400\n0\n1.00000000000000000001\n1\n'\'' | sort -g'
 run_shell_cmp 'sort --s f' 'sort --s f'
 
+# GNU sort names the call that failed: fflush for what it still held.
+run_shell_cmp 'sort small >/dev/full' 'printf "b\na\n" | sort >/dev/full'
+run_shell_cmp 'sort large >/dev/full' 'seq 5000 | sort >/dev/full'
+run_shell_cmp 'sort -o /dev/full' 'printf "b\na\n" | sort -o /dev/full'
+
 print_summary

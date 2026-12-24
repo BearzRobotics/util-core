@@ -136,4 +136,10 @@ run_shell_cmp 'head "$(printf '\''x\ny'\'')"' 'head "$(printf '\''x\ny'\'')"'
 run_shell_cmp 'head <&-' 'head <&-'
 run_shell_cmp 'head -5x f' 'head -5x f'
 
+# A failed write is worded by how much there was to write.
+run_shell_cmp 'head -c 100 big >/dev/full' 'seq 5000 > big; head -c 100 big >/dev/full'
+run_shell_cmp 'head -c 5000 big >/dev/full' 'seq 5000 > big; head -c 5000 big >/dev/full'
+run_shell_cmp 'head -n 5000 big >/dev/full' 'seq 5000 > big; head -n 5000 big >/dev/full'
+run_shell_cmp 'head big >/dev/full' 'seq 5000 > big; head big >/dev/full'
+
 print_summary

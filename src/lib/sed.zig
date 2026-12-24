@@ -1504,11 +1504,11 @@ const Runner = struct {
             any = true;
             const have = s.buf[s.start..s.end];
             if (std.mem.findScalar(u8, have, r.delim)) |end| {
-                try to.appendSlice(r.gpa, have[0..end]);
+                to.appendSlice(r.gpa, have[0..end]) catch return r.lineTooLong(s);
                 s.start += end + 1;
                 return true;
             }
-            try to.appendSlice(r.gpa, have);
+            to.appendSlice(r.gpa, have) catch return r.lineTooLong(s);
             s.start = s.end;
         }
         return if (any) false else null;
@@ -1576,6 +1576,12 @@ const Runner = struct {
             r.stream = try r.openInput(r.group[r.group_next]);
             r.group_next += 1;
         }
+    }
+
+    /// No memory for more of a line: GNU counts it as a failed read.
+    fn lineTooLong(r: *Runner, s: *const Stream) Halt {
+        r.flushOut() catch |e| return e;
+        return r.fatal(4, .{ .read_error = .{ .name = s.name, .errno = .NOMEM } });
     }
 
     /// Append the next line to the pattern space; `more` said there is one.

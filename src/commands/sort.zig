@@ -346,7 +346,7 @@ pub fn main(ctx: cli.Context) u8 {
             names.append(ctx.gpa, n) catch return oom(ctx);
         }
         if (names.items.len == 0) {
-            cli.warn(ctx, "no input from {f}", .{ cli.quoteArg(ctx, list) });
+            cli.warn(ctx, "no input from {f}", .{cli.quoteArg(ctx, list)});
             return fail_status;
         }
     } else {
@@ -401,9 +401,10 @@ fn report(context: ?*anyopaque, ev: sort.Event) void {
         .output_open_failed => |e| cli.warn(ctx, "open failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
         .write_failed => |e| {
             if (e.output == null) cli.noteStdoutFailure(cli.errText(r.stdout.err orelse error.WriteFailed));
+            const what = if (e.small) "fflush" else "write";
             if (e.output) |path| {
-                cli.warn(ctx, "write failed: {f}: {s}", .{ cli.quoteName(ctx, path), if (e.err) |err| cli.errText(err) else "write error" });
-            } else cli.warn(ctx, "write failed: 'standard output': {s}", .{cli.stdout_err orelse "write error" });
+                cli.warn(ctx, "{s} failed: {f}: {s}", .{ what, cli.quoteName(ctx, path), if (e.err) |err| cli.errText(err) else "write error" });
+            } else cli.warn(ctx, "{s} failed: 'standard output': {s}", .{ what, cli.stdout_err orelse "write error" });
             cli.warn(ctx, "write error", .{});
         },
         .out_of_memory => cli.warn(ctx, "memory exhausted", .{}),
@@ -459,7 +460,6 @@ fn setLetter(o: *Ordering, c: u8, where: Where) void {
     }
 }
 
-
 fn unsupported(ctx: cli.Context, what: []const u8) u8 {
     cli.warn(ctx, "{s} is not implemented in this build", .{what});
     return fail_status;
@@ -494,7 +494,7 @@ fn setTab(ctx: cli.Context, cfg: *Config, given: *bool, arg: []const u8) bool {
         if (arg.len == 0) {
             cli.warn(ctx, "empty tab", .{});
         } else {
-            cli.warn(ctx, "multi-character tab {f}", .{ cli.quoteArg(ctx, arg) });
+            cli.warn(ctx, "multi-character tab {f}", .{cli.quoteArg(ctx, arg)});
         }
         return false;
     }

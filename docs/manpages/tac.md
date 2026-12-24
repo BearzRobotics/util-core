@@ -156,6 +156,7 @@ See docs/compatibility/tac.md for details.
 - With `-r` every input is read whole into memory. GNU reads in pieces.
 - With `-r`, an alternation takes its longest branch only up to 512 bytes past the first one that matches.
 - A named regular file is read backwards in 64 KiB windows (memory stays proportional to the window and the longest record). Standard input, pipes and size-0 pseudo files are read fully into memory; GNU spools those to a temporary file.
+- Where GNU tac says less about a failure, ours keeps the reason: a directory operand is `read error: Is a directory` (GNU: `read error: Invalid argument`), and a failed write is always `write error: REASON` (GNU sometimes prints `write error` alone).
 
 # VERSION
 

@@ -14,6 +14,7 @@
 //! last N items in memory.
 
 const std = @import("std");
+const bulkwriter = @import("../bulkwriter.zig");
 const numparse = @import("../numparse.zig");
 const cli = @import("../cli.zig");
 const count_arg = @import("../count_arg.zig");
@@ -170,16 +171,20 @@ pub fn main(ctx: cli.Context) u8 {
     cfg.header = header;
     if (cfg.follow and isPipeOrSocket(ctx, Io.File.stdout())) cfg.output = Io.File.stdout();
     var buf: [8192]u8 = undefined;
-    var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
+    var stdout: bulkwriter.Watched = .{ .file = Io.File.stdout().writerStreaming(ctx.io, &buf) };
     const env: tail.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const result = tail.run(env, cfg, lib_inputs.items, &stdout.interface, .{
+    const result = tail.run(env, cfg, lib_inputs.items, stdout.watch(), .{
         .context = @constCast(&ctx),
         .func = report,
     }) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
         error.WriteFailed => {
-            cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
-            cli.writeErrorWarn(ctx);
+            const reason = cli.errText(stdout.file.err orelse error.WriteFailed);
+            cli.noteStdoutFailure(reason);
+            if (stdout.large) {
+                cli.warned = true;
+                cli.warn(ctx, "error writing 'standard output': {s}", .{reason});
+            } else cli.writeErrorWarn(ctx);
             return 1;
         },
     };

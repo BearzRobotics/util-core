@@ -18,6 +18,8 @@ pub const Sink = struct {
     file: ?Io.File = null,
     buf: [8192]u8 = undefined,
     len: usize = 0,
+    /// Bytes handed to the target so far, whether or not it took them.
+    offered: u64 = 0,
 
     pub const Target = union(enum) {
         writer: *Io.Writer,
@@ -34,6 +36,7 @@ pub const Sink = struct {
     }
 
     fn emit(o: *Sink, bytes: []const u8) bool {
+        o.offered += bytes.len;
         switch (o.target) {
             .writer => |w| {
                 // Pass through immediately, like the old Out writing to the
