@@ -43,6 +43,9 @@ fn checkBlockSize(ctx: cli.Context, given: []const u8) bool {
     return false;
 }
 
+/// What a diagnostic calls the suffixes of --numeric-suffixes and --hex-suffixes.
+var suffix_word: []const u8 = "numerical";
+
 pub fn main(ctx: cli.Context) u8 {
     var mode: ?Mode = null;
     var size: u64 = 1000;
@@ -220,6 +223,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = infile, .source = .{ .file = Io.File.stdin() } }
     else
         .{ .name = infile, .source = .{ .path = infile } };
+    suffix_word = if (hex) "hexadecimal" else "numerical";
     const opts: split.Options = .{
         .mode = mode.?,
         .size = size,
@@ -261,7 +265,7 @@ fn report(context: ?*anyopaque, ev: split.Event) void {
             getopt.usageError(ctx.*, "numerical suffix start value is too large for the suffix length", .{});
         },
         .suffix_start_invalid => |ns| {
-            getopt.usageError(ctx.*, "{f}: invalid start value for numerical suffix", .{cli.quoteC(ns)});
+            getopt.usageError(ctx.*, "{f}: invalid start value for {s} suffix", .{ cli.quoteC(ns), suffix_word });
         },
         .open_input => |e| {
             if (e.err == error.IsDir)
