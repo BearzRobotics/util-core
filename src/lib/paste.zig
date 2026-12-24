@@ -112,49 +112,62 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
     var out = stickyout.Out.init(writer);
     var status: u8 = 0;
     if (options.serial) {
-        try pasteSerial(env, &out, sources, delims.items, term, observer, &status);
+        try pasteSerial(&out, sources, delims.items, term, observer, &status);
     } else try pasteParallel(env, &out, sources, delims.items, term, observer, &status);
     try out.finish();
     return .{ .failed = status != 0 };
 }
 
-fn nextLine(s: *Source, status: *u8, observer: Observer) ?[]const u8 {
+fn nextPiece(s: *Source, status: *u8, observer: Observer) error{OutOfMemory}!?lines.Piece {
     if (s.done) return null;
-    const l = s.reader.next() catch |e| {
+    const piece = s.reader.nextPiece() catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
         observer.emit(.{ .name = s.name, .err = e });
         status.* = 1;
         s.done = true;
         return null;
     };
-    if (l) |line| return line.text;
-    s.done = true;
-    return null;
+    if (piece == null) s.done = true;
+    return piece;
+}
+
+/// Write the rest of the line that begins with `first`, as it is read.
+fn copyLine(out: *stickyout.Out, s: *Source, first: lines.Piece, status: *u8, observer: Observer) error{OutOfMemory}!void {
+    var piece = first;
+    while (true) {
+        out.write(piece.text);
+        if (piece.ends_line or out.failed) return;
+        piece = try nextPiece(s, status, observer) orelse return;
+    }
 }
 
 fn pasteParallel(env: Env, out: *stickyout.Out, sources: []Source, delims: []const []const u8, term: u8, observer: Observer, status: *u8) !void {
-    // One output row is assembled first: if every input is exhausted nothing
-    // (not even the delimiters) is written for that round.
-    var row: std.ArrayList(u8) = .empty;
-    defer row.deinit(env.gpa);
+    // A row is written as its pieces arrive, since a line may have no end.
+    // Delimiters are held back until a line turns up: if every input is
+    // exhausted, nothing at all is written for that round.
+    var held: std.ArrayList(u8) = .empty;
+    defer held.deinit(env.gpa);
     while (true) {
-        row.clearRetainingCapacity();
+        held.clearRetainingCapacity();
         var got_any = false;
         for (sources, 0..) |*s, k| {
-            if (nextLine(s, status, observer)) |t| {
+            if (try nextPiece(s, status, observer)) |piece| {
                 got_any = true;
-                try row.appendSlice(env.gpa, t);
+                out.write(held.items);
+                held.clearRetainingCapacity();
+                try copyLine(out, s, piece, status, observer);
+                if (out.failed) return;
             }
-            if (k + 1 < sources.len and delims.len > 0) try row.appendSlice(env.gpa, delims[k % delims.len]);
+            if (k + 1 < sources.len and delims.len > 0) try held.appendSlice(env.gpa, delims[k % delims.len]);
         }
         if (!got_any) return;
-        try row.append(env.gpa, term);
-        out.write(row.items);
+        out.write(held.items);
+        out.writeByte(term);
         if (out.failed) return;
     }
 }
 
-fn pasteSerial(env: Env, out: *stickyout.Out, sources: []Source, delims: []const []const u8, term: u8, observer: Observer, status: *u8) !void {
-    _ = env;
+fn pasteSerial(out: *stickyout.Out, sources: []Source, delims: []const []const u8, term: u8, observer: Observer, status: *u8) !void {
     for (sources) |*s| {
         if (s.unopened) |e| {
             // As in GNU, a directory opens and reads as nothing: an empty
@@ -167,13 +180,13 @@ fn pasteSerial(env: Env, out: *stickyout.Out, sources: []Source, delims: []const
         }
         var k: usize = 0;
         var first = true;
-        while (nextLine(s, status, observer)) |t| {
+        while (try nextPiece(s, status, observer)) |piece| {
             if (!first and delims.len > 0) {
                 out.write(delims[k % delims.len]);
                 k += 1;
             }
             first = false;
-            out.write(t);
+            try copyLine(out, s, piece, status, observer);
             if (out.failed) return;
         }
         out.writeByte(term);

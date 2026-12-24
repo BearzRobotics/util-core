@@ -13,6 +13,7 @@
 //! in the wrapper (`src/commands/stdbuf.zig`).
 
 const std = @import("std");
+const envmap = @import("../environ.zig");
 const Io = std.Io;
 const common = @import("common.zig");
 const count_arg = @import("../count_arg.zig");
@@ -85,7 +86,7 @@ pub fn environment(arena: std.mem.Allocator, base: ?*const Map, modes: Modes, li
     var env = Map.init(arena);
     if (base) |src| {
         var it = src.iterator();
-        while (it.next()) |e| try env.put(e.key_ptr.*, e.value_ptr.*);
+        while (it.next()) |e| try envmap.put(&env, e.key_ptr.*, e.value_ptr.*);
     }
     const names = [_][]const u8{ "_STDBUF_I", "_STDBUF_O", "_STDBUF_E" };
     const all = [_]?Mode{ modes.input, modes.output, modes.@"error" };

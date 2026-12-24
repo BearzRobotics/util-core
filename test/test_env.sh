@@ -1,7 +1,7 @@
 #!/bin/sh
 # env: differential tests against GNU env 9.7 (C locale). References: GNU
-# manual "env invocation"; POSIX.1-2024 env. Known gap: NAME=VALUE with an
-# empty NAME is ignored. The "--help" text is compared via the table below.
+# manual "env invocation"; POSIX.1-2024 env.
+# The "--help" text is compared via the table below.
 UTIL="env"
 . "$(dirname "$0")/testlib.sh"
 P=/usr/bin/printenv
@@ -116,7 +116,21 @@ run_expect "--env0-from without a last NUL" 'Z=9' ''            125 --env0-from=
 run_expect "--env0-from missing file"   '' ''                   125 --env0-from=/nosuch/env
 printf 'novalue\0' > "$f"
 run_expect "--env0-from entry without =" '' ''                  125 --env0-from="$f"
+printf '=q\0A=1\0' > "$f"
+run_expect "--env0-from entry with an empty name" '' '=q\nA=1\n' 0 -i --env0-from="$f"
 rm -f "$f"
+printf "\n[ An empty variable name ]\n"
+run_cmp "=x is stored"             -i A=1 =x B=2 =y
+run_cmp "later =VALUE replaces"    -i = =a=b
+run_cmp "=x with -0"               -i -0 =x
+run_cmp "=x with -v"               -v -i =x "$P"
+run_cmp "=x reaches the command"   -i =x "${GNU_BIN:-/usr/bin}/env"
+run_cmp "=x passes our own env"    -i =x "$BIN_DIR/env"
+# A program started with such an entry runs, and env keeps the entry.
+expected=$(/usr/bin/env -i =x A=1 /usr/bin/env /usr/bin/env B=2 2>&1)
+actual=$(/usr/bin/env -i =x A=1 "$BIN_DIR/env" B=2 2>&1)
+if [ "$expected" = "$actual" ]; then PASS=$((PASS + 1)); echo "PASS inherited =x"
+else FAIL=$((FAIL + 1)); echo "FAIL inherited =x: GNU $expected, ours $actual"; fi
 run_cmp "env -u then -i"        -u HOME -i A=1
 run_cmp "env -v -u keeps going" -i -u HOME A=1
 

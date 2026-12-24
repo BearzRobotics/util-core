@@ -79,6 +79,7 @@ pub fn main(ctx: cli.Context) u8 {
     var reference: ?[]const u8 = null;
     var utc = false;
     var json_mode = false;
+    var debug = false;
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -112,7 +113,7 @@ pub fn main(ctx: cli.Context) u8 {
         var new_format: ?[]const u8 = null;
         switch (o.id) {
             'd' => datestr = o.arg,
-            1100 => {},
+            1100 => debug = true,
             1103 => json_mode = true,
             'f' => batch_file = o.arg,
             1101 => get_resolution = true,
@@ -205,7 +206,15 @@ pub fn main(ctx: cli.Context) u8 {
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: date.Env = .{ .io = ctx.io, .gpa = gpa, .environ = ctx.environ };
-    var d = date.Date.init(env, .{ .format = fmt, .json = json_mode, .utc = utc, .locale = names });
+    var err_buf: [1024]u8 = undefined;
+    var stderr = Io.File.stderr().writerStreaming(ctx.io, &err_buf);
+    var d = date.Date.init(env, .{
+        .format = fmt,
+        .json = json_mode,
+        .utc = utc,
+        .locale = names,
+        .debug = if (debug) &stderr.interface else null,
+    });
     defer d.deinit();
     const now = d.now;
 

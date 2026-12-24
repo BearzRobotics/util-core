@@ -17,6 +17,14 @@ pub const Line = struct {
     terminated: bool,
 };
 
+/// Part of a line, for consumers that pass lines on without holding them.
+pub const Piece = struct {
+    /// Borrowed from the reader; valid until its next call.
+    text: []const u8,
+    /// The line's terminator followed `text`.
+    ends_line: bool,
+};
+
 pub const LineReader = struct {
     io: Io,
     file: Io.File,
@@ -35,6 +43,30 @@ pub const LineReader = struct {
     pub fn deinit(r: *LineReader) void {
         r.gpa.free(r.buf);
         r.buf = &.{};
+    }
+
+    /// The next piece of the current line, however long the line is: memory
+    /// use does not grow with it. Null at end of input, which also ends a
+    /// line that had no terminator. Do not mix with `next` within a line.
+    pub fn nextPiece(r: *LineReader) !?Piece {
+        if (r.pos == r.len) {
+            if (r.eof) return null;
+            if (r.buf.len == 0) r.buf = try r.gpa.alloc(u8, 64 * 1024);
+            r.pos = 0;
+            r.len = 0;
+            r.len = try common.readChunk(r.io, r.file, r.buf);
+            if (r.len == 0) {
+                r.eof = true;
+                return null;
+            }
+        }
+        const data = r.buf[r.pos..r.len];
+        if (std.mem.indexOfScalar(u8, data, r.delim)) |i| {
+            r.pos += i + 1;
+            return .{ .text = data[0..i], .ends_line = true };
+        }
+        r.pos = r.len;
+        return .{ .text = data, .ends_line = false };
     }
 
     /// Next line, or null at end of input. Read errors are returned.

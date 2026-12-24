@@ -18,6 +18,7 @@
 //! marker column (bat does the same).
 
 const std = @import("std");
+const environment = @import("../environ.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -246,7 +247,7 @@ pub fn load(env: common.Env, path: []const u8) ?Changes {
 
 fn compareWithIndex(env: common.Env, host_environ: *const std.process.Environ.Map, program: []const u8, path: []const u8) !?Changes {
     const gpa = env.gpa;
-    var environ = try host_environ.clone(gpa);
+    var environ = try environment.clone(host_environ, gpa);
     defer environ.deinit();
     // A partial clone must not fetch a missing blob: the repository chooses
     // the transport program. The first setting is for git 2.45 and later (and

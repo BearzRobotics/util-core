@@ -53,7 +53,7 @@ FILE
 
 # INPUT
 
-Lines are read in lock step from all files. A last line without a newline is accepted and gets one in the output. Characters are bytes.
+Lines are read in lock step from all files and written as they are read, so a line may be of any length, even endless (`paste /dev/zero`), without paste using more memory. A last line without a newline is accepted and gets one in the output. Characters are bytes.
 
 # OUTPUT
 

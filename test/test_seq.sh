@@ -1,7 +1,6 @@
 #!/bin/sh
 # seq: differential tests against GNU seq. Reference: GNU manual "seq
-# invocation" (POSIX does not specify seq). Cases where GNU's long double
-# arithmetic is inexact (huge or non-representable values) are not compared.
+# invocation" (POSIX does not specify seq).
 UTIL="seq"
 . "$(dirname "$0")/testlib.sh"
 
@@ -189,5 +188,20 @@ run_shell_cmp 'seq 1e-5000 1 | head -c 100' 'seq 1e-5000 1 | head -c 100'
 run_shell_cmp 'seq '\'' 1'\'' 2' 'seq '\'' 1'\'' 2'
 run_shell_cmp 'seq 1.5' 'seq 1.5'
 run_shell_cmp 'seq 1 1.5' 'seq 1 1.5'
+
+printf "\n[ Rounding as long double does ]\n"
+# Every case is cut off by head: rounding can make a sequence stand still.
+for a in '1 18446744073709551616 4e19' '-w 1 18446744073709551616 4e19' '-w 18446744073709551614 18446744073709551617' \
+         '100000000000000000000 -1 99999999999999999997' '-s ", " 18446744073709551615 18446744073709551618' \
+         '10000000000000000000.5 1 10000000000000000003' '9223372036854775807.5 1 9223372036854775810' \
+         '1e19 1 10000000000000000003' '0.000000000000000000000001 0.1 0.3' '0.1 0.1000000000000000000000001 0.5' \
+         '1000000000000000000 3 1000000000000000010' '-10000000000000000000 -9999999999999999997' \
+         '2725469497.7838925063 -68014958912.468283536 -4076026393.4629358473' '-1.9260434489857854073 -1.9260434489857854074' \
+         '0.000003 -0.000001 0' '-72.8 2.6 -67.6' '-0.9 0.3 0.3' '-w -0.3 0.1 0.3' '-0.0 1 2' '-w -0 2' \
+         '-f %.19f 0 0.000001 0.000003' '-f %.25f 0 0.000001 0.000003' '-f "<%.19f>" 0 0.000001 0.000003' \
+         '-f %-25.19f 0 0.000001 0.000003' '-f %25.19f 0 0.000001 0.000003' '-f %.0f 0 0.6 1' '-f %a 0.1 0.1 0.5' \
+         '-f %a 18.635120457652505159 18.635120457652505159'; do
+    run_shell_cmp "seq $a" "seq $a | head -c 2000"
+done
 
 print_summary

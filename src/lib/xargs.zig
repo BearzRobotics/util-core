@@ -14,6 +14,7 @@
 //! have been waited for, exactly as the executable exits.
 
 const std = @import("std");
+const environment = @import("../environ.zig");
 const builtin = @import("builtin");
 const programpath = @import("../programpath.zig");
 const Io = std.Io;
@@ -386,7 +387,7 @@ fn runCommand(x: *X) Stop!void {
     if (x.opt.slot_var) |sv| if (sv.len > 0 and std.mem.indexOfScalar(u8, sv, '=') == null) {
         while (slotInUse(x, slot)) slot += 1;
         if (x.env.environ) |m| {
-            env_copy = m.clone(gpa) catch null;
+            env_copy = environment.clone(m, gpa) catch null;
             if (env_copy) |*ec| {
                 var nb: [24]u8 = undefined;
                 ec.put(sv, std.fmt.bufPrint(&nb, "{d}", .{slot}) catch "0") catch {};

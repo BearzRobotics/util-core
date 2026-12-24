@@ -38,6 +38,9 @@ pub const Options = struct {
     utc: bool = false,
     /// Names and formats of a locale (`localedata.time`); null for C.
     locale: ?*const localedata.Time = null,
+    /// `--debug`: where to explain how each string was read and resolved
+    /// (standard error for date). Flushed after each string.
+    debug: ?*Io.Writer = null,
 };
 
 /// Problems that do not stop the run.
@@ -98,6 +101,10 @@ pub const Date = struct {
     options: Options,
     zone: Zone,
     now: Timespec,
+    /// TZ as `zone` was loaded from it, for the trace.
+    tz_env: ?[]const u8 = null,
+    /// Set while `showLines` reads its lines, for the trace.
+    batch: bool = false,
 
     /// The zone is TZ from `env` (or UTC with `options.utc`).
     pub fn init(env: Env, options: Options) Date {
@@ -107,6 +114,7 @@ pub const Date = struct {
             .options = options,
             .zone = tzmod.load(env.gpa, env.io, tz_env),
             .now = now(env),
+            .tz_env = tz_env,
         };
     }
 
@@ -116,7 +124,10 @@ pub const Date = struct {
 
     /// GNU parse_datetime relative to `d.now`; null if `text` is not a date.
     pub fn parse(d: *Date, text: []const u8) ?Timespec {
-        return datetime.parse(d.env.gpa, d.env.io, text, d.now, &d.zone);
+        const out = d.options.debug orelse return datetime.parse(d.env.gpa, d.env.io, text, d.now, &d.zone);
+        var trace: datetime.Trace = .{ .out = out, .tz_env = d.tz_env, .batch = d.batch };
+        defer out.flush() catch {};
+        return datetime.parseTraced(d.env.gpa, d.env.io, text, d.now, &d.zone, &trace);
     }
 
     /// The POSIX `MMDDhhmm[[CC]YY]` operand form; null if it does not match.
@@ -135,6 +146,10 @@ pub const Date = struct {
     /// or the JSON object. `format` must already be `normalizeFormat`ted.
     pub fn show(d: *Date, writer: *Io.Writer, when: Timespec) Error!void {
         const gpa = d.env.gpa;
+        if (d.options.debug) |out| if (!d.options.json) {
+            out.print("date: output format: '{s}'\n", .{d.options.format}) catch {};
+            out.flush() catch {};
+        };
         var tm = tzmod.localtime(&d.zone, when.sec);
         tm.locale = d.options.locale;
         // A year struct tm cannot hold: GNU prints an empty line and an error.
@@ -162,6 +177,8 @@ pub const Date = struct {
     pub fn showLines(d: *Date, writer: *Io.Writer, data: []const u8, observer: common.Observer(Event)) Error!bool {
         var ok = true;
         var pos: usize = 0;
+        d.batch = true;
+        defer d.batch = false;
         while (pos < data.len) {
             const e = std.mem.indexOfScalarPos(u8, data, pos, '\n');
             const stop = e orelse data.len;

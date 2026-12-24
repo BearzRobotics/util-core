@@ -24,7 +24,7 @@ Operand count decides the meaning:
                            INCR < 0 counts down (stop when value < LAST)
 ```
 
-Numbers may be integers, decimals (`0.1`), with exponents (`1e3`), hexadecimal (`0x10`), signed (`-5`, `+3`), or `inf`/`-inf`. Decimal arithmetic is exact: when FIRST, INCREMENT and LAST are plain decimal numbers and no format is given, values are held as scaled integers, so `seq 0 0.1 0.3` correctly includes `0.3` and never prints `0.30000000000000004`. With **-f**, hexadecimal or infinite operands, values are computed as FIRST + k * INCREMENT in floating point.
+Numbers may be integers, decimals (`0.1`), with exponents (`1e3`), hexadecimal (`0x10`), signed (`-5`, `+3`), or `inf`/`-inf`. Values are FIRST + k * INCREMENT in 80-bit `long double`, printed with the operands' decimal places, so `seq 0 0.1 0.3` includes `0.3` and never prints `0.30000000000000004`. Beyond about 18 significant digits the results are rounded, exactly as GNU rounds them: a number may repeat, and a tiny negative result prints as `-0.0`. Non-negative integers with a whole step of 1 to 200 (without **-w**, **-f** or a longer **-s**) are counted exactly at any size.
 
 The number of digits after the point is the larger of those of FIRST and INCREMENT (not LAST): `seq 1 0.5 2` prints `1.0 1.5 2.0`, `seq 0.1 0.1 0.35` stops at `0.3`.
 
@@ -194,7 +194,7 @@ seq: write error: No space left on device
 
 # DIFFERENCES FROM GNU
 
-Same options, error texts and decimal-places rules as GNU seq 9.7. GNU uses 80-bit `long double`; the float path here does too. Where every operand fits, this implementation counts exactly, so for numbers beyond 64 bits of precision its digits are exact where GNU's are rounded.
+Same options, error texts and decimal-places rules as GNU seq 9.7. Results match GNU's 80-bit `long double` arithmetic, rounding included.
 
 # COMPATIBILITY
 
@@ -204,10 +204,8 @@ See docs/compatibility/seq.md for details.
 
 # LIMITATIONS
 
-- The -f / hex / non-decimal path computes in x87 long double on every platform, as GNU does on x86.
-- Decimal operands whose exact value does not fit in 128 bits are counted in decimal text when they are non-negative integers with a whole step of 1 to 200 (as GNU does); otherwise they fall back to the long double path, printed with the decimal places of FIRST and INCREMENT.
+- Arithmetic is x87 long double on every platform, as GNU's is on x86; GNU built for another processor may round differently.
 - The `'` flag of `-f` groups digits and uses the locale's decimal point (Linux); otherwise numbers are written and read with `.`.
-- Integer operands too large for the exact path are stepped exactly in decimal, where GNU rounds in `long double` (`seq 1 18446744073709551616 4e19`): deliberate.
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 
 # SEE ALSO

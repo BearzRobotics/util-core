@@ -12,6 +12,7 @@
 const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
+const environ = @import("../environ.zig");
 
 pub const Env = common.Env;
 pub const Map = std.process.Environ.Map;
@@ -20,8 +21,7 @@ pub const Map = std.process.Environ.Map;
 pub fn copyEnvironment(arena: std.mem.Allocator, source: ?*const Map) error{OutOfMemory}!Map {
     var env = Map.init(arena);
     if (source) |src| {
-        var it = src.iterator();
-        while (it.next()) |e| try env.put(e.key_ptr.*, e.value_ptr.*);
+        try environ.putAll(&env, src);
     }
     return env;
 }
@@ -38,15 +38,14 @@ pub const Event = union(enum) {
 pub const Observer = common.Observer(Event);
 
 /// Apply the leading NAME=VALUE operands to `env` and return the rest (the
-/// command). An operand with an empty name cannot be stored and is skipped,
-/// as the stored environment cannot hold it.
+/// command). The name may be empty ("=x"), as for GNU env; Windows ignores
+/// such an operand.
 pub fn applyAssignments(env: *Map, operands: []const []const u8, obs: Observer) error{OutOfMemory}![]const []const u8 {
     var k: usize = 0;
     while (k < operands.len) : (k += 1) {
         const eq = std.mem.indexOfScalar(u8, operands[k], '=') orelse break;
-        if (eq == 0) continue;
         obs.emit(.{ .setenv = operands[k] });
-        try env.put(operands[k][0..eq], operands[k][eq + 1 ..]);
+        try environ.put(env, operands[k][0..eq], operands[k][eq + 1 ..]);
     }
     return operands[k..];
 }

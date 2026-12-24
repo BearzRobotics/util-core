@@ -43,6 +43,9 @@ src/
   commands/<name>.zig  one frontend per command: pub fn main(ctx) u8
   exe.zig            entry point of an individual executable
   multicall.zig      entry point of the multicall executable
+  startup.zig        their start-up: std's, with the environment map of environ.zig
+  environ.zig        environment maps that may hold an empty name (std's cannot be
+                     filled with one); used wherever an environment is copied
   test_all.zig       unit-test root
 test/                shell tests (test_<cmd>.sh, testlib.sh, run_all_tests.sh)
   lib.zig            root of the `util_core` module
@@ -143,6 +146,8 @@ FFI:
   environment (std.process.replace does not) and reports failures in the GNU
   styles of env (`'x': No such file or directory`) and nohup/chroot/stdbuf
   (`failed to run command 'x': ...`).
+- `src/datetime.zig` reads date strings; `src/datetime_trace.zig` writes the
+  `date --debug` account of it, which the parser feeds when given a trace.
 - `src/help/<cmd>.txt`: `--help` text, generated from GNU by `tools/mkhelp.sh`
   (without the GNU project footer) and embedded with `@embedFile`.
 

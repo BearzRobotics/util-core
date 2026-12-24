@@ -167,6 +167,7 @@ test {
     _ = @import("tz.zig");
     _ = @import("strftime.zig");
     _ = @import("datetime.zig");
+    _ = @import("environ.zig");
     _ = @import("quotearg.zig");
     _ = @import("human.zig");
     _ = @import("filevercmp.zig");

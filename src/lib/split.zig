@@ -15,6 +15,7 @@
 //! the writer the caller passes.
 
 const std = @import("std");
+const environment = @import("../environ.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -361,7 +362,7 @@ const State = struct {
             defer env.deinit();
             if (st.env.environ) |src| {
                 var it = src.iterator();
-                while (it.next()) |e| env.put(e.key_ptr.*, e.value_ptr.*) catch return null;
+                while (it.next()) |e| environment.put(&env, e.key_ptr.*, e.value_ptr.*) catch return null;
             }
             env.put("FILE", name) catch return null;
             // Windows has the command processor, with its own way of being
