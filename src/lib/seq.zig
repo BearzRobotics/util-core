@@ -3,17 +3,16 @@
 //! Reference: GNU coreutils manual "seq invocation" (9.7); POSIX does not
 //! specify seq.
 //!
-//! Two evaluation paths:
-//!  * Decimal path: when FIRST, INCREMENT and LAST are fixed-point decimal
-//!    numbers (an exponent is allowed) and no -f is given, values are exact
-//!    scaled integers (i128), so `seq 0 0.1 0.3` includes 0.3 and there is no
-//!    accumulated rounding error. Output uses %.PRECf with PRECISION from the
-//!    operands (GNU manual).
-//!  * Float path: -f FORMAT, hexadecimal or infinite operands. The k-th value
-//!    is FIRST + k*INCREMENT in double precision (GNU uses long double, so the
-//!    last digits of huge or non-representable values can differ), formatted
-//!    with src/fmt_float.zig.
-//! The float path computes and prints in x87 long double, as GNU does.
+//! GNU computes in x87 long double and so do we, with two shortcuts that give
+//! the same text:
+//!  * Exact path: when the operands are fixed-point decimal numbers (an
+//!    exponent is allowed), no -f is given, and every value is small enough at
+//!    the printed scale (`exact_limit`) that rounding the long double result
+//!    cannot show, values are counted as scaled integers.
+//!  * Counting path: non-negative integers with a whole step of 1 to 200 are
+//!    counted in decimal text at any size, as GNU does.
+//!  * Otherwise (and with -f, hexadecimal or infinite operands) the k-th value
+//!    is FIRST + k*INCREMENT in long double, formatted with src/fmt_float.zig.
 
 const std = @import("std");
 const numparse = @import("../numparse.zig");
@@ -126,10 +125,12 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, w: *Io.Writ
     for (texts, &known) |t, *p| p.* = placesOf(t);
     const places: ?usize = if (known[0] != null and known[1] != null and known[2] != null) @max(known[0].?, known[1].?) else null;
     const width: usize = if (options.equal_width and places != null) equalWidth(texts[0], texts[2], places.?) else 0;
-    const ok = if (options.format == null and decs[0] != null and decs[1] != null and decs[2] != null)
-        decimalPath(env, observer, &out, decs[0].?, decs[1].?, decs[2].?, sep, width)
-    else if (options.format == null and !options.equal_width and sep.len == 1 and places == 0 and
-        vals[0] >= 0 and std.math.isFinite(vals[0]) and vals[1] > 0 and vals[1] <= 200 and @trunc(vals[1]) == vals[1] and vals[2] >= 0)
+    const exact = if (options.format == null) exactRange(decs) else null;
+    const counts = options.format == null and !options.equal_width and sep.len == 1 and places == 0 and
+        vals[0] >= 0 and std.math.isFinite(vals[0]) and vals[1] > 0 and vals[1] <= 200 and @trunc(vals[1]) == vals[1] and vals[2] >= 0;
+    const ok = if (exact) |range|
+        decimalPath(env, &out, range, vals, sep, width)
+    else if (counts)
         integerStrings(env, &out, texts, vals, sep[0])
     else
         floatPath(env, observer, &out, vals, options.format, places, sep, width);
@@ -309,20 +310,58 @@ fn rescale(d: Dec, s: i32) ?i128 {
     return std.math.mul(i128, d.mant, pow10(shift) orelse return null) catch null;
 }
 
-fn decimalPath(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, last: Dec, sep: []const u8, width: usize) Error!bool {
-    if (first.inf != 0 or step.inf != 0) return floatFallback(env, observer, out, first, step, last, sep, width);
+/// Below this magnitude at the printed scale, FIRST + k*INCREMENT in long
+/// double (64-bit mantissa) always prints as the exact decimal result.
+const exact_limit: i128 = 1_000_000_000_000_000_000;
+
+/// The operands as integers at a common scale, for the exact path.
+const Range = struct {
+    first: i128,
+    step: i128,
+    last: i128,
+    scale: u32,
+    /// Digits printed after the point: from FIRST and INCREMENT only (GNU).
+    prec: u32,
+    negative_zero: bool,
+    endless: bool,
+};
+
+/// Null when the exact path cannot be sure to agree with long double.
+fn exactRange(decs: [3]?Dec) ?Range {
+    const first = decs[0] orelse return null;
+    const step = decs[1] orelse return null;
+    const last = decs[2] orelse return null;
+    if (first.inf != 0 or step.inf != 0) return null;
     var scale: i32 = @max(@max(first.scale, step.scale), 0);
     if (last.inf == 0) scale = @max(scale, last.scale);
-    const f = rescale(first, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, width);
-    const st = rescale(step, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, width);
-    const l: i128 = if (last.inf > 0) std.math.maxInt(i128) else if (last.inf < 0) std.math.minInt(i128) else rescale(last, scale) orelse return floatFallback(env, observer, out, first, step, last, sep, width);
+    const f = rescale(first, scale) orelse return null;
+    const st = rescale(step, scale) orelse return null;
+    const l: i128 = if (last.inf > 0) std.math.maxInt(i128) else if (last.inf < 0) std.math.minInt(i128) else rescale(last, scale) orelse return null;
+    if (@abs(f) >= exact_limit or @abs(st) >= exact_limit) return null;
+    // Towards an infinite LAST, a small step takes practically forever to
+    // leave the exact range.
+    if (last.inf != 0) {
+        if (@abs(st) > std.math.maxInt(u32)) return null;
+    } else if (@abs(l) >= exact_limit) return null;
+    return .{
+        .first = f,
+        .step = st,
+        .last = l,
+        .scale = @intCast(scale),
+        .prec = @intCast(@max(first.precision(), step.precision())),
+        .negative_zero = first.negative_zero,
+        .endless = last.inf != 0,
+    };
+}
 
-    // Digits printed after the point: from FIRST and INCREMENT only (GNU).
-    const prec: u32 = @intCast(@max(first.precision(), step.precision()));
-    const shown_scale: u32 = @intCast(scale);
+fn decimalPath(env: Env, out: *Sink, r: Range, vals: [3]f80, sep: []const u8, width: usize) Error!bool {
+    const f = r.first;
+    const st = r.step;
+    const l = r.last;
+    const prec = r.prec;
     // `value` is stored at `scale` digits; values reachable from FIRST and
     // STEP have at most `prec` meaningful digits, so dropping extra ones is exact.
-    const drop = pow10(shown_scale - prec).?;
+    const drop = pow10(r.scale - prec).?;
 
     // Room for one number: the point and all `prec` places, or the 39 digits
     // an i128 can have, with a sign. There is no limit to `prec`.
@@ -332,18 +371,22 @@ fn decimalPath(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, 
     const b1 = bufs;
 
     // (A LAST with decimals leaves `f` and `st` scaled: not for this path.)
-    if (!first.negative_zero and shown_scale == 0 and width == 0 and last.inf == 0 and st != 0 and fitsI64(f) and fitsI64(l) and fitsI64(st)) {
+    if (!r.negative_zero and r.scale == 0 and width == 0 and !r.endless and st != 0 and fitsI64(f) and fitsI64(l) and fitsI64(st)) {
         integerPath(out, @intCast(f), @intCast(l), @intCast(st), sep);
         return true;
     }
 
     var x = f;
+    var k: u64 = 0;
     var first_item = true;
-    while (if (st > 0) x <= l else x >= l) {
+    while (if (st > 0) x <= l else x >= l) : (k += 1) {
         if (!first_item) out.write(sep);
         first_item = false;
-        if (first.negative_zero and x == f) {
-            // Only the first number keeps the sign of a "-0".
+        // A zero reached by stepping can be a tiny negative in long double,
+        // which GNU prints as "-0.0"; so is a FIRST written "-0".
+        const minus_zero = x == 0 and if (k == 0) r.negative_zero else prec > 0 and
+            std.math.signbit(vals[0] + @as(f80, @floatFromInt(k)) * vals[1]);
+        if (minus_zero) {
             out.write("-");
             out.write(fmtDec(b1, 0, prec, width -| 1));
         } else out.write(fmtDec(b1, @divTrunc(x, drop), prec, width));
@@ -446,21 +489,6 @@ fn fmtDec(buf: []u8, v: i128, prec: u32, width: usize) []const u8 {
     return buf[0..len];
 }
 
-fn decToFloat(d: Dec) f80 {
-    if (d.inf != 0) return if (d.inf > 0) std.math.inf(f80) else -std.math.inf(f80);
-    var power: f80 = 1;
-    for (0..@abs(d.scale)) |_| power *= 10;
-    const mant: f80 = @floatFromInt(d.mant);
-    return if (d.scale < 0) mant * power else mant / power;
-}
-
-fn floatFallback(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, last: Dec, sep: []const u8, width: usize) Error!bool {
-    // As in GNU, decimal operands keep their places even when printed as
-    // floating point.
-    const prec = @max(first.precision(), step.precision());
-    return floatPath(env, observer, out, .{ decToFloat(first), decToFloat(step), decToFloat(last) }, null, prec, sep, width);
-}
-
 const Parsed = struct { prefix: []const u8, spec: ff.Spec, suffix: []const u8, grouping: bool = false };
 
 /// Split FORMAT around its single float conversion. Messages follow GNU seq.
@@ -542,6 +570,14 @@ fn writeLiteral(out: *Sink, text: []const u8) void {
     }
 }
 
+fn printsAsLast(gpa: std.mem.Allocator, spec: ff.Spec, text: []const u8, previous: f80, last: f80) Error!bool {
+    const value = parseFloatArg(text) orelse return false;
+    if (value != last) return false;
+    const before = ff.formatAllocLong(gpa, spec, previous) catch return error.OutOfMemory;
+    defer gpa.free(before);
+    return !std.mem.eql(u8, text, before);
+}
+
 fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f80, format: ?[]const u8, places: ?usize, sep: []const u8, width: usize) Error!bool {
     const first = v[0];
     const step = v[1];
@@ -563,15 +599,19 @@ fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f80, format: ?[]con
     while (true) : (k += 1) {
         // Not computed for the first one: -0 + 0 is +0.
         const x = if (k == 0) first else first + @as(f80, @floatFromInt(k)) * step;
-        if (if (step >= 0) x > last else x < last) break;
+        const past = if (step >= 0) x > last else x < last;
+        if (past and k == 0) break;
+        const s = ff.formatAllocLong(env.gpa, parsed.spec, x) catch return error.OutOfMemory;
+        defer env.gpa.free(s);
+        // As GNU does, a number just past LAST that prints as LAST, and not
+        // like the one before it, is printed: rounding made the overshoot.
+        if (past and !try printsAsLast(env.gpa, parsed.spec, s, first + @as(f80, @floatFromInt(k - 1)) * step, last)) break;
         if (!first_item) out.write(sep);
         first_item = false;
         writeLiteral(out, parsed.prefix);
-        const s = ff.formatAllocLong(env.gpa, parsed.spec, x) catch return error.OutOfMemory;
-        defer env.gpa.free(s);
         out.write(s);
         writeLiteral(out, parsed.suffix);
-        if (out.failed) return true;
+        if (past or out.failed) break;
     }
     if (!first_item) out.writeByte('\n');
     return true;

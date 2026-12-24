@@ -24,15 +24,13 @@ GNU coreutils 9.7 (`/usr/bin/seq --version` on the development machine, installe
 
 ## Known deviations and gaps
 
-- The -f / hex / non-decimal path computes in x87 long double on every platform, as GNU does on x86.
-- Decimal operands whose exact value does not fit in 128 bits are counted in decimal text when they are non-negative integers with a whole step of 1 to 200 (as GNU does); otherwise they fall back to the long double path, printed with the decimal places of FIRST and INCREMENT.
+- Values are computed in x87 long double on every platform, as GNU does on x86, so large values round as GNU's do; non-negative integers with a whole step of 1 to 200 are counted exactly at any size, also as GNU does. Where the long double result cannot differ, it is computed with scaled integers.
 - The `'` flag of `-f` groups digits and uses the locale's decimal point (Linux); otherwise numbers are written and read with `.`.
-- Integer operands too large for the exact path are stepped exactly in decimal, where GNU rounds in `long double` (`seq 1 18446744073709551616 4e19`): deliberate.
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 
 ## Extensions
 
-None. The decimal path computes exactly with scaled integers instead of long double; output matches GNU for the cases checked.
+None.
 
 ## Tests
 

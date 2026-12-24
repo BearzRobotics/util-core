@@ -16,7 +16,98 @@ pub fn parseInt(comptime T: type, text: []const u8, base: u8) std.fmt.ParseIntEr
 /// `std.fmt.parseFloat`, likewise without the separators.
 pub fn parseFloat(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
     if (std.mem.indexOfScalar(u8, text, '_') != null) return error.InvalidCharacter;
-    return std.fmt.parseFloat(T, text);
+    const value = try std.fmt.parseFloat(T, text);
+    if (T == f80) return roundLong(text) orelse value;
+    return value;
+}
+
+/// std.fmt.parseFloat(f80) is one unit off in the last place for some numbers
+/// of more than 19 digits. This rounds those exactly, as strtold does. Null
+/// when `std`'s value is to be kept: short, not decimal, or out of the normal
+/// range.
+fn roundLong(text: []const u8) ?f80 {
+    var digits: [1201]u8 = undefined;
+    var n: usize = 0;
+    var exp10: i64 = 0;
+    var dropped = false;
+    var point = false;
+    var negative = false;
+    var i: usize = 0;
+    if (i < text.len and (text[i] == '+' or text[i] == '-')) {
+        negative = text[i] == '-';
+        i += 1;
+    }
+    while (i < text.len) : (i += 1) switch (text[i]) {
+        '0'...'9' => |c| {
+            if (point) exp10 -= 1;
+            if (n == 0 and c == '0') continue;
+            if (n < digits.len - 1) {
+                digits[n] = c;
+                n += 1;
+            } else {
+                exp10 += 1;
+                if (c != '0') dropped = true;
+            }
+        },
+        '.' => point = true,
+        'e', 'E' => {
+            exp10 +|= std.fmt.parseInt(i32, text[i + 1 ..], 10) catch return null;
+            break;
+        },
+        else => return null,
+    };
+    if (n <= 19) return null;
+    // A last digit standing for everything that was cut off.
+    if (dropped) {
+        digits[n] = '1';
+        n += 1;
+        exp10 -= 1;
+    }
+    const magnitude = exp10 +| @as(i64, @intCast(n));
+    if (magnitude > 4933 or magnitude < -4930) return null;
+    var memory: [64 * 1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&memory);
+    return divideRounded(fixed.allocator(), digits[0..n], @intCast(exp10), negative) catch null;
+}
+
+/// `digits` * 10^`exp10` rounded half to even to a 64-bit mantissa.
+fn divideRounded(gpa: std.mem.Allocator, digits: []const u8, exp10: i32, negative: bool) !?f80 {
+    const Big = std.math.big.int.Managed;
+    var num = try Big.init(gpa);
+    try num.setString(10, digits);
+    var den = try Big.initSet(gpa, 1);
+    var ten = try Big.initSet(gpa, 10);
+    var power = try Big.init(gpa);
+    try power.pow(&ten, @abs(exp10));
+    if (exp10 >= 0) try num.mul(&num, &power) else try den.mul(&den, &power);
+    // Scale by a power of two so that the quotient has at least 66 bits.
+    const shift: i64 = 66 - (@as(i64, @intCast(num.bitCountAbs())) - @as(i64, @intCast(den.bitCountAbs())));
+    if (shift > 0) try num.shiftLeft(&num, @intCast(shift)) else try den.shiftLeft(&den, @intCast(-shift));
+    var q = try Big.init(gpa);
+    var r = try Big.init(gpa);
+    try Big.divFloor(&q, &r, &num, &den);
+    const quotient = try q.toInt(u128);
+    const drop: u7 = @intCast(128 - @clz(quotient) - 64);
+    var mant = quotient >> drop;
+    const half = @as(u128, 1) << (drop - 1);
+    const rest = quotient & (2 * half - 1);
+    if (rest > half or (rest == half and (!r.eqlZero() or mant & 1 != 0))) mant += 1;
+    var exp2: i64 = @as(i64, drop) - shift;
+    if (mant >> 64 != 0) {
+        mant >>= 1;
+        exp2 += 1;
+    }
+    if (exp2 + 63 > 16383 or exp2 + 63 < -16382) return null;
+    const value = scale2(@floatFromInt(@as(u64, @intCast(mant))), @intCast(exp2));
+    return if (negative) -value else value;
+}
+
+test "more than 19 digits round as strtold does" {
+    const t = std.testing;
+    try t.expectEqual(@as(f80, 0x9.514ba08d51ac08fp+1), try parseFloat(f80, "18.635120457652505159"));
+    try t.expectEqual(@as(f80, 0x8.84a54070c519b09p+58), try parseFloat(f80, "2455188581670741698.3"));
+    try t.expectEqual(@as(f80, 18446744073709551616), try parseFloat(f80, "18446744073709551617"));
+    try t.expectEqual(@as(f80, -1), try parseFloat(f80, "-1.00000000000000000000000000"));
 }
 
 test "no digit separators" {
@@ -116,7 +207,7 @@ pub fn parseFloatPrefix(s: []const u8) ?Parsed {
             k = m;
         }
     }
-    const v = std.fmt.parseFloat(f80, rest[0..k]) catch 0;
+    const v = parseFloat(f80, rest[0..k]) catch 0;
     return .{ .value = if (neg) -v else v, .len = i + k };
 }
 
