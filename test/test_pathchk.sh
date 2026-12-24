@@ -42,5 +42,16 @@ run_cmp "-Pp bad"           -Pp -x
 run_cmp "bad option"        -x file
 run_cmp "-- file"           -- file
 run_cmp "--port abbrev"     --port x
+# A file system with longer names than usual (vfat takes 1530 bytes).
+if [ -x /boot/efi ] && [ "$(stat -f -c %l /boot/efi 2>/dev/null)" -gt 300 ] 2>/dev/null; then
+    long=$(printf '%0300d' 0); longer=$(printf '%01600d' 0)
+    for f in "/boot/efi/$long" "/boot/efi/nx/$long" "/boot/efi/$longer" "/nonexistent/$long"; do
+        exp=$(LC_ALL=C /usr/bin/pathchk "$f" 2>&1); r1=$?
+        act=$(LC_ALL=C "$BIN_DIR/pathchk" "$f" 2>&1); r2=$?
+        if [ "$r1:$exp" = "$r2:$act" ]; then PASS=$((PASS + 1)); echo "PASS long name limit"
+        else FAIL=$((FAIL + 1)); echo "FAIL long name limit: GNU $r1 ours $r2"; fi
+    done
+fi
+
 print_summary
 [ "$FAIL" -eq 0 ]

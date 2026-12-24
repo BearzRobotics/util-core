@@ -5,8 +5,8 @@
 //! `basic` (-p) checks the POSIX portable character set and the minimum
 //! limits (14 bytes per component, 255 per name); `extra` (-P) rejects empty
 //! names and components starting with '-'. Without `basic` the name is looked
-//! at with lstat, and the limits are the Linux ones (NAME_MAX 255, PATH_MAX
-//! 4096): the `pathconf` values of unusual file systems are not consulted.
+//! at with lstat; the limit per name is the file system's own (statfs), and
+//! PATH_MAX is Linux's 4096.
 
 const std = @import("std");
 const winpath = @import("../winpath.zig");
@@ -80,7 +80,6 @@ pub fn validate(env: Env, file: []const u8, opts: Options, obs: Observer) bool {
             }
         }
     }
-    const name_max: usize = if (basic) 14 else 255;
     const path_max: usize = if (basic) 256 else 4096;
     if (file.len >= path_max) {
         obs.emit(.{ .file = file, .problem = .{ .name_too_long = .{ .limit = path_max - 1, .length = file.len } } });
@@ -88,12 +87,27 @@ pub fn validate(env: Env, file: []const u8, opts: Options, obs: Observer) bool {
     }
     var it = std.mem.splitAny(u8, file, winpath.separators);
     while (it.next()) |comp| {
+        // Every file system takes 14 bytes, so only longer names are looked up.
+        if (comp.len <= 14) continue;
+        const name_max: usize = if (basic) 14 else nameMax(file[0 .. @intFromPtr(comp.ptr) - @intFromPtr(file.ptr)]);
         if (comp.len > name_max) {
             obs.emit(.{ .file = file, .problem = .{ .component_too_long = .{ .limit = name_max, .length = comp.len, .component = comp } } });
             return false;
         }
     }
     return true;
+}
+
+/// The longest name the file system takes in directory `prefix` of a path, or
+/// in the nearest one above it that exists, as GNU asks pathconf.
+fn nameMax(prefix: []const u8) usize {
+    var dir: []const u8 = if (prefix.len == 0) "." else prefix;
+    while (true) {
+        var err: std.os.linux.E = .SUCCESS;
+        if (sys.statfs(dir, &err)) |fs| return std.math.cast(usize, fs.namelen) orelse 255;
+        if (err != .NOENT) return 255;
+        dir = std.fs.path.dirname(dir) orelse if (std.mem.eql(u8, dir, ".")) return 255 else ".";
+    }
 }
 
 fn noLeadingHyphen(file: []const u8, obs: Observer) bool {

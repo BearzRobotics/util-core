@@ -15,7 +15,7 @@ pathchk answers the question "can I create a file with this name, here or on any
 
 There are three levels of checking:
 
-- With no option, a name is checked against what this system accepts. The name is looked up with `lstat`-style semantics (a missing file is fine, any other failure is not), then each component is limited to 255 bytes (NAME_MAX); a name of 4096 bytes or more is rejected by the lookup itself with `File name too long`. The limits are the Linux defaults and are not read from the file system.
+- With no option, a name is checked against what this system accepts. The name is looked up with `lstat`-style semantics (a missing file is fine, any other failure is not), then each component is limited to what its file system takes (NAME_MAX, usually 255 bytes; the nearest existing directory is asked); a name of 4096 bytes or more is rejected by the lookup itself with `File name too long`.
 - With **-p**, the name must be strictly portable per POSIX: only the characters `A-Z a-z 0-9 . _ - /`, no empty name, at most 14 bytes per component (_POSIX_NAME_MAX) and at most 255 bytes overall (_POSIX_PATH_MAX is 256, including the NUL).
 - With **-P** (and **--portability**, which is **-p -P**), names that are empty or that have a component starting with `-` are rejected, because such a name can be mistaken for an option by other programs.
 
@@ -159,7 +159,6 @@ See docs/compatibility/pathchk.md for details.
 
 # LIMITATIONS
 
-- Without -p the limits are the Linux defaults (NAME_MAX 255, PATH_MAX 4096); `pathconf` of the actual file system is not consulted.
 - `--help` omits the "GNU coreutils online help" footer.
 
 # SEE ALSO

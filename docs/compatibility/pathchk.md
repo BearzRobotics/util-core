@@ -28,7 +28,6 @@ None.
 
 ## Known deviations and gaps
 
-- Without -p the limits are the Linux defaults (NAME_MAX 255, PATH_MAX 4096); `pathconf` of the actual file system is not consulted.
 - `--help` omits the "GNU coreutils online help" footer.
 
 ## Tests
