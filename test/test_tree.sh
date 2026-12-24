@@ -249,7 +249,7 @@ for loc in C C.UTF-8; do
   for n in 1 2 3 4 0 -1 -2 -3 -4 x; do
     for f in "" -A -S --charset=iso-8859-1 "-H ." -J -X --info -p; do td "$loc tree --compress $n $f" --compress $n $f c i; done
   done
-  for o in "" -f -d -p -l -J -X "--du -s" "-L 1" "-L 2" -F --prune -a --dirsfirst "-I y" "-P x --prune" "-H ." "-J -p" "-J -L 2" "-X -L 2" -pD -i; do
+  for o in "" -f -d -p -J -X "--du -s" "-L 1" "-L 2" -F --prune -a --dirsfirst "-I y" "-P x --prune" "-H ." "-J -p" "-J -L 2" "-X -L 2" -pD -i; do
     td "$loc tree --condense $o" --condense $o c k k2 k3 k4
   done
   for o in "-i -J" "-i -X" "-i -J --noreport" "-i -X --du" "-J -L 1" "-J -L 2" "-X -L 3"; do td "$loc tree $o" $o c nope; done
@@ -261,6 +261,9 @@ for loc in C C.UTF-8; do
   done
   td "$loc tree --hyperlink default authority" --hyperlink c
 done
+# GNU tree --condense -l follows a link back to a listed directory on tmpfs
+# and not on other file systems, so this is checked alone.
+check_out "--condense -l does not follow a link back" 'dl -> d1  [recursive, not followed]' --condense -l c
 cd "$W/t"; rm -rf "$N"
 
 # Start operands that are links, files or missing, one and several.
