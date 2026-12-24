@@ -48,7 +48,7 @@ Patterns are matched against one line at a time without its terminating newline 
 Pattern syntax
 
 -E, -F, -G, -P
-: Extended, fixed-string, basic (default) or Perl-style patterns; naming two different matchers is an error (`grep: conflicting matchers specified`, status 2). `-P` uses regex-zig's Perl dialect (see LIMITATIONS).
+: Extended, fixed-string, basic (default) or Perl-style patterns; naming two different matchers is an error (`grep: conflicting matchers specified`, status 2). `-P` takes PCRE syntax, with regex-zig as the engine: see PERL PATTERNS.
 
 -e PATTERNS, -f FILE
 : Add patterns (newline separates several); an empty `-f` file matches nothing (and, with `-v`, everything). `-e` and `-f` may be repeated and mixed. `-f -` reads patterns from standard input.
@@ -133,6 +133,25 @@ Selected lines, or counts (`-c`), or file names (`-l`/`-L`, one per line or NUL-
 Standard error
 
 `grep: FILE: binary file matches`, errors for unreadable files, regex errors, warnings (deprecated GREP_COLOR). `-s` omits the messages about unreadable files.
+
+# PERL PATTERNS
+
+`-P` takes the pattern syntax of PCRE2 10.46, described in pcre2pattern(3), as GNU grep 3.12 sets it up:
+
+- One pattern only.
+- `\d` matches ASCII digits in every locale, until `(?-aD)`.
+- `$` matches only at the end of the line (with `-z`, of the record), and `.` does not match a newline within a `-z` record.
+- In a UTF-8 locale the pattern and the text are characters, with Unicode properties behind `\w`, `\s`, `\b` and the POSIX classes. In other locales they are bytes and those are ASCII.
+- `-w` and `-x` wrap the pattern, so a recursion `(?R)` takes the wrapping with it. With `-w` the settings at the start of a pattern, such as `(*UCP)`, are refused.
+
+Back-references, recursion, conditionals, `\K`, `\R`, `\X`, look-around of fixed and variable width, script runs and the backtracking verbs all work.
+
+Known differences from GNU grep:
+
+- The Unicode data is 18.0.0, PCRE2 10.46 has 16.0.0.
+- `\X` breaks a run of regional indicators into flags of two, as Unicode says; PCRE2 10.46 keeps the run together.
+- PCRE2 finds some matches, and gives up on some searches, by optimisations this engine does not have: with `a*(?:x)?+a` it finds nothing in `a` (it makes `a*` possessive), and a recursion that consumes nothing may end here in the limit message where GNU reports no match, or the reverse. The same holds for where the backtracking verbs act when the pattern does not start with one fixed character.
+- A search that gives up is reported as in DIFFERENCES FROM GNU.
 
 # EXIT STATUS
 
@@ -374,8 +393,11 @@ grep: FILE: binary file matches
 grep: Unmatched ( or \(
 : A bracket in a basic or extended pattern is not closed. Escape it, use `-F` for a literal string, or fix the pattern. Status 2.
 
-grep: invalid Perl regular expression: unterminated group (at offset 0 in '(')
+grep: invalid Perl regular expression: missing closing parenthesis (at offset 0 in '(')
 : A `-P` pattern error with the offset. Status 2.
+
+grep: the -P option only supports a single pattern
+: Two different patterns were given to `-P` (by `-e`, `-f` or a newline in the pattern). Join them with `|`. A pattern repeated word for word counts once. Status 2.
 
 grep: conflicting matchers specified
 : Two of -E -F -G -P. Status 2.
@@ -427,7 +449,7 @@ At least one file could not be read; see the messages on standard error. `-s` hi
 
 Different results from GNU grep with `-P`
 
-regex-zig is not PCRE2; see LIMITATIONS. Unsupported escapes are reported as `invalid Perl regular expression: unsupported escape (at offset N ...)`.
+The engine is regex-zig, not PCRE2; PERL PATTERNS lists the known differences.
 
 Recursive search is slow or too wide
 
@@ -667,8 +689,6 @@ See docs/compatibility/grep.md for details.
 
 # LIMITATIONS
 
-- `-P` uses the Perl dialect of regex-zig, not PCRE2: features such as recursion, conditionals, `\R`, `\X`, `\N` and `\K` are missing and error messages differ (`invalid Perl regular expression`).
-- `-P` in a UTF-8 locale matches characters: `\w`, `\s`, `\b`, classes, `\p{..}`, `\x{..}` and `-i` are Unicode-aware, and `\d` is ASCII, as in GNU. Three differences remain. `\w` leaves out numbers that are not decimal digits (`²`, `½`). `\h` and `\v` are ASCII only. A look-behind must have a fixed width in bytes: `(?<=\w)`, `(?<!\w)` and `-w` are handled, but a pattern with another one of variable width, such as `(?<=\s)`, is matched byte by byte instead, where `\w`, `\s` and `\b` know only ASCII.
 - With four or more patterns the lines are selected by one lazily built DFA over all of them; `-o`, colours and `--replace` still try each pattern, and the first such use compiles every pattern separately. Patterns with back-references fall back to one search per pattern.
 - Binary detection looks at each 96 KiB read rather than at GNU's buffer boundaries, so a NUL byte appearing far into a large file may switch to binary mode at a slightly different line.
 - UTF-8 character classes use Unicode 16 tables and may differ from glibc's C.UTF-8 for rare code points; other locales are treated as C.

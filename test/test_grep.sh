@@ -471,4 +471,50 @@ for pattern in 'a{}' 'a{,}' 'a{1,2,3}' 'a{x}'; do
     CMP_STDIN="$TEST_TMP/bre" run_cmp "extended $pattern" -E "$pattern"
 done
 
+# -P is PCRE: issues #2 (\K and more), H16 (further constructs) and M6 (what
+# GNU rejects).
+printf 'ab abab\naaaaaaaa\n(a(b)c) x\n1x 1y\naxa byb axb\nfoo123bar\na b\n"q" r\nfoobar foo barfoo\nAbC ABC\nabba abcba\n12:34 1:2\na-zb\naaab\nac\n' > "$TEST_TMP/pcre"
+for pat in 'a\Kb' 'a\Rb' '(?P<x>a)(?P=x)' '(a)(b)\g{-1}\g{-2}' '(a)\g1' '(a)\g{1}' \
+    '(?<n>a)\k{n}' '\((?:[^()]|(?R))*\)' '^(\((?:[^()]++|(?1))*\))$' '(\d)(?(1)x|y)' '(?|(a)x|(b)y)\1' \
+    'aaa(*SKIP)(*F)|a+' 'a+(*PRUNE)ab' 'a+(*COMMIT)ab' 'a(*ACCEPT)b' '(*COMMIT)b|ba' '(*FAIL)|b' 'a+(*THEN)b' \
+    '\N+' '\o{141}+' '\cI' '\c[' '\cz' '(?U)a.+' '(?J)(?<n>a)|(?<n>b)' '(?^i)a' '(?i)a(?^)b' '(a)\g<1>' \
+    '(?<n>a)(?&n)' '\V+' '\C' '[[:<:]]ab[[:>:]]' '(?xx)[a b]+' 'a{ 1 }' 'a{,2}b' \
+    '(?<=a{1,3})b' '(?<=a|bb)a' '(?<=(\d{1,2}))x' '\Ga' 'a\Ka' '(?(DEFINE)(?<d>\d\d))(?&d):(?&d)' \
+    '^(?<p>(?:(.)(?&p)\g{-1})|.?)$' '[\Qa-z\E]+' '[\E^a]+' '(*sr:\d+)' '((?:a|b)+)(*scs:(1)ab)' '\X' 'x*' \
+    '\((?R)?\)'; do
+    for opts in -o -ob -n -w -x -wo -c; do
+        CMP_STDIN="$TEST_TMP/pcre" run_cmp "PCRE $opts '$pat'" $opts -P -e "$pat"
+    done
+done
+for pat in '(*UTF8)a' '(*UCP)\w+' '(*CRLF)a$'; do
+    for opts in -o -ob -n -x -c; do
+        CMP_STDIN="$TEST_TMP/pcre" run_cmp "PCRE $opts '$pat'" $opts -P -e "$pat"
+    done
+done
+printf 'a\nb\0ab\n\0' > "$TEST_TMP/pcrez"
+for pat in 'a$' '(?m)a$' '^b' '(?m)^b' 'a.b' '(?s)a.b' 'a\Z' 'a\z' 'a\nb'; do
+    CMP_STDIN="$TEST_TMP/pcrez" run_cmp "PCRE -z '$pat'" -zo -P -e "$pat"
+done
+printf 'é²½ a_1\nx\302\240y\n\331\243 1\nk K \342\204\252\nstraße ſ\n' > "$TEST_TMP/pcreu"
+for pat in '\w+' '\h+' '\v+' '(?i)k+' '(?i)s+' '(?<=\s)\w+' '(?<=\w{1,2})\s' '\d+' '(?-aD)\d+' '[[:digit:]]+' '\bé' '\X' \
+    '(?i)[[:upper:]]+' '(?i)\p{Lu}+' '\p{Latin}+' '\p{Xwd}+' '\N{U+E9}' '(*UTF)(*UCP)\w+'; do
+    CMP_LOCALE=C.UTF-8 CMP_STDIN="$TEST_TMP/pcreu" run_cmp "utf8 PCRE '$pat'" -o -P -e "$pat"
+done
+# One pattern only, however often it is given.
+printf 'ab\n' > "$TEST_TMP/ab"
+printf 'a\nb\n' > "$TEST_TMP/two"; printf 'a\na\n' > "$TEST_TMP/same"; : > "$TEST_TMP/none"
+for args in '-e a -e b' '-e a -e a' '-e a -e ""' '-f two' '-f same' '-f none' '-e a -f two'; do
+    CMP_STDIN="$TEST_TMP/ab" run_cmp "PCRE patterns $args" -P $(cd "$TEST_TMP" && eval "for a in $args; do case \$a in two|same|none) printf '%s\\n' \"$TEST_TMP/\$a\";; '') printf '%s\\n' x;; *) printf '%s\\n' \"\$a\";; esac; done")
+done
+for pat in '(*UTF8)a' '(*UCP)a' '(*CRLF)a'; do
+    run_test_exit "PCRE -w rejects '$pat'" -w -P -e "$pat" "$TEST_TMP/ab"
+done
+# Patterns GNU rejects (only the status and the output are compared: the
+# diagnostics say more than GNU's).
+for pat in '^*' '\b*' '$+' '\A?' '\K*' '{1}' 'a**' 'a{1}{2}' '[\d-z]' '[a-\d]' '\u' '\y' '[\B]' '[\R]' '\8' \
+    '[[.a.]]' '[[=a=]]' '[[:foo:]]' '[:alpha:]' 'a{2,1}' '(?<=a+)b' '(?<a>x)(?<a>y)' '(?&nope)' '(?(2)a)' \
+    '(*FOO)' 'a(*UTF8)' '(?=\K)' '\x' '(?z)' '[z-a]' 'a)' '(' '[' 'a\' '\g' '\k' '(?R)a' '((?1))' '(?<=\K a)b' '(?n)(a)\1'; do
+    run_test_exit "PCRE rejects '$pat'" -P -e "$pat" "$TEST_TMP/ab"
+done
+
 cd /; print_summary

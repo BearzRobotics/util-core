@@ -107,8 +107,8 @@ through `std.Io` except the documented exceptions. Read `ai/AGENTS.md` first
   `regex`, not to be modified here) has no POSIX dialect; `posixre.zig`
   translates BRE/ERE and the findutils/Emacs/awk dialects, and emulates
   leftmost-longest alternation (`Finder`, `Flags.alt`) and UTF-8 classes
-  (`unicode.zig`, `unicode_tables.zig`). grep -P is regex-zig's Perl dialect,
-  not PCRE2.
+  (`unicode.zig`, `unicode_tables.zig`). grep -P is regex-zig's `.pcre` dialect
+  (PCRE2 syntax, not PCRE2 itself).
 
 ## Pitfalls learned the hard way
 - `/tmp` is a small shared tmpfs that other projects fill. Keep build prefixes

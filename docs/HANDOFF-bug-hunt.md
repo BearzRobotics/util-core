@@ -98,9 +98,6 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
   busy machine, where tree 2.3.1 is quick. Not in the audit.
 - Quoting (`quotearg.zig`, `quote.zig`) knows the C locale only (except cat's
   diagnostics): in UTF-8, stat %N and others escape what GNU prints.
-- grep -P in UTF-8: `\w` leaves out non-decimal numbers, `\h \v` are ASCII,
-  `\R \X \N \K` are missing, and a variable-width look-behind falls back to
-  byte matching. The first and last need work in regex-zig.
 - backups: in a directory that may not be listed, --backup=existing makes a
   simple backup over an older one, as GNU does (FSOP-029).
 - cat's query of the terminal background (theme auto) opens and closes the

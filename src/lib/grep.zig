@@ -471,8 +471,6 @@ const Pat = struct {
     re: regex.Regex,
     longest: ?posixre.Longest = null,
     finder: posixre.Finder,
-    /// The byte-wise fallback of -P was not needed.
-    native: bool = false,
 
     fn destroy(p: *Pat, gpa: Allocator) void {
         p.finder.deinit();
@@ -485,13 +483,6 @@ const Pat = struct {
 const dot_all = "(?s)";
 const c_not_before = "(?<![0-9A-Za-z_])";
 const c_not_after = "(?![0-9A-Za-z_])";
-/// "Not after a word character" for the package's UTF-8 mode, where each
-/// alternative of a look-behind must have one width in bytes.
-const native_word_behind = "[0-9A-Za-z_]|[^\\W\\x00-\\x7f\\x{800}-\\x{10ffff}]|[^\\W\\x00-\\x{7ff}\\x{10000}-\\x{10ffff}]|[^\\W\\x00-\\x{ffff}]";
-/// Case folding would give some of its ASCII letters partners of another
-/// width, so under -i it is switched off inside the look-behind.
-const exact_case = "(?-i)";
-const multibyte_char = "[\\xc2-\\xdf][\\x80-\\xbf]|[\\xe0-\\xef][\\x80-\\xbf][\\x80-\\xbf]|[\\xf0-\\xf4][\\x80-\\xbf][\\x80-\\xbf][\\x80-\\xbf]";
 
 const Wrap = struct {
     before: []const u8 = "",
@@ -499,6 +490,8 @@ const Wrap = struct {
 };
 
 fn wrapping(arena: Allocator, o: Options) Allocator.Error!Wrap {
+    // The PCRE dialect wraps the pattern itself, where a recursion can see it.
+    if (o.syntax == .perl) return .{};
     if (o.line) return .{ .before = "\\A(?:", .after = ")\\z" };
     if (!o.word) return .{};
     if (!o.utf8) return .{ .before = c_not_before ++ "(?:", .after = ")" ++ c_not_after };
@@ -516,98 +509,21 @@ fn wrapping(arena: Allocator, o: Options) Allocator.Error!Wrap {
     return .{ .before = before.items, .after = after.items };
 }
 
-/// Where the bracket expression opened at `i` ends (past its `]`), in a Perl
-/// pattern; the length of `p` when it is not closed.
-fn classEnd(p: []const u8, i: usize) usize {
-    var j = i + 1;
-    if (j < p.len and p[j] == '^') j += 1;
-    if (j < p.len and p[j] == ']') j += 1;
-    while (j < p.len) {
-        if (p[j] == '\\') {
-            j += 2;
-        } else if (p[j] == '[' and j + 1 < p.len and p[j + 1] == ':') {
-            j = if (std.mem.indexOfPos(u8, p, j + 2, ":]")) |k| k + 2 else j + 1;
-        } else if (p[j] == ']') {
-            return j + 1;
-        } else j += 1;
-    }
-    return p.len;
-}
+/// PCRE's limits where they are above the regex package's defaults.
+const pcre_limits: regex.Limits = limits: {
+    var l = posixre.big_limits;
+    l.max_repeat = 65535;
+    l.max_depth = 250;
+    break :limits l;
+};
 
-/// Past the `\E` that ends the quoting begun by the `\Q` at `i`.
-fn quoteEnd(p: []const u8, i: usize) usize {
-    return if (std.mem.indexOfPos(u8, p, i + 2, "\\E")) |k| k + 2 else p.len;
-}
-
-/// A -P pattern for the package's UTF-8 mode. Its classes are Unicode-aware,
-/// but `\d` stays ASCII, and a look-behind for `\w` needs a fixed width.
-fn perlNative(arena: Allocator, p: []const u8, icase: bool) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    var in_class_until: usize = 0;
-    while (i < p.len) {
-        const in_class = i < in_class_until;
-        const rest = p[i..];
-        if (rest[0] == '\\' and rest.len > 1) {
-            switch (rest[1]) {
-                'd' => try out.appendSlice(arena, if (in_class) "0-9" else "[0-9]"),
-                'D' => try out.appendSlice(arena, if (in_class) "\\x00-\\x2f\\x3a-\\x{10ffff}" else "[^0-9]"),
-                'Q' => if (!in_class) {
-                    const end = quoteEnd(p, i);
-                    try out.appendSlice(arena, p[i..end]);
-                    i = end;
-                    continue;
-                } else try out.appendSlice(arena, rest[0..2]),
-                else => try out.appendSlice(arena, rest[0..2]),
-            }
-            i += 2;
-            continue;
-        }
-        if (!in_class) {
-            if (rest[0] == '[') in_class_until = classEnd(p, i);
-            if (std.mem.startsWith(u8, rest, "(?<=\\w)") or std.mem.startsWith(u8, rest, "(?<!\\w)")) {
-                try out.appendSlice(arena, rest[0..4]);
-                if (icase) try out.appendSlice(arena, exact_case);
-                try out.appendSlice(arena, native_word_behind);
-                try out.append(arena, ')');
-                i += 7;
-                continue;
-            }
-        }
-        try out.append(arena, rest[0]);
-        i += 1;
+/// Whether `grep_scan` can be asked about a -P pattern. It bails out on what it
+/// does not know, but would misread verbs, comments, `\Q` and `\c`.
+fn analyzable(pattern: []const u8) bool {
+    for ([_][]const u8{ "(*", "(?#", "\\Q", "\\c" }) |s| {
+        if (std.mem.indexOf(u8, pattern, s) != null) return false;
     }
-    return out.items;
-}
-
-/// A -P pattern matched byte by byte in a UTF-8 locale: `.` and negated
-/// classes still take a whole character.
-fn perlBytes(arena: Allocator, p: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < p.len) {
-        if (p[i] == '\\' and i + 1 < p.len) {
-            const end = if (p[i + 1] == 'Q') quoteEnd(p, i) else i + 2;
-            try out.appendSlice(arena, p[i..end]);
-            i = end;
-        } else if (p[i] == '.') {
-            try out.appendSlice(arena, unicode.any_char);
-            i += 1;
-        } else if (p[i] == '[') {
-            const end = classEnd(p, i);
-            const class = p[i..end];
-            if (class.len > 2 and class[1] == '^' and class[class.len - 1] == ']') {
-                try out.appendSlice(arena, "(?:");
-                try out.appendSlice(arena, class[0 .. class.len - 1]);
-                try out.appendSlice(arena, "\\x80-\\xff]|" ++ multibyte_char ++ ")");
-            } else try out.appendSlice(arena, class);
-            i = end;
-        } else {
-            try out.append(arena, p[i]);
-            i += 1;
-        }
-    }
-    return out.items;
+    return true;
 }
 
 /// A fixed string as a Perl pattern.
@@ -792,9 +708,7 @@ pub const Matcher = struct {
                     if (st.flags.leading_op != 0) observer.emit(.{ .leading_operator = st.flags.leading_op });
                 },
                 .fixed => st.body = try fixedSource(arena, pattern, o),
-                .perl => if (o.utf8) {
-                    st.body = try perlNative(arena, pattern, o.icase);
-                },
+                .perl => {},
             }
             try m.staged.append(arena, st);
         }
@@ -844,30 +758,28 @@ pub const Matcher = struct {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         const temp = scratch.allocator();
-        const source = try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, st.body, m.wrap.after });
         var d: regex.Diagnostic = .{};
-        var native = false;
-        var re: regex.Regex = compiled: {
-            if (!perl or !o.utf8) break :compiled regex.Regex.compile(gpa, source, .{ .ignore_case = o.icase, .limits = posixre.big_limits }, &d);
-            // In UTF-8 mode if the package can, byte by byte if not.
-            const as_text = if (o.word and !o.line)
-                try std.mem.concat(temp, u8, &.{ dot_all, "(?<!", if (o.icase) exact_case else "", native_word_behind, ")(?:", st.body, ")(?!\\w)" })
-            else
-                source;
-            if (regex.Regex.compile(gpa, as_text, .{ .ignore_case = o.icase, .utf8 = true, .limits = posixre.big_limits }, null)) |r| {
-                native = true;
-                break :compiled r;
-            } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
-            const bytewise = try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, try perlBytes(temp, st.pattern), m.wrap.after });
-            break :compiled regex.Regex.compile(gpa, bytewise, .{ .ignore_case = o.icase, .limits = posixre.big_limits }, &d);
-        } catch |e| switch (e) {
+        const compiled = if (perl) regex.Regex.compile(gpa, st.pattern, .{
+            .dialect = .pcre,
+            .ignore_case = o.icase,
+            .utf8 = o.utf8,
+            .limits = pcre_limits,
+            // As GNU grep sets PCRE2: `$` only at the end of the line or
+            // record, and `\d` ASCII in every locale.
+            .pcre = .{
+                .dollar_endonly = true,
+                .ascii_digits = true,
+                .whole = if (o.line) .line else if (o.word) .word else .none,
+            },
+        }, &d) else regex.Regex.compile(gpa, try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, st.body, m.wrap.after }), .{ .ignore_case = o.icase, .limits = posixre.big_limits }, &d);
+        var re: regex.Regex = compiled catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 diag.* = .{ .pattern = st.pattern, .extended = o.syntax == .extended };
                 if (perl) {
                     diag.kind = .invalid_perl;
                     diag.detail = d.message;
-                    diag.offset = d.pos -| dot_all.len;
+                    diag.offset = d.pos;
                 }
                 return error.BadPattern;
             },
@@ -881,7 +793,7 @@ pub const Matcher = struct {
         errdefer if (longest) |*l| l.deinit(gpa);
         const p = try gpa.create(Pat);
         errdefer gpa.destroy(p);
-        p.* = .{ .re = re, .longest = longest, .finder = undefined, .native = native };
+        p.* = .{ .re = re, .longest = longest, .finder = undefined };
         p.finder = try posixre.Finder.initParts(gpa, &p.re, if (p.longest) |*l| l else null);
         errdefer p.finder.deinit();
         try m.pats.append(gpa, p);
@@ -949,8 +861,10 @@ pub const Matcher = struct {
         var scannable = true;
         if (m.staged.items.len == 1) {
             const st = m.staged.items[0];
-            const native = perl and m.pats.items.len == 1 and m.pats.items[0].native;
-            const info = try scan.analyze(arena, if (perl and !native) st.pattern else st.body, .{ .icase = o.icase, .utf8 = o.utf8, .native = native, .eol = eol });
+            const info: scan.Info = if (perl and !analyzable(st.pattern))
+                .{}
+            else
+                try scan.analyze(arena, st.body, .{ .icase = o.icase, .utf8 = o.utf8, .native = perl and o.utf8, .eol = eol });
             scannable = info.scannable;
             single_lit = info.lit;
             const anchored = info.anchor_start or info.anchor_end;
@@ -1047,10 +961,10 @@ pub const Matcher = struct {
         const arena = m.arena.?.allocator();
         const o = m.options;
         var lits: std.ArrayList(scan.Lit) = .empty;
-        for (m.staged.items, 0..) |st, i| {
-            const native = o.syntax == .perl and i < m.pats.items.len and m.pats.items[i].native;
-            const body = if (o.syntax == .perl and !native) st.pattern else st.body;
-            if (!try scan.literals(arena, body, .{ .icase = o.icase, .utf8 = o.utf8, .native = native, .eol = eol }, &lits)) return false;
+        for (m.staged.items) |st| {
+            const perl = o.syntax == .perl;
+            if (perl and !analyzable(st.pattern)) return false;
+            if (!try scan.literals(arena, st.body, .{ .icase = o.icase, .utf8 = o.utf8, .native = perl and o.utf8, .eol = eol }, &lits)) return false;
             if (lits.items.len > max_ac_strings) return false;
         }
         if (lits.items.len == 0) return false;
