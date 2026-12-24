@@ -41,9 +41,6 @@ the next release, move dkman to it.
 
 ## Seen while rewriting, kept as before
 
-- `csplit`: a standard output write error is lost (status 0) when `/re/ {*}`
-  runs out of matches; GNU reports it. Running out of memory while reading
-  exits 1 with no message. `-b %#.3o` gives `0001`, GNU `001`.
 - Date strings, where we differ from GNU: `2 jan +99` gives a negative year; a
   `T` after `YYYY-MM-DD` with no number is taken as zone T; with the local
   zone's own abbreviation, skipped and repeated times are judged the other way;
