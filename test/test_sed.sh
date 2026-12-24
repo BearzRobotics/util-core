@@ -826,4 +826,53 @@ for script in 's/a\{x\}/Y/' 's/a\{1x\}/Y/' 's/a\{\}/Y/' 's/a\{2,1\}/Y/' 's/a\{99
 done
 CMP_STDIN="$TEST_TMP/bre" run_cmp "regex -E a{x}" -E 's/a{x}/Y/'
 
+# GNU differential audit (issue #4).
+seq 3 > "$TEST_TMP/s3"
+printf 'ab\ncd\n' > "$TEST_TMP/two"
+a4() { CMP_STDIN="$TEST_TMP/$1" run_cmp "audit: $2" "$3"; }
+for script in ':a;$!{N;ba};p' '{b};p' '{T};p' '{:a};p' '{t};p' 'b}' ':a};p' 'b#c' 'b a b' ':a p' '1}' '{1}' \
+    '0r two' '/1/ I p' '/1/ I , /2/ M p' 's&1&\&&' 's/^^/X/' 's#\b\{2\}#X#' 's#1\b*#X#' 's/\x2e/X/g' 's/1\x2a/X/' \
+    's/\x5e/X/g' 's/1\x24/X/' 's/\x5b/X/' 's/\x5c/X/' 's/1\c/X/' 's/.\c\z/X/' 's/1\{1,2\}*/X/' 's/1*\{2\}/X/' \
+    's/1\+*/X/' 's/a\{x/X/' 's/a\{1/X/' 'N;s/[^\n]*/X/' 'N;s/[\n]/x/' 's/[\\n]/x/' 'N;s/.*/X/M' 'N;s/[^z]*/X/M' '\'; do
+    a4 s3 "$script" "$script"
+done
+a4 two 'M does not cross a newline' 'N;s/b.c/X/M'
+a4 two '-E x28 groups' 's/\x28a\x29/X/'
+CMP_STDIN="$TEST_TMP/two" run_cmp "audit: -E x7c alternates" -E 's/a\x7cb/X/g'
+CMP_STDIN="$TEST_TMP/two" run_cmp "audit: -E empty alternative" -E 's/|[]a]\>\]/X/g'
+CMP_STDIN="$TEST_TMP/two" run_cmp "audit: longest past a word end" -E 's/a|ab\>/X/g'
+printf 'ab\ncd\n\0' > "$TEST_TMP/z"
+for script in 's/b$/X/M' 's/^c/X/M' 's/[^z]*/X/M' 's/.*/X/M'; do
+    CMP_STDIN="$TEST_TMP/z" run_cmp "audit: -z $script" -z "$script"
+done
+echo 'aa a|b a? a+ <w s bb .' > "$TEST_TMP/posix"
+for script in 's/\w/x/g' 's/\s/x/g' 's/a\|b/X/g' 's/a\?/X/g' 's/a\+/X/g' 's/\</X/g' 's/\bb/X/g' 's/[\t]/x/g' 's/b/\U&/' \
+    's/[\n]/x/g' '1a text' '0,/a/d' '1~2d' '1,+1d' '1,~1d' F z T Q v e 's/a//I' 's/a//M' 's/a/b/e' '/a/Ip' 'q5' '1,2=' 'a\' 'a\  t'; do
+    CMP_STDIN="$TEST_TMP/posix" run_cmp "audit: --posix $script" --posix "$script"
+done
+mkdir "$TEST_TMP/sub"; : > "$TEST_TMP/empty"; printf 'a\\\n' > "$TEST_TMP/aempty"
+run_cmp 'audit: $ before a directory' -n '$p' "$TEST_TMP/s3" "$TEST_TMP/sub"
+run_cmp 'audit: $ before unreadable files' -n '$p' "$TEST_TMP/s3" "$TEST_TMP/nofile" "$TEST_TMP/empty" "$TEST_TMP/sub"
+run_cmp 'audit: empty a\ from -f' -f "$TEST_TMP/aempty" "$TEST_TMP/s3"
+run_cmp 'audit: 0r with -s' -s "0r $TEST_TMP/two" "$TEST_TMP/s3" "$TEST_TMP/two"
+ln -s nowhere "$TEST_TMP/dangling"
+run_cmp 'audit: --follow-symlinks dangling' --follow-symlinks p "$TEST_TMP/dangling"
+run_cmp 'audit: --follow-symlinks missing' -n --follow-symlinks p "$TEST_TMP/nofile" "$TEST_TMP/s3"
+for case in 'p f' 'e echo $0'; do
+    CMP_STDIN="$TEST_TMP/s3" run_cmp "audit: $case" "${case%% f}"
+done
+for target in /dev/full -; do
+    g=$( if [ $target = - ]; then /usr/bin/sed p "$TEST_TMP/s3" 2>&1 >&-; else /usr/bin/sed p "$TEST_TMP/s3" 2>&1 >$target; fi; echo "status $?")
+    u=$( if [ $target = - ]; then "$BIN_DIR/sed" p "$TEST_TMP/s3" 2>&1 >&-; else "$BIN_DIR/sed" p "$TEST_TMP/s3" 2>&1 >$target; fi; echo "status $?")
+    if [ "${g#*sed: }" = "${u#*sed: }" ]; then PASS=$((PASS + 1)); echo "PASS audit: write error $target"
+    else FAIL=$((FAIL + 1)); echo "FAIL audit: write error $target: $u"; fi
+done
+
+for script in 's/s/X/Ig' 's/[s]/X/Ig' 's/σ/X/Ig' 's/[[:lower:]]/X/Ig' 's/[^ς]/X/Ig'; do
+    g=$(echo 'ς ſ ı İ ẞ Σ S' | LC_ALL=C.UTF-8 /usr/bin/sed "$script")
+    u=$(echo 'ς ſ ı İ ẞ Σ S' | LC_ALL=C.UTF-8 "$BIN_DIR/sed" "$script")
+    if [ "$g" = "$u" ]; then PASS=$((PASS + 1)); echo "PASS audit: $script"
+    else FAIL=$((FAIL + 1)); echo "FAIL audit: $script: $u"; fi
+done
+
 cd /; print_summary

@@ -50,6 +50,16 @@ pub const Opts = struct {
     /// Ranges as glibc reads them for expr: one that runs backwards is empty,
     /// and a "-" right after a range (not closing the bracket) is an error.
     loose_ranges: bool = false,
+    /// sed --posix: the GNU escapes (\w \s \b \< \` and, in a BRE, \| \+ \?)
+    /// are the characters themselves.
+    posix: bool = false,
+    /// sed's M flag on newline-separated text: `.` and a negated bracket
+    /// expression do not match a newline.
+    newline_stops: bool = false,
+    /// GNU grep -E as glibc reads it (the -o and colour search): a "{" where
+    /// there is nothing to repeat is dropped and the text after it kept, and
+    /// an operator on an assertion is dropped, not applied.
+    glibc_brace: bool = false,
 };
 
 /// The text between the braces of an interval, which must be "n", "n,",
@@ -75,58 +85,6 @@ fn validInterval(rest: []const u8) bool {
     return digits1 > 0 or digits2 > 0;
 }
 
-fn isWordByte(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '_';
-}
-
-/// Whether anything matching the pattern text `rest` surely begins with an
-/// ASCII word character: it starts with a literal one, or \w, that cannot be
-/// repeated zero times. False when in doubt.
-fn startsWithWord(rest: []const u8) bool {
-    var after: []const u8 = undefined;
-    if (std.mem.startsWith(u8, rest, "\\w")) {
-        after = rest[2..];
-    } else if (rest.len > 0 and isWordByte(rest[0])) {
-        after = rest[1..];
-    } else return false;
-    // "+" keeps one, but may itself be made optional.
-    if (std.mem.startsWith(u8, after, "\\+")) after = after[2..] else if (std.mem.startsWith(u8, after, "+")) after = after[1..];
-    for ([_][]const u8{ "*", "?", "{", "\\?", "\\{" }) |q| if (std.mem.startsWith(u8, after, q)) return false;
-    return true;
-}
-
-/// Whether anything matching the pattern text `before` surely ends with an
-/// ASCII word character. False when in doubt.
-fn endsWithWord(before: []const u8, ere: bool) bool {
-    const plus: []const u8 = if (ere) "+" else "\\+";
-    const atom = if (std.mem.endsWith(u8, before, plus)) before[0 .. before.len - plus.len] else before;
-    if (atom.len == 0) return false;
-    const last = atom[atom.len - 1];
-    // An escaped letter or digit is something else (\W, \s, \1), except \w.
-    var slashes: usize = 0;
-    while (slashes + 1 < atom.len and atom[atom.len - 2 - slashes] == '\\') slashes += 1;
-    if (slashes % 2 == 1) return last == 'w';
-    return isWordByte(last);
-}
-
-test "word start and end in the C locale" {
-    const gpa = std.testing.allocator;
-    const cases = [_][2][]const u8{
-        .{ "\\<foo\\>", "\\bfoo\\b" },
-        .{ "\\<\\w\\+\\>", "\\b\\w+\\b" },
-        .{ "\\>", "\\b(?![0-9A-Za-z_])" },
-        .{ "\\<.", "\\b(?=[0-9A-Za-z_])." },
-        .{ "\\<a*x", "\\b(?=[0-9A-Za-z_])a*x" },
-        .{ "ab*\\>", "ab*\\b(?![0-9A-Za-z_])" },
-        .{ "\\W\\>", "\\W\\b(?![0-9A-Za-z_])" },
-    };
-    for (cases) |c| {
-        const got = try translate(gpa, c[0], false);
-        defer gpa.free(got);
-        try std.testing.expectEqualStrings(c[1], got);
-    }
-}
-
 /// What the pattern contains that matters for longest-match emulation.
 pub const Flags = struct {
     /// The pattern itself has an alternation.
@@ -138,6 +96,21 @@ pub const Flags = struct {
     mb: bool = false,
     /// First operator ignored at the start of an ERE (grep warns about it).
     leading_op: u8 = 0,
+    /// The pattern has a repetition with nothing to repeat, which glibc reads
+    /// differently from GNU grep's line matcher (`Opts.glibc_brace`).
+    reads_twice: bool = false,
+    /// The ones after the first, which grep warns about too; 0 where unused.
+    more_ops: [3]u8 = .{ 0, 0, 0 },
+
+    fn noteLeading(f: *Flags, op: u8) void {
+        if (f.leading_op == 0) {
+            f.leading_op = op;
+        } else for (&f.more_ops) |*slot| {
+            if (slot.* != 0) continue;
+            slot.* = op;
+            break;
+        }
+    }
 };
 
 pub fn translateOpts(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: Opts) Error![]u8 {
@@ -152,26 +125,74 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
     // In a BRE, `*` is literal at the start of an expression, and `^`/`$` are
     // anchors only at the edges of (sub)expressions.
     var at_start = true;
+    var next_caret = true;
     var depth: usize = 0;
+    // Where in `out` the anchor just written starts, and whether the last
+    // thing was a repetition.
+    var next_anchor: ?usize = null;
+    var next_quant = false;
+    // An empty alternative is put at the end of its group, where it cannot
+    // shadow a longer one. A bit per group depth.
+    var empty_alt: u64 = 0;
+    // GNU grep says nothing of the operator after an interval it ignored.
+    var dropped_interval = false;
+    // Whether the word anchor just written opened the expression.
+    var anchor_opens = true;
+    var alt_start: usize = 0;
+    // glibc refuses a repeat count stacked on a repetition in a BRE, which
+    // GNU grep's own matcher and expr accept.
+    const strict_stack = !opts.lenient_brace and !opts.stacked_ok;
     while (i < pat.len) {
         const c = pat[i];
+        const caret = next_caret;
+        const anchor = next_anchor;
+        const after_quant = next_quant;
+        next_caret = false;
+        next_anchor = null;
+        next_quant = false;
+        const after_dropped = dropped_interval;
+        dropped_interval = false;
         if (c == '\\' and i + 1 >= pat.len) return error.BadPattern;
         if (c == '\\' and i + 1 < pat.len) {
             const n = pat[i + 1];
             i += 2;
             if (!ere and n == '(') {
                 try out.append(gpa, '(');
+                alt_start = out.items.len;
                 depth += 1;
                 at_start = true;
+                next_caret = true;
                 continue;
             }
             if (!ere and n == ')') {
                 if (depth == 0) return error.BadPattern;
+                try closeEmptyAlt(gpa, &out, &empty_alt, depth);
                 depth -= 1;
                 try out.append(gpa, ')');
                 at_start = false;
                 continue;
             }
+            if (opts.posix and std.mem.indexOfScalar(u8, "wWsSbB<>`'", n) != null or
+                opts.posix and !ere and (n == '|' or n == '+' or n == '?'))
+            {
+                try literal(gpa, &out, n);
+                at_start = false;
+                continue;
+            }
+            // To GNU grep's line matcher an operator after a word anchor
+            // that something precedes repeats the anchor; glibc, which finds
+            // what -o shows, reads the character.
+            if (!ere and opts.lenient_brace and anchor != null and !anchor_opens and (n == '+' or n == '?')) {
+                flags.reads_twice = true;
+                if (!opts.glibc_brace) {
+                    if (n == '?') out.shrinkRetainingCapacity(anchor.?);
+                    next_anchor = anchor;
+                    continue;
+                }
+            }
+            // GNU grep reads "a\b\{" as an interval gone wrong.
+            if (!ere and n == '{' and opts.lenient_brace and anchor != null and !anchor_opens and std.mem.indexOfPos(u8, pat, i, "\\}") == null)
+                return error.BadPattern;
             if (!ere and at_start and (n == '+' or n == '?' or (n == '{' and !opts.strict_interval_start))) {
                 // With nothing before it to repeat, the character itself.
                 try literal(gpa, &out, n);
@@ -179,7 +200,8 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                 continue;
             }
             if (!ere and n == '{') {
-                if (at_start) return error.BadPattern;
+                if (at_start or (after_quant and strict_stack)) return error.BadPattern;
+                next_quant = true;
                 // interval up to \}
                 const close = std.mem.indexOfPos(u8, pat, i, "\\}") orelse return error.BadPattern;
                 if (badInterval(pat[i..close])) return error.BadPattern;
@@ -193,11 +215,16 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             }
             if (!ere and n == '|') {
                 flags.alt = true;
-                try out.append(gpa, '|');
+                if (out.items.len == alt_start and depth < 64) {
+                    empty_alt |= @as(u64, 1) << @intCast(depth);
+                } else try out.append(gpa, '|');
+                alt_start = out.items.len;
                 at_start = true;
+                next_caret = true;
                 continue;
             }
             if (!ere and (n == '+' or n == '?')) {
+                next_quant = true;
                 try out.append(gpa, n);
                 at_start = false;
                 continue;
@@ -212,15 +239,10 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             }
             if (n == '<' or n == '>' or n == 'b' or n == 'B' or n == '\'') flags.right = true;
             if ((n == '<' or n == '>') and !opts.utf8) {
-                // The Perl dialect has only \b. That is the same as \< or
-                // \> where the pattern puts a word character on the inner
-                // side. Elsewhere a lookahead says which end is meant, at the
-                // price of the backtracking engine, so it is not added
-                // without need.
-                try out.appendSlice(gpa, "\\b");
-                if (n == '<') {
-                    if (!startsWithWord(pat[i..])) try out.appendSlice(gpa, "(?=[0-9A-Za-z_])");
-                } else if (!endsWithWord(pat[0 .. i - 2], ere)) try out.appendSlice(gpa, "(?![0-9A-Za-z_])");
+                next_anchor = out.items.len;
+                anchor_opens = at_start;
+                try out.appendSlice(gpa, if (n == '<') "[[:<:]]" else "[[:>:]]");
+                if (!ere) at_start = true;
                 continue;
             }
             if (opts.utf8 and (n == 'w' or n == 'W' or n == 's' or n == 'S')) {
@@ -247,6 +269,9 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                 var fl: std.ArrayList(u8) = .empty;
                 defer fl.deinit(gpa);
                 try unicode.appendSetFlat(gpa, &fl, &set);
+                next_anchor = out.items.len;
+                anchor_opens = at_start;
+                if (!ere) at_start = true;
                 switch (n) {
                     'b' => try out.print(gpa, "(?:(?<={1s})(?!{0s})|(?<!{1s})(?={0s}))", .{ w.items, fl.items }),
                     // Only the second branch can hold inside a character.
@@ -256,18 +281,21 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                 }
                 continue;
             }
-            if (n == 'b' or n == 'B' or n == 'w' or n == 'W' or n == 's' or n == 'S') {
-                try out.append(gpa, '\\');
-                try out.append(gpa, n);
+            if (n == 'w' or n == 'W' or n == 's' or n == 'S') {
+                try out.appendSlice(gpa, &.{ '\\', n });
                 at_start = false;
                 continue;
             }
-            if (n == '`') {
-                try out.appendSlice(gpa, "\\A");
-                continue;
-            }
-            if (n == '\'') {
-                try out.appendSlice(gpa, "\\z");
+            if (n == 'b' or n == 'B' or n == '`' or n == '\'') {
+                next_anchor = out.items.len;
+                anchor_opens = at_start;
+                try out.appendSlice(gpa, switch (n) {
+                    'b' => "\\b",
+                    'B' => "\\B",
+                    '`' => "\\A",
+                    else => "\\z",
+                });
+                if (!ere) at_start = true;
                 continue;
             }
             // Any other escaped character is that literal character.
@@ -276,6 +304,35 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             continue;
         }
         i += 1;
+        if (!ere and c == '*' and opts.lenient_brace and anchor != null and !anchor_opens) {
+            flags.reads_twice = true;
+            if (!opts.glibc_brace) {
+                out.shrinkRetainingCapacity(anchor.?);
+                next_anchor = anchor;
+                continue;
+            }
+        }
+        if (ere and anchor != null and (c == '*' or c == '+' or c == '?' or
+            (c == '{' and (validInterval(pat[i..]) or std.mem.startsWith(u8, pat[i..], ",}")))))
+        {
+            // To glibc an error. GNU grep repeats the assertion, which leaves
+            // it in place or, if it may be left out, removes it.
+            if (!opts.lenient_brace) return error.BadPattern;
+            var optional = c == '*' or c == '?';
+            if (c == '{') {
+                optional = pat[i] == ',' or (std.fmt.parseInt(u32, pat[i..std.mem.indexOfAnyPos(u8, pat, i, ",}").?], 10) catch 1) == 0;
+                i = std.mem.indexOfScalarPos(u8, pat, i, '}').? + 1;
+            }
+            // glibc takes no interval here.
+            if (c == '{' and opts.glibc_brace) return error.BadPattern;
+            if (at_start and !after_dropped) flags.noteLeading(c);
+            dropped_interval = c == '{';
+            flags.reads_twice = true;
+            if (opts.glibc_brace) optional = false;
+            if (optional) out.shrinkRetainingCapacity(anchor.?);
+            next_anchor = anchor;
+            continue;
+        }
         switch (c) {
             '[' => {
                 if (opts.utf8) flags.mb = true;
@@ -286,7 +343,12 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             '.' => {
                 if (opts.utf8) {
                     flags.mb = true;
-                    try out.appendSlice(gpa, unicode.any_char);
+                    if (opts.newline_stops) {
+                        var set: unicode.Set = .{};
+                        defer set.deinit(gpa);
+                        try set.add(gpa, '\n', '\n');
+                        try emitSet(gpa, &out, &set, true);
+                    } else try out.appendSlice(gpa, unicode.any_char);
                 } else try out.append(gpa, '.');
                 at_start = false;
             },
@@ -295,17 +357,19 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                     try out.appendSlice(gpa, "\\*");
                 } else if (at_start and ere) {
                     if (!opts.lenient_brace) return error.BadPattern;
-                    if (flags.leading_op == 0) flags.leading_op = '*';
-                    i += 0;
+                    if (operatorAlone(pat, i - 1)) return error.BadPattern;
+                    if (!after_dropped) flags.noteLeading('*');
                     continue;
                 } else {
-                    if (!ere and !opts.lenient_brace and !opts.stacked_ok and out.items.len > 0 and out.items[out.items.len - 1] == '*' and (out.items.len < 2 or out.items[out.items.len - 2] != '\\')) return error.BadPattern;
+                    if (!ere and after_quant and strict_stack) return error.BadPattern;
                     try out.append(gpa, '*');
+                    next_quant = true;
                 }
                 at_start = false;
             },
             '^' => {
-                if (ere or at_start) {
+                if (ere or caret) {
+                    next_anchor = out.items.len;
                     try out.append(gpa, '^');
                     // BRE keeps "start" status so "^*" has a literal star.
                 } else {
@@ -315,15 +379,23 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             },
             '$' => {
                 const edge = ere or i == pat.len or (!ere and (std.mem.startsWith(u8, pat[i..], "\\)") or std.mem.startsWith(u8, pat[i..], "\\|")));
-                if (edge) flags.right = true;
-                if (edge) try out.append(gpa, '$') else try out.appendSlice(gpa, "\\$");
-                at_start = false;
+                if (edge) {
+                    flags.right = true;
+                    next_anchor = out.items.len;
+                    try out.append(gpa, '$');
+                    if (!ere) at_start = false;
+                } else {
+                    try out.appendSlice(gpa, "\\$");
+                    at_start = false;
+                }
             },
             '(' => {
                 if (ere) {
                     try out.append(gpa, '(');
+                    alt_start = out.items.len;
                     depth += 1;
                     at_start = true;
+                    next_caret = true;
                 } else try out.appendSlice(gpa, "\\(");
                 if (!ere) at_start = false;
             },
@@ -333,6 +405,7 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                         if (!opts.lenient_brace) return error.BadPattern;
                         try out.appendSlice(gpa, "\\)");
                     } else {
+                        try closeEmptyAlt(gpa, &out, &empty_alt, depth);
                         depth -= 1;
                         try out.append(gpa, ')');
                     }
@@ -342,7 +415,10 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             '|' => {
                 if (ere) {
                     flags.alt = true;
-                    try out.append(gpa, '|');
+                    if (out.items.len == alt_start and depth < 64) {
+                        empty_alt |= @as(u64, 1) << @intCast(depth);
+                    } else try out.append(gpa, '|');
+                    alt_start = out.items.len;
                     at_start = true;
                 } else {
                     try out.appendSlice(gpa, "\\|");
@@ -352,7 +428,8 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
             '+', '?' => {
                 if (ere and at_start) {
                     if (!opts.lenient_brace) return error.BadPattern;
-                    if (flags.leading_op == 0) flags.leading_op = c;
+                    if (operatorAlone(pat, i - 1)) return error.BadPattern;
+                    if (!after_dropped) flags.noteLeading(c);
                     continue;
                 }
                 if (ere and !at_start) try out.append(gpa, c) else {
@@ -362,15 +439,18 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                 at_start = false;
             },
             '{' => {
+                if (ere and at_start) flags.reads_twice = true;
+                if (ere and at_start and opts.glibc_brace) continue;
                 if (ere and opts.lenient_brace and !validInterval(pat[i..]) and !std.mem.startsWith(u8, pat[i..], ",}")) {
                     // Literal to GNU grep unless it can only have been meant
                     // as an interval: "{}", "{1,2,3}".
-                    if (std.mem.indexOfScalarPos(u8, pat, i, '}')) |close| {
+                    if (!at_start) if (std.mem.indexOfScalarPos(u8, pat, i, '}')) |close| {
                         if (std.mem.indexOfNone(u8, pat[i..close], "0123456789,") == null) return error.BadPattern;
-                    }
+                    };
                     try out.appendSlice(gpa, "\\{");
                 } else if (ere and at_start and opts.lenient_brace) {
-                    if (flags.leading_op == 0) flags.leading_op = '{';
+                    if (!after_dropped) flags.noteLeading('{');
+                    dropped_interval = true;
                     i = (std.mem.indexOfScalarPos(u8, pat, i, '}') orelse pat.len - 1) + 1;
                     continue;
                 } else if (ere and !at_start) {
@@ -391,7 +471,7 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
                 at_start = false;
             },
             else => {
-                if (opts.utf8 and c >= 0x80) {
+                if (opts.utf8 and (c >= 0x80 or (opts.icase and unicode.hasWideCase(c)))) {
                     const d = unicode.decode(pat, i - 1);
                     if (d.valid) {
                         try utf8Literal(gpa, &out, d.cp, opts.icase);
@@ -406,8 +486,23 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
         }
     }
     if (depth != 0) return error.BadPattern;
+    try closeEmptyAlt(gpa, &out, &empty_alt, 0);
     defer out.deinit(gpa);
     return wrapStacked(gpa, out.items);
+}
+
+/// Whether the operator at `pat[i]` is all there is between parentheses,
+/// which GNU grep refuses: "(*)".
+fn operatorAlone(pat: []const u8, i: usize) bool {
+    return i > 0 and pat[i - 1] == '(' and i + 1 < pat.len and pat[i + 1] == ')';
+}
+
+fn closeEmptyAlt(gpa: std.mem.Allocator, out: *std.ArrayList(u8), empty_alt: *u64, depth: usize) !void {
+    if (depth >= 64) return;
+    const bit = @as(u64, 1) << @intCast(depth);
+    if (empty_alt.* & bit == 0) return;
+    empty_alt.* &= ~bit;
+    try out.append(gpa, '|');
 }
 
 /// Perl treats `a*?` as lazy and `a*+` as possessive, whereas POSIX stacks
@@ -492,27 +587,12 @@ fn wrapStacked(gpa: std.mem.Allocator, src: []const u8) Error![]u8 {
 
 pub fn utf8Literal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), cp: u32, icase: bool) !void {
     var buf: [4]u8 = undefined;
-    const up = unicode.toUpper(cp);
-    const lo = unicode.toLower(cp);
+    var set: [unicode.lone_lower.len + 3]u32 = undefined;
+    const all = unicode.caseSet(cp, &set);
     try out.appendSlice(gpa, "(?:");
-    const variants = [_]u32{ cp, up, lo };
-    var seen: [3]u32 = .{ cp, cp, cp };
-    var n: usize = 1;
-    for (variants[0..1]) |v| {
+    for (if (icase) all else all[0..1], 0..) |v, n| {
+        if (n > 0) try out.append(gpa, '|');
         for (unicode.encode(v, &buf)) |b| try out.appendSlice(gpa, &hexEsc(b));
-    }
-    if (icase) {
-        for (variants[1..]) |v| {
-            var dup = false;
-            for (seen[0..n]) |x| if (x == v) {
-                dup = true;
-            };
-            if (dup) continue;
-            seen[n] = v;
-            n += 1;
-            try out.append(gpa, '|');
-            for (unicode.encode(v, &buf)) |b| try out.appendSlice(gpa, &hexEsc(b));
-        }
     }
     try out.append(gpa, ')');
 }
@@ -554,6 +634,7 @@ fn emitSet(gpa: std.mem.Allocator, out: *std.ArrayList(u8), set: *unicode.Set, n
 
 /// Bracket expression in a UTF-8 locale. Returns the index after the ']'.
 fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, start: usize, opts: Opts) Error!usize {
+    if (danglingRange(pat, start)) return error.BadPattern;
     var set: unicode.Set = .{};
     defer set.deinit(gpa);
     var i = start;
@@ -563,10 +644,23 @@ fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8,
         i += 1;
     }
     var first = true;
+    var has_class = false;
     while (i < pat.len) {
         var c = pat[i];
         if (c == ']' and !first) {
-            if (opts.icase) try addCaseVariants(gpa, &set);
+            if (opts.icase) {
+                // A capital whose small letter is in a class belongs to it too.
+                if (has_class) for ([_]u32{ 0x130, 0x3f4, 0x1e9e, 0x2126, 0x212a, 0x212b }) |capital| {
+                    const small = unicode.toLower(capital);
+                    for (set.ranges.items) |r| {
+                        if (small < r[0] or small > r[1]) continue;
+                        try set.add(gpa, capital, capital);
+                        break;
+                    }
+                };
+                try addCaseVariants(gpa, &set);
+            }
+            if (negate and opts.newline_stops) try set.add(gpa, '\n', '\n');
             try emitSet(gpa, out, &set, negate);
             return i + 1;
         }
@@ -579,6 +673,7 @@ fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8,
             if (kind == ':') {
                 const cl = unicode.classFromName(name) orelse return error.BadPattern;
                 try set.addAll(gpa, unicode.classRanges(cl));
+                has_class = true;
                 continue;
             }
             if (name.len == 0) return error.BadPattern;
@@ -624,8 +719,20 @@ fn addCaseVariants(gpa: std.mem.Allocator, set: *unicode.Set) !void {
         while (cp <= r[1]) : (cp += 1) {
             const u = unicode.toUpper(cp);
             const l = unicode.toLower(cp);
-            if (u != cp) try set.add(gpa, u, u);
+            if (u != cp) {
+                try set.add(gpa, u, u);
+                const small = unicode.toLower(u);
+                if (small != cp) try set.add(gpa, small, small);
+            }
             if (l != cp) try set.add(gpa, l, l);
+        }
+    }
+    for (unicode.lone_lower) |lone| {
+        const up = unicode.toUpper(lone);
+        for (set.ranges.items) |r| {
+            if (up < r[0] or up > r[1]) continue;
+            try set.add(gpa, lone, lone);
+            break;
         }
     }
 }
@@ -644,6 +751,7 @@ fn literal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), c: u8) !void {
 /// Copy the bracket expression whose body starts at `pat[i]` (after the '[').
 /// Returns the index after the closing ']'.
 fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, start: usize, opts: Opts) Error!usize {
+    if (danglingRange(pat, start)) return error.BadPattern;
     var i = start;
     const at = out.items.len;
     try out.append(gpa, '[');
@@ -662,9 +770,13 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
                 // Only empty ranges: nothing, or with "^" any character.
                 out.shrinkRetainingCapacity(at);
                 try out.appendSlice(gpa, if (negate) "[\\x00-\\xff]" else "[^\\x00-\\xff]");
-            } else try out.append(gpa, ']');
+            } else {
+                if (negate and opts.newline_stops) try out.appendSlice(gpa, "\n");
+                try out.append(gpa, ']');
+            }
             return i + 1;
         }
+        const leading = first;
         first = false;
         if (opts.loose_ranges and i + 2 < pat.len and pat[i + 1] == '-' and pat[i + 2] != ']' and pat[i + 2] != '[' and c != '[') {
             const hi = pat[i + 2];
@@ -689,9 +801,16 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
             i = close + 2;
             continue;
         }
-        if (c == '-' ) {
-            try out.append(gpa, '-');
-            i += 1;
+        if (c == '-') {
+            // Two in a row would subtract a set: the one that stands for
+            // itself is escaped.
+            if (i + 1 < pat.len and pat[i + 1] == '-') {
+                try out.appendSlice(gpa, if (leading) "\\-" else "-\\-");
+                i += if (leading) 1 else 2;
+            } else {
+                try out.append(gpa, '-');
+                i += 1;
+            }
             continue;
         }
         try bracketLiteral(gpa, out, c);
@@ -702,7 +821,8 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
 
 fn bracketLiteral(gpa: std.mem.Allocator, out: *std.ArrayList(u8), c: u8) !void {
     // Backslash is an ordinary character in a POSIX bracket expression.
-    if (c == '\\' or c == '[' or c == ']' or c == '^') try out.append(gpa, '\\');
+    // '&' and '~' would else combine sets when doubled.
+    if (c == '\\' or c == '[' or c == ']' or c == '^' or c == '&' or c == '~') try out.append(gpa, '\\');
     try out.append(gpa, c);
 }
 
@@ -730,6 +850,9 @@ pub const Longest = struct {
     oracle: ?regex.Regex,
     /// `^` also matches after a newline (sed's M flag).
     multiline: bool,
+    /// The pattern looks right of its match (`$`, a word anchor), so a
+    /// longer one is tried against the whole text and `ends_here` is not used.
+    looks_right: bool = false,
 
     pub const Source = struct {
         /// The POSIX pattern and which kind it is.
@@ -745,10 +868,9 @@ pub const Longest = struct {
     };
 
     /// Null for patterns that need no such help: those without an
-    /// alternation of their own, and those with something that looks right
-    /// of the match (where a shortened text would change the answer).
+    /// alternation of their own.
     pub fn compile(gpa: std.mem.Allocator, src: Source) error{OutOfMemory}!?Longest {
-        if (!src.flags.alt or src.flags.right) return null;
+        if (!src.flags.alt) return null;
         const text = try std.fmt.allocPrint(gpa, "{s}(?:{s})\\z", .{ src.prefix, src.body });
         defer gpa.free(text);
         var ends_here = regex.Regex.compile(gpa, text, .{ .dialect = .perl, .ignore_case = src.ignore_case, .limits = big_limits }, null) catch |e| switch (e) {
@@ -767,7 +889,7 @@ pub const Longest = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => null,
         };
-        return .{ .ends_here = ends_here, .oracle = oracle, .multiline = src.multiline };
+        return .{ .ends_here = ends_here, .oracle = oracle, .multiline = src.multiline, .looks_right = src.flags.right };
     }
 
     pub fn deinit(l: *Longest, gpa: std.mem.Allocator) void {
@@ -820,6 +942,7 @@ pub const Finder = struct {
     ends_here: ?regex.Searcher,
     oracle: ?regex.Searcher,
     multiline: bool,
+    looks_right: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, c: *const Compiled) !Finder {
         return initParts(gpa, &c.re, if (c.longest) |*l| l else null);
@@ -830,7 +953,8 @@ pub const Finder = struct {
         errdefer f.deinit();
         if (longest) |l| {
             f.multiline = l.multiline;
-            f.ends_here = try rx.searcher(&l.ends_here, gpa);
+            f.looks_right = l.looks_right;
+            f.ends_here = try rx.searcher(if (l.looks_right) re else &l.ends_here, gpa);
             if (l.oracle) |*o| f.oracle = try rx.searcher(o, gpa);
         }
         return f;
@@ -848,6 +972,8 @@ pub const Finder = struct {
         const s0 = m.start();
         const e0 = m.end();
         if (e0 == hay.len) return m;
+        // The oracle's `.` takes a newline, which with M it must not, so its
+        // answer is only used when the translation agrees.
         if (f.oracle) |*oracle| {
             // The oracle's `^` is the start of its text only.
             const cut: usize = if (f.multiline and s0 > 0 and hay[s0 - 1] == '\n') s0 else 0;
@@ -859,13 +985,19 @@ pub const Finder = struct {
             const found = best orelse return m;
             const end = cut + found.end();
             if (cut + found.start() != s0 or end <= e0) return m;
-            return try endingAt(ends_here, hay, s0, end) orelse m;
+            if (try f.endingWith(ends_here, hay, s0, end)) |longer| return longer;
+            if (!f.multiline) return m;
         }
         var e = @min(hay.len, s0 +| search_window);
         while (e > e0) : (e -= 1) {
-            if (try endingAt(ends_here, hay, s0, e)) |longer| return longer;
+            if (try f.endingWith(ends_here, hay, s0, e)) |longer| return longer;
         }
         return m;
+    }
+
+    fn endingWith(f: *const Finder, sr: *regex.Searcher, hay: []const u8, start: usize, end: usize) regex.MatchError!?regex.Match {
+        if (f.looks_right) return sr.matchSpan(hay, start, end);
+        return endingAt(sr, hay, start, end);
     }
 
     fn endingAt(sr: *regex.Searcher, hay: []const u8, start: usize, end: usize) regex.MatchError!?regex.Match {
@@ -949,123 +1081,162 @@ pub fn diagnose(pat: []const u8) []const u8 {
 
 pub fn diagnoseMode(pat: []const u8, ere: bool) []const u8 {
     if (nonAsciiRange(pat)) return "Invalid collation character";
-    if (ere and std.mem.eql(u8, pat, "[")) return "Invalid regular expression";
-    if (ere) {
-        var at_start = true;
-        var depth: i32 = 0;
-        var i: usize = 0;
-        while (i < pat.len) : (i += 1) {
-            switch (pat[i]) {
-                '\\' => {
-                    if (i + 1 >= pat.len) return "Trailing backslash";
-                    i += 1;
-                    at_start = false;
-                },
-                '[' => {
-                    var j = i + 1;
-                    if (j < pat.len and pat[j] == '^') j += 1;
-                    if (j < pat.len and pat[j] == ']') j += 1;
-                    while (j < pat.len and pat[j] != ']') j += 1;
-                    if (j >= pat.len) return "Unmatched [, [^, [:, [., or [=";
-                    i = j;
-                    at_start = false;
-                },
-                '(' => {
-                    depth += 1;
-                    at_start = true;
-                },
-                ')' => {
-                    depth -= 1;
-                    if (depth < 0) return "Unmatched ) or \\)";
-                    at_start = false;
-                },
-                '|' => at_start = true,
-                '^' => {},
-                '*', '+', '?' => {
-                    if (at_start) return "Invalid preceding regular expression";
-                },
-                '{' => {
-                    if (at_start) return "Invalid preceding regular expression";
-                    const close = std.mem.indexOfScalarPos(u8, pat, i, '}') orelse return "Unmatched { or \\{";
-                    return intervalProblem(pat[i + 1 .. close]) orelse "Invalid content of \\{\\}";
-                },
-                else => at_start = false,
-            }
-        }
-        if (depth > 0) return "Unmatched ( or \\(";
-        return "Invalid regular expression";
-    }
-    if (std.mem.indexOf(u8, pat, "**") != null and std.mem.indexOf(u8, pat, "[") == null and std.mem.indexOf(u8, pat, "\\") == null) return "Invalid preceding regular expression";
     // glibc reports a lone '[' with the generic message.
     if (std.mem.eql(u8, pat, "[")) return "Invalid regular expression";
-    var depth: i32 = 0;
-    var closed: u8 = 0;
+    // The first problem met reading from the left, as regcomp reports it.
+    var at_start = true;
+    var caret = true;
+    var quant = false;
+    var open: [32]u8 = undefined;
+    var depth: usize = 0;
+    var groups: usize = 0;
+    var closed: u32 = 0;
     var i: usize = 0;
     while (i < pat.len) : (i += 1) {
-        switch (pat[i]) {
-            '\\' => {
-                if (i + 1 >= pat.len) return "Trailing backslash";
-                i += 1;
-                switch (pat[i]) {
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if (depth < 0) return "Unmatched ) or \\)";
-                        closed +|= 1;
-                    },
-                    '1'...'9' => if (pat[i] - '0' > closed) return "Invalid back reference",
-                    '{' => {
-                        const before = pat[0 .. i - 1];
-                        if (before.len == 0 or std.mem.endsWith(u8, before, "^") or std.mem.endsWith(u8, before, "\\(") or std.mem.endsWith(u8, before, "\\|"))
-                            return "Invalid preceding regular expression";
-                        const close = std.mem.indexOfPos(u8, pat, i, "\\}") orelse return "Unmatched \\{";
-                        return intervalProblem(pat[i + 1 .. close]) orelse "Invalid content of \\{\\}";
-                    },
-                    else => {},
+        var c = pat[i];
+        const here = caret;
+        const after_quant = quant;
+        caret = false;
+        quant = false;
+        var escaped = false;
+        if (c == '\\') {
+            if (i + 1 >= pat.len) return "Trailing backslash";
+            i += 1;
+            c = pat[i];
+            escaped = true;
+            if (c >= '1' and c <= '9') {
+                if (closed & (@as(u32, 1) << @intCast(c - '0')) == 0) return "Invalid back reference";
+                at_start = false;
+                continue;
+            }
+            if (std.mem.indexOfScalar(u8, "bB<>`'", c) != null) {
+                at_start = true;
+                continue;
+            }
+        }
+        // Operators are written with a backslash in a BRE, without in an ERE.
+        const operator = if (ere) !escaped else escaped == (c != '*' and c != '^' and c != '$' and c != '[');
+        if (!operator) {
+            at_start = false;
+            continue;
+        }
+        switch (c) {
+            '(' => {
+                groups += 1;
+                if (depth < open.len) open[depth] = @intCast(@min(groups, 31));
+                depth += 1;
+                at_start = true;
+                caret = true;
+            },
+            ')' => {
+                if (depth == 0) return "Unmatched ) or \\)";
+                depth -= 1;
+                if (depth < open.len and open[depth] < 10) closed |= @as(u32, 1) << @intCast(open[depth]);
+                at_start = false;
+            },
+            '|' => {
+                at_start = true;
+                caret = true;
+            },
+            '^' => {
+                if (ere) at_start = true else if (!here) at_start = false;
+            },
+            '$' => at_start = ere,
+            '*', '+', '?' => {
+                if (at_start) {
+                    if (ere) return "Invalid preceding regular expression";
+                    at_start = false;
+                } else {
+                    if (!ere and after_quant and c == '*') return "Invalid preceding regular expression";
+                    quant = true;
                 }
+            },
+            '{' => {
+                if (at_start or (!ere and after_quant)) return "Invalid preceding regular expression";
+                const end = if (ere) "}" else "\\}";
+                // glibc reads a count up to a comma or the closing brace,
+                // and complains of the pattern ending only when it must.
+                const unmatched = "Unmatched \\{";
+                var k = i + 1;
+                while (k < pat.len and pat[k] != ',' and !std.mem.startsWith(u8, pat[k..], end)) k += 1;
+                if (k == pat.len) return unmatched;
+                const digits = std.mem.indexOfNone(u8, pat[i + 1 .. k], "0123456789") == null;
+                if (!digits) return "Invalid content of \\{\\}";
+                const close = std.mem.indexOfPos(u8, pat, k, end) orelse return unmatched;
+                if (intervalProblem(pat[i + 1 .. close])) |m| return m;
+                i = close + end.len - 1;
+                quant = true;
             },
             '[' => {
-                var j = i + 1;
-                if (j < pat.len and pat[j] == '^') j += 1;
-                if (j < pat.len and pat[j] == ']') j += 1;
-                while (j < pat.len and pat[j] != ']') j += 1;
-                if (j >= pat.len) return "Unmatched [, [^, [:, [., or [=";
-                if (rangeThenDash(pat[i + 1 .. j])) return "Invalid range end";
-                // Unknown character class names, e.g. [[:foo:]].
-                var q = i + 1;
-                while (q + 1 < j) : (q += 1) {
-                    if (pat[q] == '[' and pat[q + 1] == ':') {
-                        const e = std.mem.indexOfPos(u8, pat, q + 2, ":]") orelse break;
-                        const name = pat[q + 2 .. e];
-                        const known = [_][]const u8{ "alpha", "digit", "alnum", "upper", "lower", "space", "blank", "punct", "print", "graph", "cntrl", "xdigit" };
-                        var ok = false;
-                        for (known) |k| if (std.mem.eql(u8, k, name)) {
-                            ok = true;
-                        };
-                        if (!ok) return "Invalid character class name";
-                        q = e + 1;
-                    }
-                }
-                i = j;
+                const b = bracketProblem(pat, i);
+                if (b.message) |m| return m;
+                i = b.end;
+                at_start = false;
             },
-            else => {},
+            else => at_start = false,
         }
     }
     if (depth > 0) return "Unmatched ( or \\(";
     return "Invalid regular expression";
 }
 
+/// What is wrong with the bracket expression opened at `pat[start]`, and
+/// where its `]` is.
+fn bracketProblem(pat: []const u8, start: usize) struct { message: ?[]const u8 = null, end: usize = 0 } {
+    const unmatched = "Unmatched [, [^, [:, [., or [=";
+    var i = start + 1;
+    if (i < pat.len and pat[i] == '^') i += 1;
+    const first = i;
+    while (i < pat.len) : (i += 1) {
+        const c = pat[i];
+        if (c == ']' and i > first) return if (danglingRange(pat, start + 1)) .{ .message = "Invalid range end" } else .{ .end = i };
+        if (c == '[' and i + 1 < pat.len and (pat[i + 1] == ':' or pat[i + 1] == '.' or pat[i + 1] == '=')) {
+            const kind = pat[i + 1];
+            const close = std.mem.indexOfPos(u8, pat, i + 2, &.{ kind, ']' }) orelse return .{ .message = unmatched };
+            const name = pat[i + 2 .. close];
+            if (kind == ':') {
+                if (unicode.classFromName(name) == null) return .{ .message = "Invalid character class name" };
+            } else if (name.len != 1) return .{ .message = "Invalid collation character" };
+            i = close + 1;
+            continue;
+        }
+        if (c == '-' and i > first and i + 1 < pat.len and pat[i + 1] != ']') {
+            if (pat[i - 1] > pat[i + 1]) return .{ .message = "Invalid range end" };
+        }
+    }
+    return .{ .message = unmatched };
+}
 
-/// True when a bracket body has a range followed by another "-" that does
-/// not end it, as in "[a-z-9]".
-fn rangeThenDash(body: []const u8) bool {
-    var k: usize = if (body.len > 0 and body[0] == '^') 1 else 0;
-    while (k + 2 < body.len) : (k += 1) {
-        if (body[k] == '[' or body[k + 1] != '-' or body[k + 2] == '[') continue;
-        k += 2;
-        if (k + 2 < body.len and body[k + 1] == '-') return true;
+/// A '-' right after a range, a class or an equivalence class that does not
+/// end the bracket expression, which glibc refuses. `start` is after the '['.
+fn danglingRange(pat: []const u8, start: usize) bool {
+    var i = start;
+    if (i < pat.len and pat[i] == '^') i += 1;
+    const first = i;
+    var closed = false;
+    while (i < pat.len and (pat[i] != ']' or i == first)) {
+        if (closed and pat[i] == '-' and i + 1 < pat.len and pat[i + 1] != ']') return true;
+        var can_start = true;
+        closed = false;
+        if (bracketElement(pat, i)) |end| {
+            can_start = pat[i + 1] == '.';
+            closed = !can_start;
+            i = end;
+        } else i += 1;
+        if (can_start and i + 1 < pat.len and pat[i] == '-' and pat[i + 1] != ']') {
+            i = bracketElement(pat, i + 1) orelse i + 2;
+            closed = true;
+        }
     }
     return false;
+}
+
+/// The index after the `[:...:]`, `[.x.]` or `[=x=]` at `i`, if one is there.
+fn bracketElement(pat: []const u8, i: usize) ?usize {
+    if (pat[i] != '[' or i + 1 >= pat.len) return null;
+    const kind = pat[i + 1];
+    if (kind != ':' and kind != '.' and kind != '=') return null;
+    return (std.mem.indexOfPos(u8, pat, i + 2, &.{ kind, ']' }) orelse return null) + 2;
 }
 
 /// True when a bracket expression holds a range with a non-ASCII endpoint.
@@ -1092,7 +1263,6 @@ fn nonAsciiRange(pat: []const u8) bool {
 
 /// GNU grep's wording for malformed patterns (dfa.c and glibc regcomp).
 pub fn diagnoseGrep(pat: []const u8, ere: bool) []const u8 {
-    if (std.mem.eql(u8, pat, "[")) return "Invalid regular expression";
     var open: i32 = 0;
     var closed: u32 = 0;
     var i: usize = 0;
@@ -1109,6 +1279,13 @@ pub fn diagnoseGrep(pat: []const u8, ere: bool) []const u8 {
                 open -= 1;
                 closed += 1;
             } else if (!ere and n == '{') {
+                const before = pat[0 .. i - 1];
+                // With nothing to repeat it is the character.
+                if (before.len == 0 or std.mem.eql(u8, before, "^") or endsWithAny(before, &.{ "\\(", "\\|", "\\(^", "\\|^" })) continue;
+                if (endsWithAny(before, &.{ "\\b", "\\B", "\\<", "\\>", "\\`", "\\'" })) {
+                    if (before.len == 2) continue;
+                    if (std.mem.indexOfPos(u8, pat, i, "\\}") == null) return "invalid content of \\{\\}";
+                }
                 const close = std.mem.indexOfPos(u8, pat, i, "\\}") orelse return "Unmatched \\{";
                 if (intervalProblem(pat[i + 1 .. close])) |m| return m;
                 i = close + 1;
@@ -1120,7 +1297,9 @@ pub fn diagnoseGrep(pat: []const u8, ere: bool) []const u8 {
         if (c == '[') {
             var j = i + 1;
             if (j < pat.len and pat[j] == '^') j += 1;
-            if (j < pat.len and pat[j] == ']') j += 1;
+            // Nothing at all after "[" or "[^".
+            if (j == pat.len) return "Invalid regular expression";
+            if (pat[j] == ']') j += 1;
             var end: ?usize = null;
             var k = j;
             while (k < pat.len) : (k += 1) {
@@ -1148,10 +1327,13 @@ pub fn diagnoseGrep(pat: []const u8, ere: bool) []const u8 {
                 }
             }
             if (end == null) return "Unmatched [, [^, [:, [., or [=";
+            if (danglingRange(pat, i + 1)) return "Invalid range end";
             i = end.?;
             continue;
         }
         if (ere) {
+            if (c == '(' and i + 2 < pat.len and std.mem.indexOfScalar(u8, "*+?", pat[i + 1]) != null and pat[i + 2] == ')')
+                return "Unmatched ( or \\(";
             if (c == '(') open += 1;
             if (c == ')' and open > 0) {
                 open -= 1;
@@ -1174,6 +1356,13 @@ pub fn diagnoseGrep(pat: []const u8, ere: bool) []const u8 {
     }
     if (open > 0) return "Unmatched ( or \\(";
     return "Invalid regular expression";
+}
+
+fn endsWithAny(text: []const u8, ends: []const []const u8) bool {
+    for (ends) |end| {
+        if (std.mem.endsWith(u8, text, end)) return true;
+    }
+    return false;
 }
 
 fn intervalProblem(body: []const u8) ?[]const u8 {
@@ -1398,7 +1587,6 @@ pub fn minimalBasic(gpa: std.mem.Allocator, pat: []const u8) []const u8 {
     }
     return out.items;
 }
-
 
 test "leftmost-longest agrees with trying every end" {
     const gpa = std.testing.allocator;

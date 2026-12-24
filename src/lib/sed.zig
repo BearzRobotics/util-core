@@ -36,6 +36,10 @@ pub const Chunk = struct {
 
     /// 1-based -e / -f number.
     index: usize,
+
+    /// `text` is an -f file without its last newline, which it had. `a\` at
+    /// its end then appends an empty line.
+    newline: bool = false,
 };
 
 pub const Options = struct {
@@ -154,6 +158,11 @@ pub const Event = union(enum) {
     /// "couldn't edit NAME: not a regular file" (status 4, continues).
     cant_edit: []const u8,
 
+    /// --follow-symlinks could not follow NAME: "couldn't readlink NAME:
+    /// ERRNO", or with `follow` set (too many links) "couldn't follow symlink
+    /// NAME: ERRNO". Fatal, status 4.
+    readlink_failed: struct { name: []const u8, errno: LX.E, follow: bool = false },
+
     /// "error in subprocess": /bin/sh could not be run for `e` or `s///e`
     /// (fatal, status 4).
     subprocess_failed,
@@ -165,7 +174,7 @@ pub const Event = union(enum) {
     /// is "stdout" for the output writer, whose errno the caller knows
     /// (`errno` null). A broken pipe is not reported for descriptors the
     /// library owns.
-    write_error: struct { name: []const u8, items: usize, errno: ?LX.E },
+    write_error: struct { name: []const u8, items: usize, errno: ?LX.E, flush: bool = false },
 
     /// "couldn't open temporary file PATH: ERRNO" (status 4, continues).
     temp_open_failed: struct { path: []const u8, errno: LX.E },
@@ -320,6 +329,8 @@ const Command = struct {
     a1: Address = .none,
     a2: Address = .none,
     negate: bool = false,
+    /// `0r`: the file goes out at once, before the line.
+    before: bool = false,
     op: u8,
     /// Text of a/i/c/e, file name of r/R, label of : b t T.
     text: []const u8 = "",
@@ -445,11 +456,12 @@ const Parser = struct {
         return if (p.pos == start) null else n;
     }
 
-    /// A label: up to white space or `;`.
+    /// A label or version: up to a blank, a newline, `;`, `#` or `}`. What
+    /// follows is the next command, with or without a separator.
     fn word(p: *Parser) []const u8 {
         const start = p.pos;
         while (p.peek()) |c| {
-            if (isSpace(c) or c == ';') break;
+            if (std.mem.indexOfScalar(u8, " \t\n;#}", c) != null) break;
             p.pos += 1;
         }
         return p.chunk.text[start..p.pos];
@@ -475,7 +487,7 @@ const Parser = struct {
 
     fn parse(p: *Parser, chunks: []const Chunk) ParseError!void {
         const first = chunks[0].text;
-        if (!p.options.posix and std.mem.startsWith(u8, first, "#n")) p.st.quiet = true;
+        if (std.mem.startsWith(u8, first, "#n")) p.st.quiet = true;
         for (chunks) |chunk| {
             p.chunk = chunk;
             p.pos = 0;
@@ -531,7 +543,7 @@ const Parser = struct {
         switch (c) {
             '0'...'9' => {
                 const n = p.number().?;
-                if (p.eat('~')) {
+                if (!p.options.posix and p.eat('~')) {
                     const step = p.number() orelse 0;
                     if (step != 0) return .{ .step = .{ .first = n, .step = step } };
                     // "0~0" is rejected at once, before any second address.
@@ -543,6 +555,7 @@ const Parser = struct {
                 return .{ .line = n };
             },
             '+', '~' => {
+                if (p.options.posix) return .none;
                 p.pos += 1;
                 _ = p.next();
                 return p.fail("invalid usage of +N or ~N as first address");
@@ -556,10 +569,11 @@ const Parser = struct {
     fn commonAddress(p: *Parser) ParseError!Address {
         var delim = p.next().?;
         if (delim == '$') return .last;
-        if (delim == '\\') delim = p.next() orelse return p.fail("unexpected `,'");
+        if (delim == '\\') delim = p.next() orelse return p.fail("unterminated address regex");
         const raw = try p.regexPart(delim) orelse return p.fail("unterminated address regex");
         var ref: RegexRef = .{ .shown = raw };
-        while (true) {
+        while (!p.options.posix) {
+            p.skipBlanks();
             if (p.eat('I')) {
                 ref.icase = true;
             } else if (p.eat('M')) {
@@ -578,6 +592,7 @@ const Parser = struct {
             '0'...'9' => return .{ .line = p.number().? },
             '+', '~' => {
                 p.pos += 1;
+                if (p.options.posix) return p.fail("unexpected `,'");
                 const n = p.number() orelse {
                     _ = p.next();
                     return p.fail("expected newer version of sed");
@@ -604,8 +619,14 @@ const Parser = struct {
         }
         p.skipBlanks();
         var op = p.next() orelse return p.fail("missing command");
+        // `0r FILE` puts the file before the first line.
+        const before_first = op == 'r' and cmd.a1 == .line and cmd.a1.line == 0 and cmd.a2 == .none and !p.options.posix;
+        if (before_first) {
+            cmd.a1.line = 1;
+            cmd.before = true;
+        }
         // Reported at the first character after the addresses.
-        if (cmd.a1 == .line and cmd.a1.line == 0 and cmd.a2 != .regex)
+        if (cmd.a1 == .line and cmd.a1.line == 0 and (cmd.a2 != .regex or p.options.posix))
             return p.fail("invalid usage of line address 0");
         if (op == '!') {
             cmd.negate = true;
@@ -615,6 +636,10 @@ const Parser = struct {
         }
         cmd.op = op;
         const addressed = cmd.a1 != .none;
+        if (p.options.posix) {
+            if (std.mem.indexOfScalar(u8, "eFzTWRQvL", op) != null) return p.failWith("unknown command: `{c}'", .{op});
+            if (cmd.a2 != .none and std.mem.indexOfScalar(u8, "ai=rl", op) != null) return p.fail("command only uses one address");
+        }
 
         switch (op) {
             '#' => {
@@ -624,8 +649,9 @@ const Parser = struct {
             },
             '{' => try p.blocks.append(p.a, p.cmds.items.len),
             '}' => {
-                if (addressed) return p.fail("} doesn't want any addresses");
-                const open = p.blocks.pop() orelse return p.fail("unexpected `}'");
+                if (p.blocks.items.len == 0) return p.fail("unexpected `}'");
+                if (addressed) return p.fail("`}' doesn't want any addresses");
+                const open = p.blocks.pop().?;
                 p.cmds.items[open].target = p.cmds.items.len;
                 try p.endOfCommand();
             },
@@ -639,27 +665,28 @@ const Parser = struct {
             'b', 't', 'T' => {
                 p.skipBlanks();
                 cmd.text = try p.a.dupe(u8, p.word());
-                try p.endOfCommand();
             },
             'v' => {
                 p.skipBlanks();
                 if (newerThanUs(p.word())) return p.fail("expected newer version of sed");
-                try p.endOfCommand();
                 return;
             },
             'q', 'Q', 'l', 'L' => {
                 if ((op == 'q' or op == 'Q') and cmd.a2 != .none) return p.fail("command only uses one address");
                 p.skipBlanks();
-                cmd.number = p.number();
+                if (!p.options.posix) cmd.number = p.number();
                 try p.endOfCommand();
             },
             '=', 'd', 'D', 'g', 'G', 'h', 'H', 'n', 'N', 'p', 'P', 'x', 'z', 'F' => try p.endOfCommand(),
             'a', 'i', 'c' => {
-                if (p.options.posix and op == 'i' and cmd.a2 != .none) return p.fail("command only uses one address");
                 p.skipBlanks();
                 const expected = "expected \\ after `a', `c' or `i'";
                 const c = p.peek() orelse return p.fail(expected);
                 if (c == '\n') {
+                    p.pos += 1;
+                    return p.fail(expected);
+                }
+                if (p.options.posix and c != '\\') {
                     p.pos += 1;
                     return p.fail(expected);
                 }
@@ -668,7 +695,14 @@ const Parser = struct {
                 p.pending_started = false;
                 try p.cmds.append(p.a, cmd);
                 if (p.eat('\\')) {
-                    if (p.peek() == null) return;
+                    if (p.peek() == null) {
+                        if (p.chunk.newline) {
+                            try p.pending_text.append(p.a, '\n');
+                            return p.finishText();
+                        }
+                        if (p.options.posix) return p.fail("incomplete command");
+                        return;
+                    }
                     _ = p.eat('\n');
                 }
                 return p.readText();
@@ -721,7 +755,7 @@ const Parser = struct {
     }
 
     fn finishText(p: *Parser) ParseError!void {
-        const escaped = try convertEscapes(p.a, p.pending_text.items, .text);
+        const escaped = try p.escapes(p.pending_text.items, .text);
         var text: Bytes = .empty;
         var i: usize = 0;
         while (i < escaped.len) : (i += 1) {
@@ -792,7 +826,8 @@ const Parser = struct {
                 continue;
             }
             const d = p.next() orelse return null;
-            if (d != delim) try out.append(p.a, '\\');
+            // An `&` that was the delimiter stays itself.
+            if (d != delim or d == '&') try out.append(p.a, '\\');
             try out.append(p.a, d);
         }
         return null;
@@ -826,9 +861,12 @@ const Parser = struct {
                     s.nth = p.number().?;
                     if (s.nth == 0) return p.fail("number option to `s' command may not be zero");
                 },
-                'i', 'I' => s.regex.icase = true,
-                'm', 'M' => s.regex.multiline = true,
+                'i', 'I', 'm', 'M' => {
+                    if (p.options.posix) return p.fail("unknown option to `s'");
+                    if (c == 'i' or c == 'I') s.regex.icase = true else s.regex.multiline = true;
+                },
                 'e' => {
+                    if (p.options.posix) return p.fail("unknown option to `s'");
                     try p.checkSandbox();
                     s.eval = true;
                 },
@@ -846,7 +884,7 @@ const Parser = struct {
         } else s.regex.re = try p.compileRegex(raw, s.regex.icase, s.regex.multiline);
 
         var highest: u8 = 0;
-        s.parts = try p.replacementParts(try convertEscapes(p.a, replacement, .replacement), &highest);
+        s.parts = try p.replacementParts(try p.escapes(replacement, .replacement), &highest);
         if (s.regex.re) |re| {
             if (highest > re.re.groupCount()) return p.failWith("invalid reference \\{d} on `s' command's RHS", .{highest});
         }
@@ -867,12 +905,14 @@ const Parser = struct {
                 c = text[i];
                 part = switch (c) {
                     '0'...'9' => .{ .group = c - '0' },
-                    'U' => .upper_all,
-                    'L' => .lower_all,
-                    'u' => .upper_one,
-                    'l' => .lower_one,
-                    'E' => .case_end,
-                    else => null,
+                    else => if (p.options.posix) null else switch (c) {
+                        'U' => .upper_all,
+                        'L' => .lower_all,
+                        'u' => .upper_one,
+                        'l' => .lower_one,
+                        'E' => .case_end,
+                        else => null,
+                    },
                 };
             }
             if (part) |found| {
@@ -889,7 +929,7 @@ const Parser = struct {
     }
 
     fn compileRegex(p: *Parser, raw: []const u8, icase: bool, multiline: bool) ParseError!*Regex {
-        const pattern = try convertEscapes(p.a, raw, .regex);
+        const pattern = try p.escapes(raw, .regex);
         if (posixre.bareClass(pattern)) {
             p.locate(.bare_class);
             return error.BadProgram;
@@ -902,11 +942,15 @@ const Parser = struct {
             .icase = icase,
             .dot_newline = true,
             .strict_interval_start = true,
+            .posix = p.options.posix,
+            .newline_stops = multiline,
         }, &flags) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadPattern => return p.fail(posixre.diagnoseMode(pattern, ere)),
         };
-        const prefix = if (multiline) "(?s)(?m)" else "(?s)";
+        // With M, `.` stops at newlines, and `^` and `$` match at them unless
+        // lines are NUL-separated.
+        const prefix = if (!multiline) "(?s)" else if (p.options.null_data) "" else "(?m)";
         const source = try std.mem.concat(p.a, u8, &.{ prefix, body });
         const re = try p.a.create(Regex);
         re.* = .{
@@ -922,13 +966,20 @@ const Parser = struct {
                 .flags = flags,
                 .ignore_case = icase,
                 .utf8 = utf8,
-                .multiline = multiline,
+                .multiline = multiline and !p.options.null_data,
             }),
             .index = p.st.regexes.items.len,
             .characters = utf8 and flags.mb,
         };
         try p.st.regexes.append(p.a, re);
         return re;
+    }
+
+    fn escapes(p: *Parser, src: []const u8, context: Context) ParseError![]const u8 {
+        return convertEscapes(p.a, src, context, p.options.posix) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Recursive => p.fail("recursive escaping after \\c not allowed"),
+        };
     }
 
     fn transliteration(p: *Parser) ParseError!*Transliteration {
@@ -1042,10 +1093,11 @@ fn bracketEnd(text: []const u8, start: usize) struct { index: usize, closed: boo
 
 const Context = enum { regex, replacement, text };
 
-/// The character escapes sed adds to the regex and replacement syntax. A
-/// character produced this way must stay ordinary for whatever reads the
-/// result next, hence the backslashes added here.
-fn convertEscapes(a: Allocator, src: []const u8, context: Context) Allocator.Error![]const u8 {
+/// The character escapes sed adds to the regex and replacement syntax. In a
+/// regex the character goes in as it is, so `\x2a` is the operator `*`, as
+/// in GNU sed; in a replacement it stays ordinary. --posix leaves bracket
+/// expressions alone.
+fn convertEscapes(a: Allocator, src: []const u8, context: Context, posix: bool) error{ OutOfMemory, Recursive }![]const u8 {
     var out: Bytes = .empty;
     var bracket_end: usize = 0;
     var i: usize = 0;
@@ -1058,7 +1110,7 @@ fn convertEscapes(a: Allocator, src: []const u8, context: Context) Allocator.Err
             i += 1;
             continue;
         }
-        if (c != '\\' or i + 1 >= src.len) {
+        if (c != '\\' or i + 1 >= src.len or (posix and in_bracket)) {
             try out.append(a, c);
             i += 1;
             continue;
@@ -1068,19 +1120,24 @@ fn convertEscapes(a: Allocator, src: []const u8, context: Context) Allocator.Err
         const byte: ?u8 = switch (d) {
             'a' => 0x07,
             'f' => 0x0c,
-            'n' => if (in_bracket) null else '\n',
+            'n' => '\n',
             'r' => '\r',
             't' => '\t',
             'v' => 0x0b,
             'c' => control: {
-                if (in_bracket) break :control null;
-                if (i + 2 < src.len) {
-                    length = 3;
-                    break :control std.ascii.toUpper(src[i + 2]) ^ 0x40;
+                if (i + 2 >= src.len or (in_bracket and src[i + 2] == ']')) {
+                    if (in_bracket) break :control null;
+                    if (context != .text) break :control '\\';
+                    i += 2;
+                    continue;
                 }
-                if (context == .regex) break :control null;
-                i += 2;
-                continue;
+                length = 3;
+                // The control character of a backslash is written `\c\\`.
+                if (src[i + 2] == '\\' and context != .text) {
+                    if (i + 3 >= src.len or src[i + 3] != '\\') return error.Recursive;
+                    length = 4;
+                }
+                break :control std.ascii.toUpper(src[i + 2]) ^ 0x40;
             },
             'd', 'o', 'x' => numeric: {
                 const base: u8 = if (d == 'd') 10 else if (d == 'o') 8 else 16;
@@ -1099,7 +1156,7 @@ fn convertEscapes(a: Allocator, src: []const u8, context: Context) Allocator.Err
         };
         if (byte) |b| {
             const special = !in_bracket and switch (context) {
-                .regex => std.mem.findScalar(u8, ".*[]^$\\|(){}+?", b) != null,
+                .regex => false,
                 .replacement => b == '&' or b == '\\',
                 .text => b == '\\',
             };
@@ -1107,9 +1164,11 @@ fn convertEscapes(a: Allocator, src: []const u8, context: Context) Allocator.Err
             try out.append(a, b);
             i += length;
         } else if (in_bracket) {
-            // A backslash is an ordinary member: look at what follows anew.
+            // A backslash is an ordinary member. Two of them are taken
+            // together: the second starts no escape.
             try out.append(a, '\\');
-            i += 1;
+            if (d == '\\') try out.append(a, '\\');
+            i += if (d == '\\') 2 else 1;
         } else {
             try out.appendSlice(a, &.{ '\\', d });
             i += 2;
@@ -1229,6 +1288,8 @@ const Runner = struct {
     st: *State,
     out: *Io.Writer,
     observer: Observer,
+    /// Names --follow-symlinks arrives at.
+    names: std.heap.ArenaAllocator,
     quiet: bool,
     delim: u8,
     status: u8 = 0,
@@ -1277,6 +1338,7 @@ const Runner = struct {
         gpa.free(r.finders);
         for (r.readers.items) |*reader| if (reader.stream) |*s| s.deinit(gpa);
         r.readers.deinit(gpa);
+        r.names.deinit();
     }
 
     fn clearAppends(r: *Runner) void {
@@ -1291,8 +1353,12 @@ const Runner = struct {
     }
 
     fn writeFailed(r: *Runner, name: []const u8, items: usize, errno: ?LX.E) Halt {
+        return r.reportWrite(name, items, errno, false);
+    }
+
+    fn reportWrite(r: *Runner, name: []const u8, items: usize, errno: ?LX.E, flush: bool) Halt {
         r.status = 4;
-        r.observer.emit(.{ .write_error = .{ .name = name, .items = items, .errno = errno } });
+        r.observer.emit(.{ .write_error = .{ .name = name, .items = items, .errno = errno, .flush = flush } });
         return error.OutputFailed;
     }
 
@@ -1304,7 +1370,7 @@ const Runner = struct {
 
     fn flushOut(r: *Runner) Halt!void {
         try r.flushSink(&r.standard);
-        r.out.flush() catch return r.writeFailed("stdout", r.standard.items(), null);
+        r.out.flush() catch return r.reportWrite("stdout", r.standard.items(), null, true);
     }
 
     fn writeSink(r: *Runner, sink: *Sink, bytes: []const u8) Halt!void {
@@ -1324,11 +1390,13 @@ const Runner = struct {
 
     fn writeThrough(r: *Runner, sink: *Sink, bytes: []const u8, items: usize) Halt!void {
         if (sink.standard) {
-            r.out.writeAll(bytes) catch return r.writeFailed(sink.name, items, null);
-            r.out.flush() catch return r.writeFailed(sink.name, items, null);
+            // Output that never filled a buffer fails when it is flushed.
+            const flush = r.options.unbuffered or sink.first_large == null;
+            r.out.writeAll(bytes) catch return r.reportWrite(sink.name, items, null, flush);
+            r.out.flush() catch return r.reportWrite(sink.name, items, null, flush);
         } else {
             const errno: ?LX.E = if (sink.fd) |fd| sys.writeAllFd(fd, bytes) else .BADF;
-            if (errno) |e| return r.writeFailed(sink.name, items, e);
+            if (errno) |e| return r.reportWrite(sink.name, items, e, r.options.unbuffered or sink.first_large == null);
         }
     }
 
@@ -1405,12 +1473,19 @@ const Runner = struct {
 
     /// Make sure `stream` has unread bytes; false at its end.
     fn fill(r: *Runner, s: *Stream) Halt!bool {
+        return r.fillOr(s, false);
+    }
+
+    /// With `peeking`, a file that cannot be read counts as ended: looking
+    /// for the last line must not fail on a directory after it.
+    fn fillOr(r: *Runner, s: *Stream, peeking: bool) Halt!bool {
         if (s.start < s.end) return true;
         if (s.eof) return false;
         if (s.buf.len == 0) s.buf = try r.gpa.alloc(u8, if (r.options.unbuffered) 1 else 65536);
         if (s.live) try r.flushOut();
         var errno: LX.E = .SUCCESS;
         const n = sys.readFd(s.fd, s.buf, &errno) orelse {
+            if (peeking) return false;
             // Lines already written come out before the message.
             try r.flushOut();
             return r.fatal(4, .{ .read_error = .{ .name = s.name, .errno = errno } });
@@ -1439,20 +1514,22 @@ const Runner = struct {
         return if (any) false else null;
     }
 
-    fn openInput(r: *Runner, input: Input) ?Stream {
+    fn openInput(r: *Runner, input: Input) Halt!?Stream {
         const name = input.name orelse switch (input.source) {
             .path => |path| path,
             .file => "-",
         };
         switch (input.source) {
-            .path => |path| {
+            .path => |given| {
                 var errno: LX.E = .SUCCESS;
+                const path = if (r.options.follow) try r.follow(given) else given;
+                const shown = if (r.options.follow) path else name;
                 const fd = sys.openFd(path, sys.O.RDONLY, 0, &errno) orelse {
                     r.status = 2;
                     r.observer.emit(.{ .cant_read = .{ .name = name, .errno = errno } });
                     return null;
                 };
-                return .{ .fd = fd, .owned = true, .live = isLive(fd), .name = name, .debug_name = name };
+                return .{ .fd = fd, .owned = true, .live = isLive(fd), .name = shown, .debug_name = shown };
             },
             .file => |file| {
                 const standard = std.mem.eql(u8, name, "-");
@@ -1461,16 +1538,42 @@ const Runner = struct {
         }
     }
 
+    /// The file at the end of the chain of symbolic links starting at `path`,
+    /// for --follow-symlinks. A link or name that cannot be read is fatal.
+    fn follow(r: *Runner, path: []const u8) Halt![]const u8 {
+        const a = r.names.allocator();
+        var current = path;
+        for (0..40) |_| {
+            var errno: LX.E = .SUCCESS;
+            var buf: [4096]u8 = undefined;
+            const st = sys.fileStat(current, false, &errno) orelse
+                return r.fatal(4, .{ .readlink_failed = .{ .name = current, .errno = errno } });
+            if (!st.isLink()) return current;
+            const n = sys.readlinkPath(current, &buf, &errno) orelse
+                return r.fatal(4, .{ .readlink_failed = .{ .name = current, .errno = errno } });
+            const target = buf[0..n];
+            current = if (std.fs.path.isAbsolute(target) or winpath.lastSep(current) == null)
+                try a.dupe(u8, target)
+            else
+                try std.mem.concat(a, u8, &.{ directoryOf(current), target });
+        }
+        return r.fatal(4, .{ .readlink_failed = .{ .name = path, .errno = .LOOP, .follow = true } });
+    }
+
     /// Whether another line follows, moving on to further files to find out.
     fn more(r: *Runner) Halt!bool {
+        return r.moreOr(false);
+    }
+
+    fn moreOr(r: *Runner, peeking: bool) Halt!bool {
         while (true) {
             if (r.stream) |*s| {
-                if (try r.fill(s)) return true;
+                if (try r.fillOr(s, peeking and s.owned)) return true;
                 s.deinit(r.gpa);
                 r.stream = null;
             }
             if (r.group_next >= r.group.len) return false;
-            r.stream = r.openInput(r.group[r.group_next]);
+            r.stream = try r.openInput(r.group[r.group_next]);
             r.group_next += 1;
         }
     }
@@ -1603,7 +1706,7 @@ const Runner = struct {
             .none, .plus, .multiple => false,
             .line => |n| r.line == n,
             .step => |s| r.line >= s.first and (r.line - s.first) % s.step == 0,
-            .last => !try r.more(),
+            .last => !try r.moreOr(true),
             .regex => |ref| try r.find(try r.resolve(ref), r.pattern.text.items, 0) != null,
         };
     }
@@ -1762,7 +1865,9 @@ const Runner = struct {
         // What we wrote so far comes before what the command writes.
         try r.flushOut();
         const io = r.env.io;
-        var child = std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", command }, .stdout = .pipe }) catch
+        // The last word is the shell's $0, so its messages begin "sh:" as
+        // with popen(3).
+        var child = std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", command, "sh" }, .stdout = .pipe }) catch
             return r.fatal(4, .subprocess_failed);
         errdefer child.kill(io);
         var buf: [4096]u8 = undefined;
@@ -1944,7 +2049,9 @@ const Runner = struct {
                     r.setStatus(cmd);
                     return .quit;
                 },
-                'r' => try r.appends.append(r.gpa, .{ .file = cmd.text }),
+                'r' => if (cmd.before) {
+                    try r.copyFile(cmd.text);
+                } else try r.appends.append(r.gpa, .{ .file = cmd.text }),
                 'R' => try r.queueLine(cmd.text),
                 's' => {
                     try r.substitute(cmd.subst.?);
@@ -2027,9 +2134,10 @@ const Runner = struct {
                 return false;
             },
         };
+        const followed = if (r.options.follow) try r.follow(given) else given;
         const name = input.name orelse given;
         var errno: LX.E = .SUCCESS;
-        const fd = sys.openFd(given, sys.O.RDONLY, 0, &errno) orelse {
+        const fd = sys.openFd(followed, sys.O.RDONLY, 0, &errno) orelse {
             r.status = 2;
             r.observer.emit(.{ .cant_read = .{ .name = name, .errno = errno } });
             return false;
@@ -2049,7 +2157,7 @@ const Runner = struct {
         var arena_state: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-        const path = if (r.options.follow) try followLinks(arena, given) else given;
+        const path = followed;
 
         var temp_path: []const u8 = undefined;
         var attempts: usize = 0;
@@ -2314,26 +2422,6 @@ fn backupName(a: Allocator, path: []const u8, suffix: []const u8) Allocator.Erro
     return std.mem.concat(a, u8, &.{ path[0 .. path.len - base.len], name });
 }
 
-/// The file at the end of the chain of symbolic links starting at `path`.
-fn followLinks(a: Allocator, path: []const u8) Allocator.Error![]const u8 {
-    var current = path;
-    // The caller has opened the path, so the chain ends; the bound covers
-    // one that is changed under us.
-    for (0..40) |_| {
-        var errno: LX.E = .SUCCESS;
-        const st = sys.fileStat(current, false, &errno) orelse break;
-        if (!st.isLink()) break;
-        var buf: [4096]u8 = undefined;
-        const n = sys.readlinkPath(current, &buf, &errno) orelse break;
-        const target = buf[0..n];
-        current = if (std.fs.path.isAbsolute(target) or winpath.lastSep(current) == null)
-            try a.dupe(u8, target)
-        else
-            try std.mem.concat(a, u8, &.{ directoryOf(current), target });
-    }
-    return current;
-}
-
 /// Execute `program` over `inputs` (never empty: pass standard input as an
 /// `Input` with a file source and no name or "-") writing to `out`. The
 /// runtime parts of `options` (quiet, separate, in_place, suffix, line_len,
@@ -2348,6 +2436,7 @@ pub fn run(env: Env, program: *Program, options: Options, inputs: []const Input,
         .st = st,
         .out = out,
         .observer = observer,
+        .names = .init(env.gpa),
         .quiet = options.quiet or st.quiet,
         .delim = if (options.null_data) 0 else '\n',
     };

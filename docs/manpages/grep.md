@@ -451,6 +451,8 @@ Diagnostics are clearer than GNU's where GNU is silent or uninformative (decisio
 - `--decompress` problems: damaged data and unsupported formats are named.
 - An invalid `--bool` query, `--type` name or `--sort` key says what is wrong; GNU has no such options.
 
+One limit: with `-i` in a UTF-8 locale and a list of more than 1000 plain strings, ASCII `i` and `s` do not match the dotless i (U+0131) and the long s (U+017F); GNU matches them.
+
 # OPTION REFERENCE
 
 Every option as `grep --help` lists it, with its long names. Descriptions follow the built-in help.

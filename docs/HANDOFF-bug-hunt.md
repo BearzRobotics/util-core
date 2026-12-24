@@ -71,11 +71,9 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
 
 - timeout leaves a signal that was ignored ignored in the command; GNU's
   handlers make exec reset it.
-- `grep '[&&]'` fails in the C locale (also with regex-zig 0.4.0); GNU accepts.
 - Not in the audit, seen under `ulimit -v`: `paste` buffers one whole line per
   file where GNU streams it, so `paste /dev/zero /dev/zero` ends in `memory
-  exhausted`; `grep -a a /dev/zero` was still running after 8 s where GNU had
-  said "memory exhausted".
+  exhausted`.
 - `date -d @9223372036854775807` prints a nine-digit-plus year; GNU says
   "time ... is out of range" (also for huge relative times).
 - Invalid TZ rule fields show "UTC"

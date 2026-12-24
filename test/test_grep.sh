@@ -471,4 +471,55 @@ for pattern in 'a{}' 'a{,}' 'a{1,2,3}' 'a{x}'; do
     CMP_STDIN="$TEST_TMP/bre" run_cmp "extended $pattern" -E "$pattern"
 done
 
+# GNU differential audit (issues #4 H3 and #5).
+printf 'a\n*\na*\nac\nbc\n{2}\n{a\n+\n^x\na]\n{}\n' > "$TEST_TMP/a5"
+g5() { CMP_STDIN="$TEST_TMP/a5" run_cmp "audit: $*" "$@"; }
+for pattern in '\b*' '\b\{2\}' '\b\{' 'a\b*' 'a\b\+' '\b\+' '\b^*' '^^' '\(\{' 'a\b\{' 'a[' '+[' '\1' '\{.[a'; do
+    g5 -e "$pattern"
+    g5 -o -e "$pattern"
+done
+for pattern in '{,}a' '{2}c|{2}a' '^*a' '{' '{a' '{}' '|[]a]\>\]' '\b+a' '$*' '+?a' '?*a' '{,}{2}' '+[' '(*)' '^+' 'a^*'; do
+    g5 -E -e "$pattern"
+    g5 -E -o -e "$pattern"
+    g5 -E -n -e "$pattern"
+done
+
+# -l/-L over -c, directories, context after a binary file, -T, -f line numbers.
+printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > "$TEST_TMP/f"
+printf 'a\0b\n' > "$TEST_TMP/bin"
+printf 'ok\na[\n' > "$TEST_TMP/pbad"
+mkdir "$TEST_TMP/gd"
+(cd "$TEST_TMP" && echo x > gw)
+for args in '-c -l a f gw' '-c -L a f gw' '-l -c zzz f' '-l -Z -c a f gw' '-c a gd f' '-L a gd f' '-c -v a gd' \
+    '-c --include=x a gd f' '-A1 a bin f' '-1 a bin f' '-A1 -I a f bin f' '-T -n a f' '-T -nb a f gw' '-f pbad f' \
+    '-e ok -e a[ f' '-E -f pbad f'; do
+    g=$(cd "$TEST_TMP" && LC_ALL=C /usr/bin/grep $args 2>&1; echo "status $?")
+    u=$(cd "$TEST_TMP" && LC_ALL=C "$BIN_DIR/grep" $args 2>&1; echo "status $?")
+    if [ "$(printf %s "$g" | sed 's/^[^ :]*grep: /grep: /')" = "$(printf %s "$u" | sed 's/^[^ :]*grep: /grep: /')" ]; then
+        PASS=$((PASS + 1)); echo "PASS audit: $args"
+    else FAIL=$((FAIL + 1)); echo "FAIL audit: $args: $u"; fi
+done
+for opts in -n -b -nb -nH; do
+    CMP_STDIN="$TEST_TMP/f" run_cmp "audit: -T $opts on a pipe or file" -T $opts an
+done
+# Ignoring case goes by the capital letter.
+printf 'ς ſ ı İ K Å ẞ µ ϴ Σ S I k å ß μ θ\n' > "$TEST_TMP/u"
+for pattern in s i k σ Σ ς ſ ı å ß ẞ µ '[s]' '[iſ]' '[[:lower:]]' '[^ς]' '[α-ω]'; do
+    for how in -e -Ee; do
+        g=$(LC_ALL=C.UTF-8 /usr/bin/grep -o -i $how "$pattern" "$TEST_TMP/u"; echo "status $?")
+        u=$(LC_ALL=C.UTF-8 "$BIN_DIR/grep" -o -i $how "$pattern" "$TEST_TMP/u"; echo "status $?")
+        if [ "$g" = "$u" ]; then PASS=$((PASS + 1)); echo "PASS audit: -i $how $pattern"
+        else FAIL=$((FAIL + 1)); echo "FAIL audit: -i $how $pattern: $u"; fi
+    done
+done
+
+
+printf '&\n~\n-\n+\na\nb\n9\n^\n%%\n' > "$TEST_TMP/br"
+# Bracket expressions: doubled '&', '~' and '-' are not set operators, and a
+# '-' after a range or class is refused.
+for pattern in '[&&]' '[~~]' '[--a]' '[+--]' '[---]' '[-&&-]' '[%--]' '[a-z-9]' '[a-z--]' '[[:digit:]-z]' '[[=a=]-z]' '[a-z-]'; do
+    CMP_STDIN="$TEST_TMP/br" run_cmp "audit: bracket $pattern" -e "$pattern"
+    CMP_STDIN="$TEST_TMP/br" run_cmp "audit: -E bracket $pattern" -E -e "$pattern"
+done
+
 cd /; print_summary

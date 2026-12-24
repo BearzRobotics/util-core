@@ -19,7 +19,13 @@ fn usage(ctx: cli.Context, to_stderr: bool, status: u8) u8 {
     defer ctx.gpa.free(text);
     if (to_stderr) {
         _ = sys.writeAllFd(std.Io.File.stderr().handle, text);
-    } else if (!cli.writeStdout(ctx.io, text)) return 4;
+    } else {
+        var w = Io.File.stdout().writerStreaming(ctx.io, &.{});
+        w.interface.writeAll(text) catch {
+            cli.warn(ctx, "couldn't flush stdout: {s}", .{cli.errText(w.err orelse error.WriteFailed)});
+            return 4;
+        };
+    }
     return status;
 }
 
@@ -108,9 +114,10 @@ pub fn main(ctx: cli.Context) u8 {
                 }
                 if (fd != std.Io.File.stdin().handle) _ = sys.closeFd(fd);
                 var text = data.items;
-                if (text.len > 0 and text[text.len - 1] == '\n') text = text[0 .. text.len - 1];
+                const newline = text.len > 0 and text[text.len - 1] == '\n';
+                if (newline) text = text[0 .. text.len - 1];
                 n_e += 1;
-                chunks.append(arena, .{ .text = text, .is_file = true, .name = name, .index = n_e }) catch return 4;
+                chunks.append(arena, .{ .text = text, .is_file = true, .name = name, .index = n_e, .newline = newline }) catch return 4;
             },
             1100 => opts.debug = true,
             1101 => opts.posix = true,
@@ -214,15 +221,20 @@ fn report(context: ?*anyopaque, ev: sed.Event) void {
         .subprocess_failed => cli.warn(ctx, "error in subprocess", .{}),
         .read_error => |e| cli.warn(ctx, "read error on {s}: {s}", .{ e.name, sys.errnoText(e.errno) }),
         .write_error => |e| {
-            if (e.errno) |no| {
-                cli.warn(ctx, "couldn't write {d} item{s} to {s}: {s}", .{ e.items, plural(e.items), e.name, sys.errnoText(no) });
-            } else {
+            const reason = if (e.errno) |no| sys.errnoText(no) else reason: {
                 // The error belongs to a writer we gave the library.
                 const w = if (std.mem.eql(u8, e.name, "stdout")) st.stdout else st.stderr;
-                const werr = w.err orelse error.WriteFailed;
-                cli.warn(ctx, "couldn't write {d} item{s} to {s}: {s}", .{ e.items, plural(e.items), e.name, cli.errText(werr) });
-            }
+                break :reason cli.errText(w.err orelse error.WriteFailed);
+            };
+            // A closed descriptor shows when it is closed, the rest when
+            // flushed; a piece too large to be buffered when written.
+            if (std.mem.eql(u8, reason, "Bad file descriptor")) {
+                cli.warn(ctx, "couldn't close {s}: {s}", .{ e.name, reason });
+            } else if (e.flush) {
+                cli.warn(ctx, "couldn't flush {s}: {s}", .{ e.name, reason });
+            } else cli.warn(ctx, "couldn't write {d} item{s} to {s}: {s}", .{ e.items, plural(e.items), e.name, reason });
         },
+        .readlink_failed => |e| cli.warn(ctx, "couldn't {s} {s}: {s}", .{ if (e.follow) "follow symlink" else "readlink", e.name, sys.errnoText(e.errno) }),
         .temp_open_failed => |e| cli.warn(ctx, "couldn't open temporary file {s}: {s}", .{ e.path, sys.errnoText(e.errno) }),
         .rename_failed => |e| cli.warn(ctx, "cannot rename {s}: {s}", .{ e.name, sys.errnoText(e.errno) }),
         .group_not_kept => |e| cli.warn(ctx, "warning: {s}: could not keep the group ({s}); the new group gets only the permissions of others", .{ e.name, sys.errnoText(e.errno) }),

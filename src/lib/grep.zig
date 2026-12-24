@@ -305,6 +305,8 @@ pub const CompileError = struct {
     /// regex-zig's explanation and its position in the pattern (-P).
     detail: []const u8 = "",
     offset: usize = 0,
+    /// Which line of the pattern list it was, from 0 (`compile` only).
+    line: usize = 0,
 
     pub const Kind = enum {
         /// Invalid regular expression syntax; use `posixre.diagnoseGrep`.
@@ -461,9 +463,14 @@ const Table = struct {
 /// only then: in a UTF-8 locale that of -w is long.
 const Staged = struct {
     pattern: []const u8,
+    /// Which line of the pattern list.
+    line: usize = 0,
     /// The translation without the -w / -x wrapping.
     body: []const u8,
     flags: posixre.Flags = .{},
+    /// Where matches are shown from another reading of the pattern than the
+    /// one lines are selected by; null there means none are shown.
+    shown: ?[]const u8 = null,
 };
 
 /// One compiled pattern with its search state.
@@ -473,8 +480,15 @@ const Pat = struct {
     finder: posixre.Finder,
     /// The byte-wise fallback of -P was not needed.
     native: bool = false,
+    /// For -o and colour, where those read the pattern differently.
+    shown: ?struct { re: regex.Regex, finder: posixre.Finder } = null,
+    hidden: bool = false,
 
     fn destroy(p: *Pat, gpa: Allocator) void {
+        if (p.shown) |*x| {
+            x.finder.deinit();
+            x.re.deinit(gpa);
+        }
         p.finder.deinit();
         if (p.longest) |*l| l.deinit(gpa);
         p.re.deinit(gpa);
@@ -514,6 +528,15 @@ fn wrapping(arena: Allocator, o: Options) Allocator.Error!Wrap {
     try unicode.appendSetRegex(arena, &after, &set);
     try after.append(arena, ')');
     return .{ .before = before.items, .after = after.items };
+}
+
+fn compiles(gpa: Allocator, body: []const u8) Allocator.Error!bool {
+    var re = regex.Regex.compile(gpa, body, .{ .limits = posixre.big_limits }, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    re.deinit(gpa);
+    return true;
 }
 
 /// Where the bracket expression opened at `i` ends (past its `]`), in a Perl
@@ -616,7 +639,7 @@ fn fixedSource(arena: Allocator, p: []const u8, o: Options) Allocator.Error![]u8
     var i: usize = 0;
     while (i < p.len) {
         const c = p[i];
-        if (c >= 0x80 and o.utf8 and o.icase) {
+        if ((c >= 0x80 or unicode.hasWideCase(c)) and o.utf8 and o.icase) {
             const d = unicode.decode(p, i);
             if (d.valid) {
                 try posixre.utf8Literal(arena, &out, d.cp, true);
@@ -637,9 +660,15 @@ fn fixedSource(arena: Allocator, p: []const u8, o: Options) Allocator.Error![]u8
     return out.items;
 }
 
+/// Above this many patterns, -i looks for ASCII letters in their two ASCII
+/// cases only: trying U+0131 and U+017F as well would cost too much.
+const max_wide_patterns = 1000;
+
 /// The pattern means exactly its own bytes (ASCII case aside).
-fn isPlain(p: []const u8, o: Options) bool {
-    if (o.icase and o.utf8) for (p) |c| if (c >= 0x80) return false;
+fn isPlain(p: []const u8, o: Options, patterns: usize) bool {
+    if (o.icase and o.utf8) for (p) |c| {
+        if (c >= 0x80 or (patterns <= max_wide_patterns and unicode.hasWideCase(c))) return false;
+    };
     const special = switch (o.syntax) {
         .fixed => return true,
         .basic => ".[*^$\\",
@@ -745,6 +774,8 @@ pub const Matcher = struct {
     /// Every pattern is a fixed string, so match positions come from
     /// `table` too.
     literal_only: bool = false,
+    /// Some pattern has a `shown` of its own.
+    two_readings: bool = false,
     wrap: Wrap = .{},
     /// How a doubtful pre-filter has been doing: hits, and bytes passed over.
     scan_hits: u32 = 0,
@@ -778,18 +809,31 @@ pub const Matcher = struct {
         const arena = m.arena.?.allocator();
         const o = m.options;
         var it = std.mem.splitScalar(u8, keys, '\n');
-        while (it.next()) |pattern| {
-            var st: Staged = .{ .pattern = pattern, .body = pattern };
+        var line: usize = 0;
+        while (it.next()) |pattern| : (line += 1) {
+            var st: Staged = .{ .pattern = pattern, .body = pattern, .line = line };
             switch (o.syntax) {
                 .basic, .extended => {
                     const ere = o.syntax == .extended;
-                    diag.* = .{ .pattern = pattern, .extended = ere };
+                    diag.* = .{ .pattern = pattern, .extended = ere, .line = line };
                     st.body = try posixre.translateFlags(arena, pattern, ere, .{ .utf8 = o.utf8, .icase = o.icase, .lenient_brace = true }, &st.flags);
                     if (posixre.bareClass(pattern)) {
                         diag.kind = .bare_class;
                         return error.BadPattern;
                     }
-                    if (st.flags.leading_op != 0) observer.emit(.{ .leading_operator = st.flags.leading_op });
+                    // No warnings about a pattern that is about to be refused.
+                    if (st.flags.leading_op != 0 and try compiles(m.gpa, st.body)) {
+                        observer.emit(.{ .leading_operator = st.flags.leading_op });
+                        for (st.flags.more_ops) |op| if (op != 0) observer.emit(.{ .leading_operator = op });
+                    }
+                    if (st.flags.reads_twice) {
+                        m.two_readings = true;
+                        var other: posixre.Flags = .{};
+                        st.shown = posixre.translateFlags(arena, pattern, ere, .{ .utf8 = o.utf8, .icase = o.icase, .lenient_brace = true, .glibc_brace = true }, &other) catch |e| switch (e) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            error.BadPattern => null,
+                        };
+                    }
                 },
                 .fixed => st.body = try fixedSource(arena, pattern, o),
                 .perl => if (o.utf8) {
@@ -863,7 +907,7 @@ pub const Matcher = struct {
         } catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                diag.* = .{ .pattern = st.pattern, .extended = o.syntax == .extended };
+                diag.* = .{ .pattern = st.pattern, .extended = o.syntax == .extended, .line = st.line };
                 if (perl) {
                     diag.kind = .invalid_perl;
                     diag.detail = d.message;
@@ -884,6 +928,16 @@ pub const Matcher = struct {
         p.* = .{ .re = re, .longest = longest, .finder = undefined, .native = native };
         p.finder = try posixre.Finder.initParts(gpa, &p.re, if (p.longest) |*l| l else null);
         errdefer p.finder.deinit();
+        if (st.flags.reads_twice) {
+            p.hidden = true;
+            if (st.shown) |body| {
+                const other = try std.mem.concat(temp, u8, &.{ dot_all, m.wrap.before, body, m.wrap.after });
+                if (regex.Regex.compile(gpa, other, .{ .ignore_case = o.icase, .limits = posixre.big_limits }, null)) |r| {
+                    p.shown = .{ .re = r, .finder = undefined };
+                    p.shown.?.finder = try posixre.Finder.initParts(gpa, &p.shown.?.re, null);
+                } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+            }
+        }
         try m.pats.append(gpa, p);
     }
 
@@ -896,7 +950,7 @@ pub const Matcher = struct {
 
     fn plainLiterals(m: *const Matcher) bool {
         for (m.staged.items) |st| {
-            if (st.pattern.len == 0 or !isPlain(st.pattern, m.options)) return false;
+            if (st.pattern.len == 0 or !isPlain(st.pattern, m.options, m.staged.items.len)) return false;
         }
         return true;
     }
@@ -1345,7 +1399,8 @@ pub const Matcher = struct {
     }
 
     fn findOne(m: *Matcher, p: *Pat, line: []const u8, from: usize) ?regex.Match {
-        return p.finder.find(line, from) catch {
+        const finder = if (p.shown) |*x| &x.finder else if (p.hidden) return null else &p.finder;
+        return finder.find(line, from) catch {
             m.limit_hits += 1;
             return null;
         };
@@ -1360,11 +1415,11 @@ pub const Matcher = struct {
             return best;
         }
         // One literal is found faster by itself than through the table.
-        if (m.lit_decides) switch (m.lit_mode) {
+        if (m.lit_decides and !m.two_readings) switch (m.lit_mode) {
             .none, .word, .line => return m.litFind(line, from),
             .start, .end, .both => {},
         };
-        if (m.literal_only) return m.table.find(line, from, m.mode(), m.utf8);
+        if (m.literal_only and !m.two_readings) return m.table.find(line, from, m.mode(), m.utf8);
         if (!m.ensure()) return null;
         for (m.pats.items) |p| {
             const found = m.findOne(p, line, from) orelse continue;
@@ -2108,6 +2163,8 @@ const Searching = struct {
                     s.observer.emit(.{ .binary_matches = f.name });
                     f.undecodable = false;
                     f.done = true;
+                    // The next file's context is set off from this one.
+                    s.any_printed = true;
                     return;
                 }
                 try s.beforeContext(f, start);
@@ -2213,7 +2270,7 @@ const Searching = struct {
             try s.makeRoom(f, &len, &kept);
             var err: LX.E = .SUCCESS;
             const n = source.read(s.buf[len..][0..read_size], &err) orelse {
-                s.observer.emit(.{ .read_error = .{ .name = f.name, .errno = err } });
+                try s.warn(.{ .read_error = .{ .name = f.name, .errno = err } });
                 s.result.errors = true;
                 return;
             };
@@ -2257,7 +2314,7 @@ const Searching = struct {
         if (s.m.limitHits() != hits) {
             var total = s.lineNumber(f, f.pos) - 1;
             if (f.pos > 0 and s.buf[f.pos - 1] != s.eol) total += 1;
-            s.observer.emit(.{ .search_limit = .{ .name = f.name, .line = total } });
+            try s.warn(.{ .search_limit = .{ .name = f.name, .line = total } });
             s.result.errors = true;
         }
         const t = &s.totals;
@@ -2273,7 +2330,8 @@ const Searching = struct {
                 try s.jsonEnd(f, bytes, ns);
             }
         } else {
-            if (o.count and !s.quiet) {
+            // -l and -L say which files, and no more.
+            if (o.count and o.list == .none and !s.quiet) {
                 if (f.show_name) try s.nameAndSeparator(f, ':');
                 try s.print("{d}\n", .{f.count});
             }
@@ -2296,8 +2354,8 @@ const Searching = struct {
 
     // ---------------------------------------------------------------- files
 
-    fn readError(s: *Searching, name: []const u8, errno: LX.E) void {
-        s.observer.emit(.{ .read_error = .{ .name = name, .errno = errno } });
+    fn readError(s: *Searching, name: []const u8, errno: LX.E) RunError!void {
+        try s.warn(.{ .read_error = .{ .name = name, .errno = errno } });
         s.result.errors = true;
     }
 
@@ -2305,11 +2363,12 @@ const Searching = struct {
     fn searchFd(s: *Searching, name: []const u8, fd: sys.Handle, st: ?sys.FileStat, show_name: bool, stdin: bool) RunError!void {
         const o = &s.o;
         var f: FileState = .{ .name = name, .show_name = o.with_filename orelse show_name };
-        if (o.initial_tab) f.width = if (st) |v| if (v.isReg()) digits(@intCast(v.size)) else 20 else 20;
+        // As wide as the file's size, or as the largest offset there can be.
+        if (o.initial_tab) f.width = if (st) |v| if (v.isReg()) digits(@intCast(v.size)) else 19 else 19;
         // Writing into what is being read could go on for ever.
         if (!stdin and !s.quiet and !o.count and !o.count_matches and o.list == .none and o.max_count > 1) {
             if (st) |in| if (s.out_stat) |out| if (in.isReg() and sys.isSameFile(in, out)) {
-                s.observer.emit(.{ .input_is_output = name });
+                try s.warn(.{ .input_is_output = name });
                 s.result.errors = true;
                 return;
             };
@@ -2339,7 +2398,7 @@ const Searching = struct {
         defer data.deinit(gpa);
         try data.appendSlice(gpa, head[0..have]);
         if (format == .none or format == .bzip2) {
-            if (format == .bzip2) s.observer.emit(.{ .unsupported_compression = .{ .name = f.name, .format = "bzip2" } });
+            if (format == .bzip2) try s.warn(.{ .unsupported_compression = .{ .name = f.name, .format = "bzip2" } });
             // What was read to look at goes first.
             if (sys.seekFd(fd, 0, 0, &err) == null) return s.readError(f.name, err);
             var source: Source = .{ .fd = fd };
@@ -2379,12 +2438,12 @@ const Searching = struct {
             trailing = u.trailing;
         }
         if (damaged) {
-            s.observer.emit(.{ .decompress_failed = f.name });
+            try s.warn(.{ .decompress_failed = f.name });
             s.result.errors = true;
             return;
         }
         if (trailing) {
-            s.observer.emit(.{ .decompress_trailing = f.name });
+            try s.warn(.{ .decompress_trailing = f.name });
             s.result.errors = true;
         }
         var source: Source = .{ .memory = decoded.items };
@@ -2439,9 +2498,32 @@ const Searching = struct {
         return true;
     }
 
-    fn isDirectory(s: *Searching, name: []const u8) void {
-        s.observer.emit(.{ .is_directory = name });
+    fn isDirectory(s: *Searching, name: []const u8) RunError!void {
+        try s.warn(.{ .is_directory = name });
         s.result.errors = true;
+    }
+
+    /// A directory named as a file still counts, as one with no lines, for
+    /// -c and -L.
+    fn emptyDirectory(s: *Searching, name: []const u8, show_name: bool) RunError!void {
+        const o = &s.o;
+        if (s.quiet or o.json) return;
+        var f: FileState = .{ .name = name, .show_name = o.with_filename orelse show_name };
+        if (o.count and o.list == .none) {
+            if (f.show_name) try s.nameAndSeparator(&f, ':');
+            try s.put("0\n");
+        }
+        if (o.list == .nonmatching) {
+            try s.putName(&f);
+            try s.put(if (o.null_after_name) "\x00" else "\n");
+        }
+        try s.lineWritten();
+    }
+
+    /// What was found before a message comes out before it.
+    fn warn(s: *Searching, ev: Event) RunError!void {
+        try s.flush();
+        s.observer.emit(ev);
     }
 
     fn operand(s: *Searching, path: []const u8, many: bool) RunError!void {
@@ -2462,7 +2544,8 @@ const Searching = struct {
                 if (!(o.implicit_dot and std.mem.eql(u8, path, "."))) try shown.appendSlice(s.gpa, path);
                 return s.directory(null, path, &shown, true, seen, null);
             }
-            return s.isDirectory(path);
+            try s.isDirectory(path);
+            return s.emptyDirectory(path, many);
         } else {
             if (!seen.isReg() and o.devices == .skip) return;
             if (s.excluded(path, true)) return;
@@ -2470,7 +2553,10 @@ const Searching = struct {
         const fd = sys.openFd(path, sys.O.RDONLY | sys.O.NOCTTY | sys.O.CLOEXEC, 0, &err) orelse return s.readError(path, err);
         defer _ = sys.closeFd(fd);
         const st = sys.fstatFd(fd, &err);
-        if (st != null and st.?.isDir()) return s.isDirectory(path);
+        if (st != null and st.?.isDir()) {
+            try s.isDirectory(path);
+            return s.emptyDirectory(path, many);
+        }
         try s.searchFd(path, fd, st, many, false);
     }
 
@@ -2590,7 +2676,7 @@ const Searching = struct {
         var up = level.parent;
         while (up) |l| : (up = l.parent) {
             if (l.dev == level.dev and l.ino == level.ino) {
-                s.observer.emit(.{ .directory_loop = shown });
+                try s.warn(.{ .directory_loop = shown });
                 return;
             }
         }
@@ -2631,7 +2717,7 @@ const Searching = struct {
             // A file that --include turns down need not be examined.
             if (entry.dtype == LX.DT.REG and s.excluded(entry.name, false)) continue;
             var st = sys.fileStatAt(dirat.fdOf(&level), entry.name, false, &err) orelse {
-                s.readError(path.items, err);
+                try s.readError(path.items, err);
                 continue;
             };
             var through_link = false;
@@ -2640,7 +2726,7 @@ const Searching = struct {
                 st = sys.fileStatAt(dirat.fdOf(&level), entry.name, true, &err) orelse {
                     // Only -R minds a link that leads nowhere. What it would
                     // have been is unknown, so the file filters do not apply.
-                    if (o.deref_recursive and !s.hidden(entry.name) and !ignored(inner, path.items, false)) s.readError(path.items, err);
+                    if (o.deref_recursive and !s.hidden(entry.name) and !ignored(inner, path.items, false)) try s.readError(path.items, err);
                     continue;
                 };
                 if (st.isDir() and !o.deref_recursive) continue;
@@ -2657,7 +2743,7 @@ const Searching = struct {
             // into one meanwhile is not.
             const nonblock: u32 = if (st.isReg()) sys.O.NONBLOCK else 0;
             const fd = sys.openFdAt(dirat.fdOf(&level), entry.name, sys.O.RDONLY | sys.O.NOCTTY | sys.O.CLOEXEC | nonblock | nofollow, 0, &err) orelse {
-                s.readError(path.items, err);
+                try s.readError(path.items, err);
                 continue;
             };
             defer _ = sys.closeFd(fd);
@@ -2738,7 +2824,8 @@ pub fn run(env: Env, options: Options, matcher: *Matcher, inputs: []const Input,
                 const name = if (options.json) "<stdin>" else options.label;
                 if (st) |v| if (v.isDir()) {
                     if (options.directories == .skip) continue;
-                    s.isDirectory(options.label);
+                    try s.isDirectory(options.label);
+                    try s.emptyDirectory(name, inputs.len > 1);
                     continue;
                 };
                 try s.searchFd(name, file.handle, st, inputs.len > 1, true);
