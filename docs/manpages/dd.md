@@ -69,7 +69,7 @@ conv=CONVS
 : Combining two of ascii/ebcdic/ibm, block with unblock, lcase with ucase or excl with nocreat is an error (`cannot combine ...`).
 
 iflag=FLAGS, oflag=FLAGS
-: Comma-separated open/read flags for the input or output: **append** (output; add `conv=notrunc`), **direct** (bypass the cache; alignment is not handled by dd), **directory** (fail unless it is a directory), **dsync** and **sync** (synchronized I/O for data, or data plus metadata), **nonblock**, **noatime**, **noctty**, **nofollow** (do not follow a final symbolic link), **nocache** (accepted; the cache drop is not implemented), **fullblock** (**iflag** only: keep reading until a full ibs block or EOF, so pipes give exact blocks; for output it is an error), **count_bytes** (iflag: count is in bytes), **skip_bytes** (iflag: skip is in bytes), **seek_bytes** (oflag: seek is in bytes). `direct` with `nocache` is an error. Flags that need an open file apply to files named with `if=`/`of=`; for standard streams only fcntl flags are set. An unknown flag: `dd: invalid input flag: 'x'`.
+: Comma-separated open/read flags for the input or output: **append** (output; add `conv=notrunc`), **direct** (bypass the cache; a short last block is written without it), **directory** (fail unless it is a directory), **dsync** and **sync** (synchronized I/O for data, or data plus metadata), **nonblock**, **noatime**, **noctty**, **nofollow** (do not follow a final symbolic link), **nocache** (drop the file from the cache at the end; Linux only; with `count=0`, a pipe or terminal that cannot be told so is an error), **fullblock** (**iflag** only: keep reading until a full ibs block or EOF, so pipes give exact blocks; for output it is an error), **count_bytes** (iflag: count is in bytes), **skip_bytes** (iflag: skip is in bytes), **seek_bytes** (oflag: seek is in bytes). `direct` with `nocache` is an error. Flags that need an open file apply to files named with `if=`/`of=`; for standard streams only fcntl flags are set. An unknown flag: `dd: invalid input flag: 'x'`.
 
 status=LEVEL
 : **none** prints only errors; **noxfer** hides the final transfer statistics but keeps the record counts; **progress** adds a periodically refreshed line (at most once a second, between blocks) with bytes, elapsed time and speed. The default prints the records and the summary. The last LEVEL wins.
@@ -223,7 +223,6 @@ See docs/compatibility/dd.md for details.
 # LIMITATIONS
 
 - `status=progress` writes a line between blocks once at least a second has passed since the last one (as GNU does), so a shorter copy shows none, and none is written while a single read or write blocks.
-- O_DIRECT alignment and posix_fadvise (`nocache`) are not handled.
 - `iflag`/`oflag` flags that need an open file (`append`, `dsync`...) apply to files named with `if=`/`of=`; for standard streams only `fcntl` flags are set.
 
 

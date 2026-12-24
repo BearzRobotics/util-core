@@ -219,8 +219,6 @@ fn scanArgs(ctx: cli.Context, d: *dd.Job, args: []const []const u8) Bad!void {
     if (multipleBits(d.conv & (dd.C_LCASE | dd.C_UCASE))) return fatal(ctx, "cannot combine lcase and ucase");
     if (multipleBits(d.conv & (dd.C_EXCL | dd.C_NOCREAT))) return fatal(ctx, "cannot combine excl and nocreat");
     if (multipleBits(d.iflags & (dd.O_DIRECT | dd.O_NOCACHE)) or multipleBits(d.oflags & (dd.O_DIRECT | dd.O_NOCACHE))) return fatal(ctx, "cannot combine direct and nocache");
-    d.iflags &= ~dd.O_NOCACHE;
-    d.oflags &= ~dd.O_NOCACHE;
 }
 
 fn fatal(ctx: cli.Context, msg: []const u8) Bad {

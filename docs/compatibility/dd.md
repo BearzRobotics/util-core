@@ -33,7 +33,7 @@ None. Behaviour that is not GNU's is listed under "Known deviations and gaps".
 ## Known deviations and gaps
 
 - `status=progress`, as GNU dd does it: a line is written between blocks once at least a second has passed since the last one, so a copy shorter than that shows none, and none is written while a single read or write blocks.
-- O_DIRECT alignment and posix_fadvise (`nocache`) are not handled.
+- `nocache` drops the cached pages of the whole file once, at the end (GNU drops them as it goes); Linux only.
 - `iflag`/`oflag` flags that need an open file (`append`, `dsync`...) apply to files named with `if=`/`of=`; for standard streams only `fcntl` flags are set.
 
 ## Tests

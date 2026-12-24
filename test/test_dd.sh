@@ -204,4 +204,12 @@ else
     FAIL=$((FAIL + 1)); echo "FAIL empty copy reports 0.0 kB/s: $out"
 fi
 
+printf "\n[ nocache on what cannot be told so ]\n"
+for a in "iflag=nocache count=0" "oflag=nocache count=0" "iflag=nocache"; do
+    exp=$(echo | LC_ALL=C /usr/bin/dd $a status=noxfer 2>&1); r1=$?
+    act=$(echo | LC_ALL=C "$BIN_DIR/dd" $a status=noxfer 2>&1); r2=$?
+    if [ "$r1:$exp" = "$r2:$act" ]; then PASS=$((PASS + 1)); echo "PASS $a on a pipe"
+    else FAIL=$((FAIL + 1)); echo "FAIL $a on a pipe: GNU $r1 ours $r2: $act"; fi
+done
+
 cd /; print_summary

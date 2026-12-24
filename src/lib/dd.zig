@@ -858,6 +858,25 @@ pub const Job = struct {
         return .{ .status = result };
     }
 
+    /// "nocache": what was read or written need not stay cached. A file that
+    /// cannot be told so is reported only when nothing was to be copied
+    /// (count=0), as by GNU.
+    fn dropCaches(d: *Job) bool {
+        var ok = true;
+        const asked_only = d.max_records == 0 and d.max_bytes == 0;
+        for ([_]struct { flags: u32, fd: sys.Handle, name: []const u8 }{
+            .{ .flags = d.iflags, .fd = d.in_fd, .name = d.inputName() },
+            .{ .flags = d.oflags, .fd = d.out_fd, .name = d.outputName() },
+        }) |side| {
+            if (side.flags & O_NOCACHE == 0) continue;
+            if (sys.dropCache(side.fd)) |e| if (asked_only) {
+                d.diag("failed to discard cache for: {f}: {s}", .{ quote.quoteA(side.name), sys.errnoText(e) });
+                ok = false;
+            };
+        }
+        return ok;
+    }
+
     /// Give the output its full length when it ends in a hole.
     fn extendToFinalSeek(d: *Job) bool {
         if (!d.final_op_was_seek) return true;
@@ -959,6 +978,7 @@ pub fn run(d: *Job) u8 {
     var result = outcome.status;
     if (!d.extendToFinalSeek()) result = 1;
     if (!d.syncOutput()) result = 1;
+    if (!d.dropCaches()) result = 1;
 
     // A failed close can mean lost data: report it and claim nothing. When
     // the job was given up there is nothing left to claim.

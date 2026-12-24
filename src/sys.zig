@@ -1728,6 +1728,14 @@ pub fn filePosition(fd: Handle) ?u64 {
     return if (seekFd(fd, 0, 1, &e)) |p| @intCast(p) else null;
 }
 
+/// Ask the kernel to drop what it has cached of `fd` (posix_fadvise); the
+/// error, if it cannot. Nothing is done outside Linux.
+pub fn dropCache(fd: Handle) ?LX.E {
+    if (comptime !is_linux) return null;
+    const e = LX.errno(LX.fadvise(fd, 0, 0, LX.POSIX_FADV.DONTNEED));
+    return if (e == .SUCCESS) null else e;
+}
+
 /// statx(2) on an open descriptor.
 pub fn fstatFd(fd: Handle, err: *LX.E) ?FileStat {
     if (comptime !is_linux) return other.fstatFd(fd, err);
