@@ -15,13 +15,13 @@ const help_text = @embedFile("../help/pr.txt");
 
 fn parseNum(ctx: cli.Context, text: []const u8, min: i64, err: []const u8) ?i32 {
     const v = numparse.parseInt(i64, text, 10) catch |e| {
-        cli.warn(ctx, "{s}: {f}{s}", .{ err, cli.quoteC(text), if (e == error.Overflow) ": Value too large for defined data type" else "" });
+        cli.warn(ctx, "{s}: {f}{s}", .{ err, cli.quoteArg(ctx, text), if (e == error.Overflow) ": Value too large for defined data type" else "" });
         return null;
     };
     if (v < min or v > std.math.maxInt(i32)) {
         // xnumtoimax: below a positive minimum is ERANGE, anything else EOVERFLOW.
         const why: []const u8 = if (v < min and min > 0) ": Numerical result out of range" else ": Value too large for defined data type";
-        cli.warn(ctx, "{s}: {f}{s}", .{ err, cli.quoteC(text), why });
+        cli.warn(ctx, "{s}: {f}{s}", .{ err, cli.quoteArg(ctx, text), why });
         return null;
     }
     return @intCast(v);
@@ -30,7 +30,7 @@ fn parseNum(ctx: cli.Context, text: []const u8, min: i64, err: []const u8) ?i32 
 fn getoptarg(ctx: cli.Context, arg: []const u8, sw: u8, character: *u8, number: *i32) bool {
     var a = arg;
     if (a.len == 0) {
-        getopt.usageError(ctx, "'-{c}': Invalid argument: {f}", .{ sw, cli.quoteC(arg) });
+        getopt.usageError(ctx, "'-{c}': Invalid argument: {f}", .{ sw, cli.quoteArg(ctx, arg) });
         return false;
     }
     if (!std.ascii.isDigit(a[0])) {
@@ -40,7 +40,8 @@ fn getoptarg(ctx: cli.Context, arg: []const u8, sw: u8, character: *u8, number: 
     if (a.len > 0) {
         const v = numparse.parseInt(i64, a, 10) catch -1;
         if (v <= 0 or v > std.math.maxInt(i32)) {
-            getopt.usageError(ctx, "'-{c}' extra characters or invalid number in the argument: {f}", .{ sw, cli.quoteC(a) });
+            const large = if (numparse.parseInt(i64, a, 10)) |n| n > std.math.maxInt(i32) else |e| e == error.Overflow;
+            getopt.usageError(ctx, "'-{c}' extra characters or invalid number in the argument: {f}{s}", .{ sw, cli.quoteArg(ctx, a), if (large) ": Value too large for defined data type" else "" });
             return false;
         }
         number.* = @intCast(v);
@@ -63,12 +64,12 @@ fn firstLastPage(p: *pr.Options, ctx: cli.Context, pages: []const u8, option: []
         first = a[0];
     }
     if (overflow) {
-        cli.warn(ctx, "{s} argument {f} too large", .{ option, cli.quoteC(pages) });
+        cli.warn(ctx, "{s} argument '{s}' too large", .{ option, pages });
         return .fatal;
     }
     if (i == 0) {
         // No digits: xstrtoumax reports an invalid number.
-        cli.warn(ctx, "invalid {s} argument {f}", .{ option, cli.quoteC(pages) });
+        cli.warn(ctx, "invalid {s} argument '{s}'", .{ option, pages });
         return .fatal;
     }
     if (first == 0) return .not_pages;
@@ -84,16 +85,16 @@ fn firstLastPage(p: *pr.Options, ctx: cli.Context, pages: []const u8, option: []
             last = a[0];
         }
         if (overflow) {
-            cli.warn(ctx, "{s} argument {f} too large", .{ option, cli.quoteC(pages) });
+            cli.warn(ctx, "{s} argument '{s}' too large", .{ option, pages });
             return .fatal;
         }
         if (i == st) {
-            cli.warn(ctx, "invalid {s} argument {f}", .{ option, cli.quoteC(pages) });
+            cli.warn(ctx, "invalid {s} argument '{s}'", .{ option, pages });
             return .fatal;
         }
         if (last < first) return .not_pages;
         if (i < pages.len) {
-            cli.warn(ctx, "invalid suffix in {s} argument {f}", .{ option, cli.quoteC(pages) });
+            cli.warn(ctx, "invalid suffix in {s} argument '{s}'", .{ option, pages });
             return .fatal;
         }
     } else if (i < pages.len) return .not_pages;
@@ -175,7 +176,7 @@ pub fn main(ctx: cli.Context) u8 {
                     .ok => {},
                     .fatal => return 1,
                     .not_pages => {
-                        cli.warn(ctx, "invalid page range {f}", .{cli.quoteC(o.arg.?)});
+                        cli.warn(ctx, "invalid page range {f}", .{cli.quoteArg(ctx, o.arg.?)});
                         return 1;
                     },
                 }
@@ -311,8 +312,8 @@ fn report(context: ?*anyopaque, ev: pr.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .page_width_too_narrow => cli.warn(ctx.*, "page width too narrow", .{}),
-        .open_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
-        .read_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
+        .open_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
+        .read_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
         .start_page_exceeds => |e| cli.warn(ctx.*, "starting page number {d} exceeds page count {d}", .{ e.page, e.count }),
         .page_number_overflow => cli.warn(ctx.*, "page number overflow", .{}),
         .integer_overflow => cli.warn(ctx.*, "integer overflow", .{}),

@@ -5,6 +5,8 @@
 # status are compared.
 UTIL="shred"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 SETUP='printf "hello world\n" > a; head -c 10000 /dev/zero | tr "\0" x > big; : > empty; printf q > tiny; mkdir d; printf z > d/f; ln -s a lnk; chmod 400 ro 2>/dev/null; printf r > ro; chmod 400 ro; mkfifo ff; head -c 5000 /dev/zero | tr "\0" y > blk'
 mask() { sed -E 's/\(([0-9a-f]{6})\)/(PAT)/g; s#/[0-9]+ [0-9]+%#/N P%#' ; }

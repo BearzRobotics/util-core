@@ -41,7 +41,7 @@ None.
 - Following is done by polling, not inotify, so changes that happen and revert between two polls are not reported; GNU's inotify mode additionally says `has been replaced` instead of `has become inaccessible`/`has appeared` when a file that only just appeared is deleted and re-created.
 - -f is polling only (no inotify). FIFOs and character devices are followed; -f is ignored for pipes on standard input, as in the manual.
 - POSIX `-r` is not supported (GNU has none).
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 ## Tests
 

@@ -206,7 +206,7 @@ See docs/compatibility/seq.md for details.
 
 - Arithmetic is x87 long double on every platform, as GNU's is on x86; GNU built for another processor may round differently.
 - The `'` flag of `-f` groups digits and uses the locale's decimal point (Linux); otherwise numbers are written and read with `.`.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 # SEE ALSO
 

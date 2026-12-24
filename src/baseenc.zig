@@ -110,7 +110,7 @@ pub fn main(ctx: cli.Context, fixed: ?Kind) u8 {
         return 1;
     };
     if (files.items.len > 1) {
-        cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ files.items[1], ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, files.items[1]), ctx.name });
         return 1;
     }
     const name: []const u8 = if (files.items.len == 1) files.items[0] else "-";
@@ -134,7 +134,7 @@ pub fn main(ctx: cli.Context, fixed: ?Kind) u8 {
         .ok => {},
         .open_failed => |e| {
             // GNU opens a directory fine and reports the failed read.
-            if (e == error.IsDir) cli.warn(ctx, "read error: Is a directory", .{}) else cli.warn(ctx, "{f}: {s}", .{ cli.quote(name), cli.errText(e) });
+            if (e == error.IsDir) cli.warn(ctx, "read error: Is a directory", .{}) else cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, name), cli.errText(e) });
             return 1;
         },
         .read_failed => |e| {
@@ -164,7 +164,7 @@ fn parseWrap(ctx: cli.Context, text: []const u8) ?usize {
     return numparse.parseInt(usize, text, 10) catch |e| {
         // As in GNU, a width too large to count is no wrapping at all.
         if (e == error.Overflow and text[0] != '-') return 0;
-        cli.warn(ctx, "invalid wrap size: '{s}'", .{text});
+        cli.warn(ctx, "invalid wrap size: {f}", .{cli.quoteArg(ctx, text)});
         return null;
     };
 }

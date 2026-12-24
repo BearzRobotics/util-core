@@ -3,6 +3,8 @@
 # invocation"; POSIX.1-2024 tee.
 UTIL="tee"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 
 W="$(mktemp -d)"
 printf 'one\ntwo\nthree' > "$W/in"

@@ -44,6 +44,12 @@ test "quoted names in a UTF-8 locale" {
     }) |c| try std.testing.expectEqualStrings(c[1], try std.fmt.bufPrint(&buf, "{f}", .{Quoted{ .name = c[0], .utf8 = true }}));
 }
 
+test "quoted messages in a UTF-8 locale" {
+    var buf: [128]u8 = undefined;
+    const got = try std.fmt.bufPrint(&buf, "{f}", .{QuotedC{ .text = "a'\u{2019}b \u{e9}\x01\xff", .utf8 = true }});
+    try std.testing.expectEqualStrings("\u{2018}a'\\\u{2019}b \u{e9}\\001\\377\u{2019}", got);
+}
+
 test "visible names" {
     var buf: [128]u8 = undefined;
     const got = try std.fmt.bufPrint(&buf, "{f}", .{Visible{ .name = "a b\x1b]0;T\x07\n\x7f \xc3\xa9\xc2\x9b\x9b'" }});
@@ -187,29 +193,61 @@ pub fn quoteA(name: []const u8) Quoted {
 /// valid number": single-quoted with C escapes (\\ for a backslash, \' for a
 /// quote, \a \b \t \n \v \f \r, and three-digit octal for other control
 /// and non-ASCII bytes). Use with `{f}`.
+///
+/// In a UTF-8 locale (`utf8`) the marks are ‘ and ’, a printable character
+/// stays as it is, and it is the closing mark that gets a backslash.
 pub const QuotedC = struct {
     text: []const u8,
+    utf8: bool = false,
 
     pub fn format(q: QuotedC, w: *Io.Writer) Io.Writer.Error!void {
-        try w.writeByte('\'');
-        for (q.text) |c| switch (c) {
-            '\\' => try w.writeAll(if (backslash_is_separator) "\\" else "\\\\"),
-            '\'' => try w.writeAll("\\'"),
-            7 => try w.writeAll("\\a"),
-            8 => try w.writeAll("\\b"),
-            9 => try w.writeAll("\\t"),
-            10 => try w.writeAll("\\n"),
-            11 => try w.writeAll("\\v"),
-            12 => try w.writeAll("\\f"),
-            13 => try w.writeAll("\\r"),
-            else => if (c < 0x20 or c >= 0x7f) try w.print("\\{o:0>3}", .{c}) else try w.writeByte(c),
-        };
-        try w.writeByte('\'');
+        try w.writeAll(if (q.utf8) "\u{2018}" else "'");
+        var i: usize = 0;
+        while (i < q.text.len) : (i += 1) {
+            const c = q.text[i];
+            if (q.utf8 and c >= 0x80) {
+                const d = unicode.decode(q.text, i);
+                if (d.valid and unicode.isPrint(d.cp)) {
+                    if (d.cp == 0x2019) try w.writeByte('\\');
+                    try w.writeAll(q.text[i..][0..d.len]);
+                    i += d.len - 1;
+                    continue;
+                }
+            }
+            switch (c) {
+                '\\' => try w.writeAll(if (backslash_is_separator) "\\" else "\\\\"),
+                '\'' => try w.writeAll(if (q.utf8) "'" else "\\'"),
+                7 => try w.writeAll("\\a"),
+                8 => try w.writeAll("\\b"),
+                9 => try w.writeAll("\\t"),
+                10 => try w.writeAll("\\n"),
+                11 => try w.writeAll("\\v"),
+                12 => try w.writeAll("\\f"),
+                13 => try w.writeAll("\\r"),
+                else => if (c < 0x20 or c >= 0x7f) try w.print("\\{o:0>3}", .{c}) else try w.writeByte(c),
+            }
+        }
+        try w.writeAll(if (q.utf8) "\u{2019}" else "'");
     }
 };
 
 pub fn quoteC(text: []const u8) QuotedC {
     return .{ .text = text };
+}
+
+/// `text`, a fixed part of a message, with each 'word' in it between ‘ and ’
+/// as a UTF-8 locale shows it.
+pub fn curlyMarks(comptime text: []const u8) []const u8 {
+    @setEvalBranchQuota(text.len * 20 + 1000);
+    var out: []const u8 = "";
+    var open = false;
+    for (text) |c| {
+        if (c == '\'') {
+            out = out ++ if (open) "\u{2019}" else "\u{2018}";
+            open = !open;
+        } else out = out ++ [1]u8{c};
+    }
+    return out;
 }
 
 /// Append a file name as GNU find and locate write it to a terminal: every

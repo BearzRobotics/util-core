@@ -59,7 +59,7 @@ pub fn main(ctx: cli.Context) u8 {
         };
     }
     if (extra) |e| {
-        cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ e, ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, e), ctx.name });
         return 1;
     }
     const name = path orelse "-";

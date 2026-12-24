@@ -169,8 +169,19 @@ const ascii_to_ebcdic: [256]u8 = blk: {
 };
 
 pub const Job = struct {
+    fn qa(d: *const Job, name: []const u8) quote.Quoted {
+        return .{ .name = name, .always = true, .utf8 = d.utf8 };
+    }
+
+    fn qn(d: *const Job, name: []const u8) quote.Quoted {
+        return .{ .name = name, .utf8 = d.utf8 };
+    }
+
     env: common.Env,
     observer: Observer,
+
+    /// File names in diagnostics are shown for a UTF-8 locale.
+    utf8: bool = false,
 
     /// Descriptors the job reads from and writes to; it closes both when done.
     /// Standard input / output unless `input_file` / `output_file` is set.
@@ -430,7 +441,7 @@ pub const Job = struct {
         d.w_bytes += @intCast(n);
         d.oc = 0;
         if (n != d.obuf.len) {
-            d.diag("writing to {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(d.last_errno) });
+            d.diag("writing to {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(d.last_errno) });
             if (n != 0) d.w_partial += 1;
             return error.BlockLost;
         }
@@ -516,7 +527,7 @@ pub const Job = struct {
             const wanted = d.oc;
             d.oc = 0;
             if (n != wanted) {
-                d.diag("error writing {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(d.last_errno) });
+                d.diag("error writing {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(d.last_errno) });
                 return error.WriteFailed;
             }
         }
@@ -568,7 +579,7 @@ pub const Job = struct {
             break :blk sys.setStatusFlags(fd, new);
         };
         if (failure) |e| {
-            d.diag("setting flags for {f}: {s}", .{ quote.quoteA(name), sys.errnoText(e) });
+            d.diag("setting flags for {f}: {s}", .{ d.qa(name), sys.errnoText(e) });
             return false;
         }
         return true;
@@ -590,7 +601,7 @@ pub const Job = struct {
         }
         var err: E = .SUCCESS;
         d.in_fd = sys.openFd(real, sys.O.RDONLY | (d.iflags & ~own_flags), 0, &err) orelse {
-            d.diag("failed to open {f}: {s}", .{ quote.quoteA(path), sys.errnoText(err) });
+            d.diag("failed to open {f}: {s}", .{ d.qa(path), sys.errnoText(err) });
             return false;
         };
         return true;
@@ -626,7 +637,7 @@ pub const Job = struct {
         if (seeking) fd = sys.openFd(path, flags | sys.O.RDWR, 0o666, &err);
         if (fd == null) fd = sys.openFd(path, flags | sys.O.WRONLY, 0o666, &err);
         d.out_fd = fd orelse {
-            d.diag("failed to open {f}: {s}", .{ quote.quoteA(path), sys.errnoText(err) });
+            d.diag("failed to open {f}: {s}", .{ d.qa(path), sys.errnoText(err) });
             return false;
         };
 
@@ -637,7 +648,7 @@ pub const Job = struct {
                 var stat_err: E = .SUCCESS;
                 if (sys.fstatFd(d.out_fd, &stat_err)) |st| {
                     if (st.isReg() or st.isDir()) d.truncateFailed(length, cause);
-                } else d.diag("cannot fstat {f}: {s}", .{ quote.quoteA(path), sys.errnoText(stat_err) });
+                } else d.diag("cannot fstat {f}: {s}", .{ d.qa(path), sys.errnoText(stat_err) });
             }
         }
         return true;
@@ -645,7 +656,7 @@ pub const Job = struct {
 
     fn truncateFailed(d: *const Job, length: i64, cause: E) void {
         d.diag("failed to truncate to {d} bytes in output file {f}: {s}", .{
-            length, quote.quoteA(d.outputName()), sys.errnoText(cause),
+            length, d.qa(d.outputName()), sys.errnoText(cause),
         });
     }
 
@@ -676,7 +687,7 @@ pub const Job = struct {
 
     fn cannotSkip(d: *const Job) void {
         if (d.status == STATUS_NONE) return;
-        d.diag("{f}: cannot skip to specified offset", .{quote.quote(d.inputName())});
+        d.diag("{f}: cannot skip to specified offset", .{d.qn(d.inputName())});
     }
 
     /// skip=. False ends the job with a failure (already reported).
@@ -703,7 +714,7 @@ pub const Job = struct {
         var end_err: E = .SUCCESS;
         if (sys.seekFd(d.in_fd, 0, 2, &end_err) != null) {
             // A seekable input that will not go there.
-            d.diag("{f}: cannot skip: {s}", .{ quote.quote(d.inputName()), sys.errnoText(err) });
+            d.diag("{f}: cannot skip: {s}", .{ d.qn(d.inputName()), sys.errnoText(err) });
             return false;
         }
 
@@ -739,14 +750,14 @@ pub const Job = struct {
         if (byteOffset(d.seek_records, d.output_blocksize, d.seek_bytes)) |offset| {
             if (sys.seekFd(d.out_fd, offset, 1, &err) != null) return true;
         }
-        d.diag("{f}: cannot seek: {s}", .{ quote.quote(d.outputName()), sys.errnoText(err) });
+        d.diag("{f}: cannot seek: {s}", .{ d.qn(d.outputName()), sys.errnoText(err) });
         return false;
     }
 
     // ------------------------------------------------------------------- copy
 
     fn readFailed(d: *const Job) void {
-        d.diag("error reading {f}: {s}", .{ quote.quoteA(d.inputName()), sys.errnoText(d.last_errno) });
+        d.diag("error reading {f}: {s}", .{ d.qa(d.inputName()), sys.errnoText(d.last_errno) });
     }
 
     const Outcome = struct {
@@ -800,7 +811,7 @@ pub const Job = struct {
                 // before came up short.
                 var err: E = .SUCCESS;
                 if (sys.seekFd(d.in_fd, @intCast(ibs - partial), 1, &err) == null) {
-                    d.diag("{f}: cannot seek: {s}", .{ quote.quote(d.inputName()), sys.errnoText(err) });
+                    d.diag("{f}: cannot seek: {s}", .{ d.qn(d.inputName()), sys.errnoText(err) });
                     result = 1;
                 }
                 // With conv=sync a block of padding takes its place, unless
@@ -828,7 +839,7 @@ pub const Job = struct {
                 const n = d.writeBlock(buf[0..len]);
                 d.w_bytes += @intCast(n);
                 if (n != len) {
-                    d.diag("error writing {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(d.last_errno) });
+                    d.diag("error writing {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(d.last_errno) });
                     return .{ .status = 1 };
                 }
                 if (len == d.output_blocksize) d.w_full += 1 else d.w_partial += 1;
@@ -870,7 +881,7 @@ pub const Job = struct {
         }) |side| {
             if (side.flags & O_NOCACHE == 0) continue;
             if (sys.dropCache(side.fd)) |e| if (asked_only) {
-                d.diag("failed to discard cache for: {f}: {s}", .{ quote.quoteA(side.name), sys.errnoText(e) });
+                d.diag("failed to discard cache for: {f}: {s}", .{ d.qa(side.name), sys.errnoText(e) });
                 ok = false;
             };
         }
@@ -882,7 +893,7 @@ pub const Job = struct {
         if (!d.final_op_was_seek) return true;
         var err: E = .SUCCESS;
         const st = sys.fstatFd(d.out_fd, &err) orelse {
-            d.diag("cannot fstat {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(err) });
+            d.diag("cannot fstat {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(err) });
             return false;
         };
         if (!st.isReg()) return true;
@@ -902,7 +913,7 @@ pub const Job = struct {
         if (d.conv & C_FDATASYNC != 0) {
             if (sync(d.out_fd, .data)) |e| {
                 if (e != .INVAL and e != .NOSYS) {
-                    d.diag("fdatasync failed for {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(e) });
+                    d.diag("fdatasync failed for {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(e) });
                     ok = false;
                 }
                 full = true;
@@ -910,7 +921,7 @@ pub const Job = struct {
         }
         if (full) {
             if (sync(d.out_fd, .file)) |e| {
-                d.diag("fsync failed for {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(e) });
+                d.diag("fsync failed for {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(e) });
                 ok = false;
             }
         }
@@ -984,14 +995,14 @@ pub fn run(d: *Job) u8 {
     // the job was given up there is nothing left to claim.
     if (sys.closeFd(d.in_fd)) |e| {
         if (outcome.check_close) {
-            d.diag("closing input file {f}: {s}", .{ quote.quoteA(d.inputName()), sys.errnoText(e) });
+            d.diag("closing input file {f}: {s}", .{ d.qa(d.inputName()), sys.errnoText(e) });
             if (d.output_file != null) _ = sys.closeFd(d.out_fd);
             return 1;
         }
     }
     if (sys.closeFd(d.out_fd)) |e| {
         if (outcome.check_close) {
-            d.diag("closing output file {f}: {s}", .{ quote.quoteA(d.outputName()), sys.errnoText(e) });
+            d.diag("closing output file {f}: {s}", .{ d.qa(d.outputName()), sys.errnoText(e) });
             return 1;
         }
     }

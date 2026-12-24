@@ -31,8 +31,8 @@ pub fn main(ctx: cli.Context) u8 {
                 const mode = stdbuf.parseMode(stream, m) catch |e| {
                     switch (e) {
                         error.LineBufferedInput => getopt.usageError(ctx, "line buffering stdin is meaningless", .{}),
-                        error.InvalidMode => cli.warn(ctx, "invalid mode {f}", .{cli.quoteC(m)}),
-                        error.ValueTooLarge => cli.warn(ctx, "invalid mode {f}: Value too large for defined data type", .{cli.quoteC(m)}),
+                        error.InvalidMode => cli.warn(ctx, "invalid mode {f}", .{cli.quoteArg(ctx, m)}),
+                        error.ValueTooLarge => cli.warn(ctx, "invalid mode {f}: Value too large for defined data type", .{cli.quoteArg(ctx, m)}),
                     }
                     return 125;
                 };

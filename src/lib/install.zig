@@ -11,7 +11,6 @@ const std = @import("std");
 const winpath = @import("../winpath.zig");
 const common = @import("common.zig");
 const copy = @import("../copy.zig");
-const quote = @import("../quote.zig");
 const sys = @import("../sys.zig");
 const dirat = @import("../dirat.zig");
 
@@ -119,12 +118,12 @@ const Job = struct {
 
     fn say(job: *Job, path: []const u8) Error!void {
         if (!job.c.x.verbose) return;
-        const line = try std.fmt.allocPrint(job.arena, "{s}: creating directory {f}\n", .{ job.o.name, quote.quoteA(path) });
+        const line = try std.fmt.allocPrint(job.arena, "{s}: creating directory {f}\n", .{ job.o.name, job.c.qa(path) });
         job.c.emit(.{ .out = line });
     }
 
     fn fail(job: *Job, what: []const u8, path: []const u8, e: sys.E) bool {
-        job.c.errPrint("{s} {f}: {s}", .{ what, quote.quoteA(path), sys.errnoText(e) });
+        job.c.errPrint("{s} {f}: {s}", .{ what, job.c.qa(path), sys.errnoText(e) });
         return false;
     }
 
@@ -235,7 +234,7 @@ const Job = struct {
         const succeeded = run_it: {
             const io = job.c.env.io;
             var child = std.process.spawn(io, .{ .argv = &.{ program, name } }) catch {
-                job.c.errPrint("cannot run {f}: {s}", .{ quote.quoteA(program), sys.errnoText(.NOENT) });
+                job.c.errPrint("cannot run {f}: {s}", .{ job.c.qa(program), sys.errnoText(.NOENT) });
                 break :run_it false;
             };
             const term = child.wait(io) catch break :run_it false;

@@ -117,7 +117,7 @@ pub fn main(ctx: cli.Context) u8 {
     var ref_size: ?u64 = null;
     if (reference) |r| {
         const st = cwd.statFile(ctx.io, r, .{}) catch |e| {
-            cli.warn(ctx, "cannot stat {f}: {s}", .{ cli.quoteA(r), cli.errText(e) });
+            cli.warn(ctx, "cannot stat {f}: {s}", .{ cli.quoteNameA(ctx, r), cli.errText(e) });
             return 1;
         };
         // Only a regular file's size is its length; for anything else it is
@@ -192,14 +192,14 @@ fn parseSize(ctx: cli.Context, text: []const u8, rel: *Rel, amount: *u64) bool {
         c = count_arg.parse(joined);
     }
     if (c == null) {
-        cli.warn(ctx, "Invalid number: {f}", .{cli.quoteC(shown)});
+        cli.warn(ctx, "Invalid number: {f}", .{cli.quoteArg(ctx, shown)});
         return false;
     }
     amount.* = c.?.value;
     // count_arg saturates (head and tail treat that as "everything"); any
     // value that was clamped is beyond this limit too.
     if (amount.* > truncate.maxAmount(rel.*)) {
-        cli.warn(ctx, "Invalid number: {f}: Value too large for defined data type", .{cli.quoteC(shown)});
+        cli.warn(ctx, "Invalid number: {f}: Value too large for defined data type", .{cli.quoteArg(ctx, shown)});
         return false;
     }
     if ((rel.* == .round_down or rel.* == .round_up) and amount.* == 0) {
@@ -213,12 +213,12 @@ fn parseSize(ctx: cli.Context, text: []const u8, rel: *Rel, amount: *u64) bool {
 fn endOffset(ctx: cli.Context, path: []const u8) ?u64 {
     var err: sys.E = .SUCCESS;
     const fd = sys.openFd(path, sys.O.RDONLY | sys.O.NONBLOCK | sys.O.NOCTTY, 0, &err) orelse {
-        cli.warn(ctx, "cannot get the size of {f}: {s}", .{ cli.quoteA(path), sys.errnoText(err) });
+        cli.warn(ctx, "cannot get the size of {f}: {s}", .{ cli.quoteNameA(ctx, path), sys.errnoText(err) });
         return null;
     };
     defer _ = sys.closeFd(fd);
     const end = sys.seekFd(fd, 0, 2, &err) orelse {
-        cli.warn(ctx, "cannot get the size of {f}: {s}", .{ cli.quoteA(path), sys.errnoText(err) });
+        cli.warn(ctx, "cannot get the size of {f}: {s}", .{ cli.quoteNameA(ctx, path), sys.errnoText(err) });
         return null;
     };
     return @intCast(end);
@@ -227,14 +227,14 @@ fn endOffset(ctx: cli.Context, path: []const u8) ?u64 {
 fn report(context: ?*anyopaque, ev: truncate.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .open_failed => |f| cli.warn(ctx.*, "cannot open {f} for writing: {s}", .{ cli.quoteA(f.path), sys.errnoText(f.errno) }),
+        .open_failed => |f| cli.warn(ctx.*, "cannot open {f} for writing: {s}", .{ cli.quoteNameA(ctx.*, f.path), sys.errnoText(f.errno) }),
         .size_failed => |f| if (f.err) |e|
-            cli.warn(ctx.*, "cannot get the size of {f}: {s}", .{ cli.quoteA(f.path), cli.errText(e) })
+            cli.warn(ctx.*, "cannot get the size of {f}: {s}", .{ cli.quoteNameA(ctx.*, f.path), cli.errText(e) })
         else
-            cli.warn(ctx.*, "cannot get the size of {f}", .{cli.quoteA(f.path)}),
-        .block_overflow => |f| cli.warn(ctx.*, "overflow in {s}{d} * {d} byte blocks for file {f}", .{ if (f.negative and f.blocks != 0) "-" else "", f.blocks, f.block_size, cli.quoteA(f.path) }),
-        .extend_overflow => |f| cli.warn(ctx.*, "overflow extending size of file {f}", .{cli.quoteA(f.path)}),
-        .truncate_failed => |f| cli.warn(ctx.*, "failed to truncate {f} at {d} bytes: {s}", .{ cli.quoteA(f.path), f.size, cli.errText(f.err) }),
+            cli.warn(ctx.*, "cannot get the size of {f}", .{cli.quoteNameA(ctx.*, f.path)}),
+        .block_overflow => |f| cli.warn(ctx.*, "overflow in {s}{d} * {d} byte blocks for file {f}", .{ if (f.negative and f.blocks != 0) "-" else "", f.blocks, f.block_size, cli.quoteNameA(ctx.*, f.path) }),
+        .extend_overflow => |f| cli.warn(ctx.*, "overflow extending size of file {f}", .{cli.quoteNameA(ctx.*, f.path)}),
+        .truncate_failed => |f| cli.warn(ctx.*, "failed to truncate {f} at {d} bytes: {s}", .{ cli.quoteNameA(ctx.*, f.path), f.size, cli.errText(f.err) }),
     }
 }
 

@@ -139,7 +139,7 @@ pub fn main(ctx: cli.Context) u8 {
             'g' => {
                 const v = parseBase0(o.arg.?);
                 if (v <= 0) {
-                    cli.warn(ctx, "invalid gap width: {f}", .{cli.quoteC(o.arg.?)});
+                    cli.warn(ctx, "invalid gap width: {f}", .{cli.quoteArg(ctx, o.arg.?)});
                     return 1;
                 }
                 opts.gap_size = v;
@@ -151,7 +151,7 @@ pub fn main(ctx: cli.Context) u8 {
             'w' => {
                 const v = parseBase0(o.arg.?);
                 if (v <= 0) {
-                    cli.warn(ctx, "invalid line width: {f}", .{cli.quoteC(o.arg.?)});
+                    cli.warn(ctx, "invalid line width: {f}", .{cli.quoteArg(ctx, o.arg.?)});
                     return 1;
                 }
                 opts.line_width = v;
@@ -189,7 +189,7 @@ pub fn main(ctx: cli.Context) u8 {
             }
         }
         if (found == null or amb) {
-            cli.warn(ctx, "{s} argument {f} for '--format'\nValid arguments are:\n  - 'roff'\n  - 'tex'\nTry '{s} --help' for more information.", .{ if (amb) "ambiguous" else "invalid", cli.quoteC(fa), ctx.name });
+            cli.warn(ctx, "{s} argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ if (amb) "ambiguous" else "invalid", cli.quoteArg(ctx, fa), cli.quoteArg(ctx, "--format"), cli.quoteMarks(ctx, "\n  - 'roff'\n  - 'tex'"), ctx.name });
             return 1;
         }
         opts.output_format = if (found.? == 0) .roff else .tex;
@@ -207,7 +207,7 @@ pub fn main(ctx: cli.Context) u8 {
         fnames.append(arena, if (operands[0].len == 0 or std.mem.eql(u8, operands[0], "-")) null else operands[0]) catch return 1;
         if (operands.len > 1) out_redirect = operands[1];
         if (operands.len > 2) {
-            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(operands[2])});
+            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, operands[2])});
             return 1;
         }
     }
@@ -231,9 +231,9 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: ptx.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .file_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
-        .invalid_regex => |text| cli.warn(ctx.*, "Invalid regular expression (for regexp {f})", .{cli.quoteC(text)}),
-        .context_zero => |text| cli.warn(ctx.*, "error: regular expression has a match of length zero: {f}", .{cli.quoteC(text)}),
-        .output_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
+        .file_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
+        .invalid_regex => |text| cli.warn(ctx.*, "Invalid regular expression (for regexp {f})", .{cli.quoteArg(ctx.*, text)}),
+        .context_zero => |text| cli.warn(ctx.*, "error: regular expression has a match of length zero: {f}", .{cli.quoteArg(ctx.*, text)}),
+        .output_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
     }
 }

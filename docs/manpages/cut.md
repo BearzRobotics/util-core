@@ -275,7 +275,7 @@ See docs/compatibility/cut.md for details.
 # LIMITATIONS
 
 - Multibyte (UTF-8) characters are not interpreted: -c and -n behave as in a C locale.
-- `--help` text is shorter than GNU's; diagnostics use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
+- `--help` text is shorter than GNU's.
 - Windows and macOS untested.
 
 # VERSION

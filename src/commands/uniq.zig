@@ -152,7 +152,7 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
     if (operands.items.len > 2) {
-        cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ operands.items[2], ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, operands.items[2]), ctx.name });
         return 1;
     }
 
@@ -224,11 +224,13 @@ fn parseMethod(ctx: cli.Context, text: []const u8, option: []const u8, comptime 
     var buf: [256]u8 = undefined;
     var n: usize = 0;
     inline for (allowed) |m| {
-        const piece = std.fmt.bufPrint(buf[n..], "\n  - '{s}'", .{@tagName(m)}) catch "";
+        const piece = std.fmt.bufPrint(buf[n..], "\n  - {f}", .{cli.quoteArg(ctx, @tagName(m))}) catch "";
         n += piece.len;
     }
     const list = buf[0..n];
-    cli.warn(ctx, "invalid argument '{s}' for '--{s}'\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ text, option, list, ctx.name });
+    var name: [32]u8 = undefined;
+    const long = std.fmt.bufPrint(&name, "--{s}", .{option}) catch option;
+    cli.warn(ctx, "invalid argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, text), cli.quoteArg(ctx, long), list, ctx.name });
     return null;
 }
 

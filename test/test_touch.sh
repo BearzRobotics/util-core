@@ -5,6 +5,8 @@
 # current time compare everything but the times.
 UTIL="touch"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 S='printf x > f; mkdir d; ln -s f lnk; ln -s nowhere dangling; printf y > g; chmod 444 g; touch -d @1000000000.123456789 f; touch -d @1100000000 g; touch -d @1200000000 d; : > ro; touch -d @1300000000 ro; chmod 000 ro; touch -h -d @900000000 lnk dangling'
 TREE_TIMES=1

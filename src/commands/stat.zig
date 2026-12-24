@@ -27,17 +27,17 @@ const Report = struct {
         const ctx = self.ctx;
         if (ev.isStatFailure()) self.out.flush() catch {};
         switch (ev) {
-            .stdin_in_fs_mode => |name| cli.warn(ctx, "using {f} to denote standard input does not work in file system mode", .{cli.quoteA(name)}),
-            .cannot_statfs => |e| cli.warn(ctx, "cannot read file system information for {f}: {s}", .{ cli.quoteA(e.name), sys.errnoText(e.errno) }),
+            .stdin_in_fs_mode => |name| cli.warn(ctx, "using {f} to denote standard input does not work in file system mode", .{cli.quoteNameA(ctx, name)}),
+            .cannot_statfs => |e| cli.warn(ctx, "cannot read file system information for {f}: {s}", .{ cli.quoteNameA(ctx, e.name), sys.errnoText(e.errno) }),
             .cannot_stat_stdin => cli.warn(ctx, "cannot stat standard input", .{}),
-            .cannot_stat => |e| cli.warn(ctx, "cannot statx {f}: {s}", .{ cli.quoteA(e.name), sys.errnoText(e.errno) }),
-            .cannot_read_link => |e| cli.warn(ctx, "cannot read symbolic link {f}: {s}", .{ cli.quoteA(e.name), cli.errText(e.err) }),
-            .cannot_get_context => |e| cli.warn(ctx, "failed to get security context of {f}: {s}", .{ cli.quoteA(e.name), sys.errnoText(e.errno) }),
-            .cannot_canonicalize => |name| cli.warn(ctx, "failed to canonicalize {f}: No such file or directory", .{cli.quoteA(name)}),
+            .cannot_stat => |e| cli.warn(ctx, "cannot statx {f}: {s}", .{ cli.quoteNameA(ctx, e.name), sys.errnoText(e.errno) }),
+            .cannot_read_link => |e| cli.warn(ctx, "cannot read symbolic link {f}: {s}", .{ cli.quoteNameA(ctx, e.name), cli.errText(e.err) }),
+            .cannot_get_context => |e| cli.warn(ctx, "failed to get security context of {f}: {s}", .{ cli.quoteNameA(ctx, e.name), sys.errnoText(e.errno) }),
+            .cannot_canonicalize => |name| cli.warn(ctx, "failed to canonicalize {f}: No such file or directory", .{cli.quoteNameA(ctx, name)}),
             .out_of_memory => cli.warn(ctx, "memory exhausted", .{}),
             .unrecognized_escape => |c| cli.warn(ctx, "warning: unrecognized escape '\\{c}'", .{c}),
             .backslash_at_end => cli.warn(ctx, "warning: backslash at end of format", .{}),
-            .invalid_directive => |text| cli.warn(ctx, "{f}: invalid directive", .{cli.quoteC(text)}),
+            .invalid_directive => |text| cli.warn(ctx, "{f}: invalid directive", .{cli.quoteArg(ctx, text)}),
         }
     }
 };
@@ -85,7 +85,7 @@ pub fn main(ctx: cli.Context) u8 {
                     found = true;
                 };
                 if (!found) {
-                    cli.warn(ctx, "invalid argument {f} for '--cached'\nValid arguments are:\n  - 'default'\n  - 'never'\n  - 'always'\nTry '{s} --help' for more information.", .{ cli.quoteC(o.arg.?), ctx.name });
+                    cli.warn(ctx, "invalid argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, o.arg.?), cli.quoteArg(ctx, "--cached"), cli.quoteMarks(ctx, "\n  - 'default'\n  - 'never'\n  - 'always'"), ctx.name });
                     return 1;
                 }
             },
@@ -112,7 +112,7 @@ pub fn main(ctx: cli.Context) u8 {
             if (ok_style) {
                 quoting = qs;
             } else {
-                cli.warn(ctx, "ignoring invalid value of environment variable QUOTING_STYLE: {f}", .{cli.quoteC(qs)});
+                cli.warn(ctx, "ignoring invalid value of environment variable QUOTING_STYLE: {f}", .{cli.quoteArg(ctx, qs)});
             }
         }
     }

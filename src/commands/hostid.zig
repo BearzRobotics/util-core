@@ -20,7 +20,7 @@ pub fn main(ctx: cli.Context) u8 {
         },
     };
     if (parser.operands.items.len > 0) {
-        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(parser.operands.items[0])});
+        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, parser.operands.items[0])});
         return 1;
     }
     var buf: [64]u8 = undefined;

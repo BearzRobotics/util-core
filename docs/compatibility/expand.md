@@ -28,7 +28,7 @@ None.
 ## Known deviations and gaps
 
 - Columns count bytes (C locale); multibyte and wide characters are not measured.
-- `--help` text is GNU's, ASCII quotes in diagnostics.
+- `--help` text is GNU's.
 
 ## Tests
 

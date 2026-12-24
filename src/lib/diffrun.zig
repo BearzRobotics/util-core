@@ -100,10 +100,7 @@ const Driver = struct {
 
     /// A name in the locale's own quotes.
     fn localeName(d: *Driver, name: []const u8) Io.Writer.Error![]const u8 {
-        const q = try d.shellName(name, .locale);
-        if (!d.utf8) return q;
-        const inner = std.mem.replaceOwned(u8, d.quoted.allocator(), q[1 .. q.len - 1], "\\'", "'") catch return error.WriteFailed;
-        return std.fmt.allocPrint(d.quoted.allocator(), "\u{2018}{s}\u{2019}", .{inner}) catch error.WriteFailed;
+        return d.shellName(name, .locale);
     }
 
     fn headerNames(d: *Driver, dn: [2][]const u8) ![2][]const u8 {

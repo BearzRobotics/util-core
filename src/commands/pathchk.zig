@@ -46,7 +46,7 @@ fn report(context: ?*anyopaque, ev: lib.Event) void {
     const file = ev.file;
     switch (ev.problem) {
         .empty_name => cli.warn(ctx.*, "empty file name", .{}),
-        .leading_hyphen => cli.warn(ctx.*, "leading '-' in a component of file name {f}", .{cli.quoteA(file)}),
+        .leading_hyphen => cli.warn(ctx.*, "leading '-' in a component of file name {f}", .{cli.quoteNameA(ctx.*, file)}),
         .non_portable_char => |c| {
             var buf: [8]u8 = undefined;
             const shown: []const u8 = switch (c) {
@@ -64,10 +64,19 @@ fn report(context: ?*anyopaque, ev: lib.Event) void {
                 else
                     @as(*const [1]u8, &c),
             };
-            cli.warn(ctx.*, "non-portable character '{s}' in file name {f}", .{ shown, cli.quoteA(file) });
+            // A UTF-8 locale names the whole character the byte begins.
+            var whole = shown;
+            if (c >= 0x80 and cli.utf8Locale(ctx.environ, false)) {
+                if (std.mem.indexOfScalar(u8, file, c)) |i| {
+                    const len = std.unicode.utf8ByteSequenceLength(c) catch 1;
+                    if (i + len <= file.len and std.unicode.utf8ValidateSlice(file[i..][0..len])) whole = file[i..][0..len];
+                }
+            }
+            const marks: [2][]const u8 = if (cli.utf8Locale(ctx.environ, false)) .{ "\u{2018}", "\u{2019}" } else .{ "'", "'" };
+            cli.warn(ctx.*, "non-portable character {s}{s}{s} in file name {f}", .{ marks[0], whole, marks[1], cli.quoteNameA(ctx.*, file) });
         },
-        .stat_failed => |err| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(file), sys.errnoText(err) }),
-        .name_too_long => |l| cli.warn(ctx.*, "limit {d} exceeded by length {d} of file name {f}", .{ l.limit, l.length, cli.quoteA(file) }),
-        .component_too_long => |l| cli.warn(ctx.*, "limit {d} exceeded by length {d} of file name component {f}", .{ l.limit, l.length, cli.quoteA(l.component) }),
+        .stat_failed => |err| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, file), sys.errnoText(err) }),
+        .name_too_long => |l| cli.warn(ctx.*, "limit {d} exceeded by length {d} of file name {f}", .{ l.limit, l.length, cli.quoteNameA(ctx.*, file) }),
+        .component_too_long => |l| cli.warn(ctx.*, "limit {d} exceeded by length {d} of file name component {f}", .{ l.limit, l.length, cli.quoteNameA(ctx.*, l.component) }),
     }
 }

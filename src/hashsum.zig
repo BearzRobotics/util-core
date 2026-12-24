@@ -282,17 +282,17 @@ fn report(context: ?*anyopaque, ev: lib.Event) void {
     switch (ev) {
         .open_failed => |f| {
             // GNU opens a directory fine and fails when reading it.
-            if (f.list and f.err == error.IsDir) cli.warn(ctx, "{f}: read error", .{cli.quote(f.name)}) else cli.warn(ctx, "{f}: {s}", .{ cli.quote(f.name), cli.errText(f.err) });
+            if (f.list and f.err == error.IsDir) cli.warn(ctx, "{f}: read error", .{cli.quoteName(ctx, f.name)}) else cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, f.name), cli.errText(f.err) });
         },
         .read_failed => |f| {
-            if (f.list) cli.warn(ctx, "{f}: read error", .{cli.quote(f.name)}) else cli.warn(ctx, "{f}: {s}", .{ cli.quote(f.name), cli.errText(f.err) });
+            if (f.list) cli.warn(ctx, "{f}: read error", .{cli.quoteName(ctx, f.name)}) else cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, f.name), cli.errText(f.err) });
         },
-        .improper_line => |l| cli.warn(ctx, "{f}: {d}: improperly formatted {s} checksum line", .{ cli.quote(l.list), l.line, l.label }),
-        .no_valid_lines => |n| cli.warn(ctx, "{f}: no properly formatted checksum lines found", .{cli.quote(n)}),
+        .improper_line => |l| cli.warn(ctx, "{f}: {d}: improperly formatted {s} checksum line", .{ cli.quoteName(ctx, l.list), l.line, l.label }),
+        .no_valid_lines => |n| cli.warn(ctx, "{f}: no properly formatted checksum lines found", .{cli.quoteName(ctx, n)}),
         .improper_total => |n| cli.warn(ctx, "WARNING: {d} {s} improperly formatted", .{ n, plural(n, "line is", "lines are") }),
         .unreadable_total => |n| cli.warn(ctx, "WARNING: {d} listed {s} could not be read", .{ n, plural(n, "file", "files") }),
         .mismatch_total => |n| cli.warn(ctx, "WARNING: {d} computed {s} did NOT match", .{ n, plural(n, "checksum", "checksums") }),
-        .none_verified => |n| cli.warn(ctx, "{f}: no file was verified", .{cli.quote(n)}),
+        .none_verified => |n| cli.warn(ctx, "{f}: no file was verified", .{cli.quoteName(ctx, n)}),
     }
 }
 
@@ -313,23 +313,23 @@ fn setAlgo(ctx: cli.Context, cfg: *Config, v: []const u8) bool {
             return true;
         }
     }
-    cli.warn(ctx, "invalid argument '{s}' for '--algorithm'\nValid arguments are:\n  - 'bsd'\n  - 'sysv'\n  - 'crc'\n  - 'crc32b'\n  - 'md5'\n  - 'sha1'\n  - 'sha224'\n  - 'sha256'\n  - 'sha384'\n  - 'sha512'\n  - 'blake2b'\n  - 'sm3'\nTry '{s} --help' for more information.", .{ v, ctx.name });
+    cli.warn(ctx, "invalid argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, v), cli.quoteArg(ctx, "--algorithm"), cli.quoteMarks(ctx, "\n  - 'bsd'\n  - 'sysv'\n  - 'crc'\n  - 'crc32b'\n  - 'md5'\n  - 'sha1'\n  - 'sha224'\n  - 'sha256'\n  - 'sha384'\n  - 'sha512'\n  - 'blake2b'\n  - 'sm3'"), ctx.name });
     return false;
 }
 
 fn setLength(ctx: cli.Context, cfg: *Config, v: []const u8) bool {
     // GNU validates the value only once it knows the algorithm accepts a length.
-    const bad = if (numparse.parseInt(u64, v, 10)) |b| b % 8 != 0 else |_| true;
+    const bad = if (numparse.parseInt(u64, v, 10)) |b| b % 8 != 0 else |_| false;
     if (bad and cfg.algo != .blake2b and !cfg.check) {
         cli.warn(ctx, "--length is only supported with --algorithm=blake2b", .{});
         return false;
     }
     const bits = numparse.parseInt(u64, v, 10) catch {
-        cli.warn(ctx, "invalid length: '{s}'", .{v});
+        cli.warn(ctx, "invalid length: {f}", .{ cli.quoteArg(ctx, v) });
         return false;
     };
     if (bits % 8 != 0) {
-        cli.warn(ctx, "invalid length: '{s}'", .{v});
+        cli.warn(ctx, "invalid length: {f}", .{ cli.quoteArg(ctx, v) });
         cli.warn(ctx, "length is not a multiple of 8", .{});
         return false;
     }

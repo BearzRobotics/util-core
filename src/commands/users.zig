@@ -27,7 +27,7 @@ pub fn main(ctx: cli.Context) u8 {
     };
     const operands = parser.operands.items;
     if (operands.len > 1) {
-        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(operands[1])});
+        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, operands[1])});
         return 1;
     }
     var opts: lib.Options = .{ .json = as_json };

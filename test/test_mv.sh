@@ -3,6 +3,8 @@
 # "mv invocation", POSIX mv. Each case runs in two fresh directories.
 UTIL="mv"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 export TREE_CONTENT=1
 export TREE_LINKS=1    # a copy must not pass for a hard link

@@ -243,7 +243,7 @@ pub fn main(ctx: cli.Context) u8 {
     // As in GNU, "-" names standard input.
     if (arg_file) |af| if (!std.mem.eql(u8, af, "-")) {
         input = Io.Dir.cwd().openFile(ctx.io, af, .{}) catch |e| {
-            cli.warn(ctx, "Cannot open input file {f}: {s}", .{ cli.quoteA(af), cli.errText(e) });
+            cli.warn(ctx, "Cannot open input file {f}: {s}", .{ cli.quoteArg(ctx, af), cli.errText(e) });
             return 1;
         };
         close_input = true;

@@ -281,4 +281,10 @@ run_shell_cmp 'tail +3 < f' 'tail +3 < f'
 run_shell_cmp 'printf "a\nb\n" | tail -f' 'printf "a\nb\n" | tail -f'
 run_shell_cmp 'mkfifo p; (printf "a\nb\n" > p &); timeout 1 tail -f p' 'mkfifo p; (printf "a\nb\n" > p &); timeout 1 tail -f p'
 
+# A failed write is worded by how much there was to write.
+run_shell_cmp 'tail -c 100 big >/dev/full' 'seq 5000 > big; tail -c 100 big >/dev/full'
+run_shell_cmp 'tail -c 5000 big >/dev/full' 'seq 5000 > big; tail -c 5000 big >/dev/full'
+run_shell_cmp 'tail -n 5000 big >/dev/full' 'seq 5000 > big; tail -n 5000 big >/dev/full'
+run_shell_cmp 'tail big >/dev/full' 'seq 5000 > big; tail big >/dev/full'
+
 print_summary

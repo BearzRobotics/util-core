@@ -3,6 +3,8 @@
 # GNU manual "install invocation". Each case runs in two fresh directories.
 UTIL="install"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 export TREE_CONTENT=1 TREE_OWNER=1
 SETUP='mkdir -p d/sub e; printf "one\n" > a; printf "two\n" > b; printf x > d/f; ln -s a l; ln -s nowhere dang; ln -s d dl; ln a hard; mkfifo ff; : > empty; chmod 640 b; touch -d 2001-02-03 old; chmod 4755 old; mkdir ro; chmod 555 ro'

@@ -121,7 +121,7 @@ pub fn main(ctx: cli.Context) u8 {
                             else if (std.mem.eql(u8, value, "\\0"))
                                 0
                             else {
-                                cli.warn(ctx, "multi-character tab '{s}'", .{value});
+                                cli.warn(ctx, "multi-character tab {f}", .{cli.quoteArg(ctx, value)});
                                 return 1;
                             };
                             if (cfg.tab_given and cfg.tab != tab) {
@@ -151,12 +151,12 @@ pub fn main(ctx: cli.Context) u8 {
         if (files.items.len == 0) {
             cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
         } else {
-            cli.warn(ctx, "missing operand after '{s}'\nTry '{s} --help' for more information.", .{ files.items[0], ctx.name });
+            cli.warn(ctx, "missing operand after {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, files.items[0]), ctx.name });
         }
         return 1;
     }
     if (files.items.len > 2) {
-        cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ files.items[2], ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, files.items[2]), ctx.name });
         return 1;
     }
     const both_stdin = std.mem.eql(u8, files.items[0], "-") and std.mem.eql(u8, files.items[1], "-");
@@ -211,17 +211,17 @@ fn report(context: ?*anyopaque, ev: join.Event) void {
 fn fileNumber(ctx: cli.Context, v: []const u8) ?u8 {
     if (std.mem.eql(u8, v, "1")) return 1;
     if (std.mem.eql(u8, v, "2")) return 2;
-    cli.warn(ctx, "invalid file number: '{s}'", .{v});
+    cli.warn(ctx, "invalid file number: {f}", .{cli.quoteArg(ctx, v)});
     return null;
 }
 
 fn fieldNumber(ctx: cli.Context, v: []const u8) ?usize {
     const n = saturated(v) orelse {
-        cli.warn(ctx, "invalid field number: '{s}'", .{v});
+        cli.warn(ctx, "invalid field number: {f}", .{cli.quoteArg(ctx, v)});
         return null;
     };
     if (n == 0) {
-        cli.warn(ctx, "invalid field number: '{s}'", .{v});
+        cli.warn(ctx, "invalid field number: {f}", .{cli.quoteArg(ctx, v)});
         return null;
     }
     return n;
@@ -259,16 +259,16 @@ fn parseOutput(ctx: cli.Context, cfg: *join.Options, out_spec: *std.ArrayList(jo
         }
         const file: u8 = if (item.len > 0) item[0] else 0;
         if (file != '0' and file != '1' and file != '2') {
-            cli.warn(ctx, "invalid file number in field spec: '{s}'", .{item});
+            cli.warn(ctx, "invalid file number in field spec: {f}", .{cli.quoteArg(ctx, item)});
             return false;
         }
         if (file == '0' or item.len < 2 or item[1] != '.') {
-            cli.warn(ctx, "invalid field specifier: '{s}'", .{item});
+            cli.warn(ctx, "invalid field specifier: {f}", .{cli.quoteArg(ctx, item)});
             return false;
         }
         const n = saturated(item[2..]) orelse 0;
         if (n == 0) {
-            cli.warn(ctx, "invalid field number: '{s}'", .{item[2..]});
+            cli.warn(ctx, "invalid field number: {f}", .{cli.quoteArg(ctx, item[2..])});
             return false;
         }
         out_spec.append(gpa, .{ .file = file - '0', .field = n }) catch return false;

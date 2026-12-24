@@ -4,6 +4,8 @@
 # and printed byte counts must match, including after errors.
 UTIL="csplit"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 TREE_CONTENT=1
 help_cmp
 S='seq 1 20 > n20; seq 1 100 > n100; printf "a\nb\nc\n" > abc; printf "no newline at end" > nonl; printf "x1\ny1\nx2\ny2\nx3\ny3\nx4\n" > xy; : > empty; printf "line\n\nline\n\n\nline\n" > blanks; printf "foo\nbar\nfoo\nbaz\nfoo\nqux\n" > foo; printf "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n" > words; LC_ALL=C awk "BEGIN{srand(3); for(i=0;i<300;i++){ n=int(rand()*12); s=\"\"; for(j=0;j<n;j++) s=s sprintf(\"%c\",97+int(rand()*26)); print s}}" > rnd'

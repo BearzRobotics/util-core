@@ -90,7 +90,7 @@ fn runEditor(context: ?*anyopaque, gpa: std.mem.Allocator, text: []const u8) ?[]
     const status = subprog.inherit(env, &.{ editor, path });
     if (status != 0) {
         var eb: [512]u8 = undefined;
-        cli.warn(ctx, "{s}", .{subprog.describe(&eb, editor, status)});
+        cli.warn(ctx, "{s}", .{subprog.describe(&eb, editor, status, cli.utf8Locale(ctx.environ, false))});
         return null;
     }
     const f = Io.Dir.cwd().openFile(ctx.io, path, .{}) catch return null;
@@ -195,7 +195,7 @@ pub fn main(ctx: cli.Context) u8 {
             'w' => {
                 dargs.appendSlice(arena, &.{ "-W", a.arg.? }) catch return 2;
                 const v = parseCount(a.arg.?) orelse 0;
-                if (v == 0) return diffUsage(ctx, "invalid width '{s}'", .{a.arg.?});
+                if (v == 0) return diffUsage(ctx, "invalid width {f}", .{cli.quoteArg(ctx, a.arg.?)});
                 o.diff.width = v;
             },
             'l' => {
@@ -210,7 +210,7 @@ pub fn main(ctx: cli.Context) u8 {
             O.tabsize => {
                 dargs.appendSlice(arena, &.{ "--tabsize", a.arg.? }) catch return 2;
                 const v = parseCount(a.arg.?) orelse 0;
-                if (v == 0 or v == max_count) return diffUsage(ctx, "invalid tabsize '{s}'", .{a.arg.?});
+                if (v == 0 or v == max_count) return diffUsage(ctx, "invalid tabsize {f}", .{cli.quoteArg(ctx, a.arg.?)});
                 o.diff.tab_size = v;
             },
             'd' => {
@@ -234,9 +234,9 @@ pub fn main(ctx: cli.Context) u8 {
     const ops = parser.operands.items;
     if (ops.len < 2) {
         const last: []const u8 = if (ctx.args.len > 0) ctx.args[ctx.args.len - 1] else ctx.name;
-        return usage(ctx, "missing operand after '{s}'", .{last});
+        return usage(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, last)});
     }
-    if (ops.len > 2) return usage(ctx, "extra operand '{s}'", .{ops[2]});
+    if (ops.len > 2) return usage(ctx, "extra operand {f}", .{cli.quoteArg(ctx, ops[2])});
     if (as_json and (output != null or o.diff.expand_tabs or o.diff.left_column or o.diff.suppress_common_lines)) {
         return usage(ctx, "option --json is incompatible with text layout options and -o", .{});
     }
@@ -360,7 +360,7 @@ pub fn main(ctx: cli.Context) u8 {
             if (st != 0) return st;
             if (run.status > 1) {
                 var eb: [512]u8 = undefined;
-                cli.warn(ctx, "{s}", .{subprog.describe(&eb, program, run.status)});
+                cli.warn(ctx, "{s}", .{subprog.describe(&eb, program, run.status, cli.utf8Locale(ctx.environ, false))});
                 return 2;
             }
             return @intCast(run.status);

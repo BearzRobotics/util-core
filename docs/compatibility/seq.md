@@ -26,7 +26,7 @@ GNU coreutils 9.7 (`/usr/bin/seq --version` on the development machine, installe
 
 - Values are computed in x87 long double on every platform, as GNU does on x86, so large values round as GNU's do; non-negative integers with a whole step of 1 to 200 are counted exactly at any size, also as GNU does. Where the long double result cannot differ, it is computed with scaled integers.
 - The `'` flag of `-f` groups digits and uses the locale's decimal point (Linux); otherwise numbers are written and read with `.`.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 ## Extensions
 

@@ -57,7 +57,7 @@ pub fn main(ctx: cli.Context) u8 {
     const z = ctx.gpa.dupeSentinel(u8, newroot, 0) catch return 125;
     defer ctx.gpa.free(z);
     if (sys.chroot(z)) |e| {
-        cli.warn(ctx, "cannot change root directory to {f}: {s}", .{ cli.quoteA(newroot), sys.errnoText(e) });
+        cli.warn(ctx, "cannot change root directory to {f}: {s}", .{ cli.quoteNameA(ctx, newroot), sys.errnoText(e) });
         return 125;
     }
     if (!skip_chdir) {
@@ -75,8 +75,8 @@ pub fn main(ctx: cli.Context) u8 {
                     .invalid_user => cli.warn(ctx, "invalid user", .{}),
                     .invalid_group => cli.warn(ctx, "invalid group", .{}),
                     .no_group_for_uid => |uid| cli.warn(ctx, "no group specified for unknown uid: {d}: No such file or directory", .{uid}),
-                    .invalid_supplementary => |g| cli.warn(ctx, "invalid group {f}: No such file or directory", .{cli.quoteA(g)}),
-                    .invalid_group_list => cli.warn(ctx, "invalid group list {f}", .{cli.quoteA(opts.groups.?)}),
+                    .invalid_supplementary => |g| cli.warn(ctx, "invalid group {f}: No such file or directory", .{cli.quoteNameA(ctx, g)}),
+                    .invalid_group_list => cli.warn(ctx, "invalid group list {f}", .{cli.quoteNameA(ctx, opts.groups.?)}),
                 }
                 return 125;
             },

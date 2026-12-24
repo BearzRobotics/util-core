@@ -27,13 +27,13 @@ fn argMatch(ctx: cli.Context, opt: []const u8, value: []const u8, names: []const
     var buf: [512]u8 = undefined;
     var n: usize = 0;
     for (names) |nm| {
-        const piece = std.fmt.bufPrint(buf[n..], "\n  - {f}", .{cli.quoteC(nm)}) catch break;
+        const piece = std.fmt.bufPrint(buf[n..], "\n  - {f}", .{cli.quoteArg(ctx, nm)}) catch break;
         n += piece.len;
     }
     cli.warn(ctx, "{s} argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{
         if (ambiguous) "ambiguous" else "invalid",
-        cli.quoteC(value),
-        cli.quoteC(opt),
+        cli.quoteArg(ctx, value),
+        cli.quoteArg(ctx, opt),
         buf[0..n],
         ctx.name,
     });
@@ -42,7 +42,7 @@ fn argMatch(ctx: cli.Context, opt: []const u8, value: []const u8, names: []const
 
 fn unitToU64(ctx: cli.Context, text: []const u8) ?u64 {
     return numfmt.parseUnit(text) orelse {
-        cli.warn(ctx, "invalid unit size: {f}", .{cli.quoteC(text)});
+        cli.warn(ctx, "invalid unit size: {f}", .{cli.quoteArg(ctx, text)});
         return null;
     };
 }
@@ -54,19 +54,19 @@ fn fieldsProblem(ctx: cli.Context, pr: numfmt.FieldsProblem) void {
         .invalid_range => cli.warn(ctx, "invalid field range\nTry '{s} --help' for more information.", .{ctx.name}),
         .from_one => cli.warn(ctx, "fields are numbered from 1\nTry '{s} --help' for more information.", .{ctx.name}),
         .decreasing => cli.warn(ctx, "invalid decreasing range\nTry '{s} --help' for more information.", .{ctx.name}),
-        .too_large => cli.warn(ctx, "field number {f} is too large\nTry '{s} --help' for more information.", .{ cli.quoteC(pr.text), ctx.name }),
-        .invalid_value => cli.warn(ctx, "invalid field value {f}\nTry '{s} --help' for more information.", .{ cli.quoteC(pr.text), ctx.name }),
+        .too_large => cli.warn(ctx, "field number {f} is too large\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, pr.text), ctx.name }),
+        .invalid_value => cli.warn(ctx, "invalid field value {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, pr.text), ctx.name }),
         .missing_list => cli.warn(ctx, "missing list of fields\nTry '{s} --help' for more information.", .{ctx.name}),
     }
 }
 
 fn formatProblem(ctx: cli.Context, e: numfmt.FormatError, fmt: []const u8) void {
     switch (e) {
-        error.NoDirective => cli.warn(ctx, "format {f} has no % directive", .{cli.quoteC(fmt)}),
-        error.EndsInPercent => cli.warn(ctx, "format {f} ends in %", .{cli.quoteC(fmt)}),
-        error.InvalidPrecision => cli.warn(ctx, "invalid precision in format {f}", .{cli.quoteC(fmt)}),
-        error.InvalidDirective => cli.warn(ctx, "invalid format {f}, directive must be %[0]['][-][N][.][N]f", .{cli.quoteC(fmt)}),
-        error.TooManyDirectives => cli.warn(ctx, "format {f} has too many % directives", .{cli.quoteC(fmt)}),
+        error.NoDirective => cli.warn(ctx, "format {f} has no % directive", .{cli.quoteArg(ctx, fmt)}),
+        error.EndsInPercent => cli.warn(ctx, "format {f} ends in %", .{cli.quoteArg(ctx, fmt)}),
+        error.InvalidPrecision => cli.warn(ctx, "invalid precision in format {f}", .{cli.quoteArg(ctx, fmt)}),
+        error.InvalidDirective => cli.warn(ctx, "invalid format {f}, directive must be %[0]['][-][N][.][N]f", .{cli.quoteArg(ctx, fmt)}),
+        error.TooManyDirectives => cli.warn(ctx, "format {f} has too many % directives", .{cli.quoteArg(ctx, fmt)}),
     }
 }
 
@@ -128,11 +128,11 @@ pub fn main(ctx: cli.Context) u8 {
             1105 => {
                 const v = numparse.parseInt(i64, opt.arg.?, 10) catch |e| blk: {
                     if (e == error.Overflow) break :blk @as(i64, if (opt.arg.?[0] == '-') std.math.minInt(i64) else std.math.maxInt(i64));
-                    cli.warn(ctx, "invalid padding value {f}", .{cli.quoteC(opt.arg.?)});
+                    cli.warn(ctx, "invalid padding value {f}", .{cli.quoteArg(ctx, opt.arg.?)});
                     return 1;
                 };
                 if (v == 0) {
-                    cli.warn(ctx, "invalid padding value {f}", .{cli.quoteC(opt.arg.?)});
+                    cli.warn(ctx, "invalid padding value {f}", .{cli.quoteArg(ctx, opt.arg.?)});
                     return 1;
                 }
                 o.padding_width = v;
@@ -166,7 +166,7 @@ pub fn main(ctx: cli.Context) u8 {
                 if (opt.arg) |a| {
                     const v = numparse.parseInt(u64, a, 10) catch 0;
                     if (v == 0) {
-                        cli.warn(ctx, "invalid header value {f}", .{cli.quoteC(a)});
+                        cli.warn(ctx, "invalid header value {f}", .{cli.quoteArg(ctx, a)});
                         return 1;
                     }
                     o.header = v;
@@ -240,7 +240,7 @@ fn report(context: ?*anyopaque, ev: numfmt.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .bad_number => |b| {
-            const q = cli.quoteC(b.input);
+            const q = cli.quoteArg(ctx.*, b.input);
             switch (b.kind) {
                 .overflow => cli.warn(ctx.*, "value too large to be converted: {f}", .{q}),
                 .invalid_number => cli.warn(ctx.*, "invalid number: {f}", .{q}),
@@ -250,8 +250,8 @@ fn report(context: ?*anyopaque, ev: numfmt.Event) void {
                 else => {},
             }
         },
-        .invalid_suffix_in_input => |b| cli.warn(ctx.*, "invalid suffix in input {f}: {f}", .{ cli.quoteC(b.input), cli.quoteC(b.rest) }),
-        .precision_loss => |t| cli.warn(ctx.*, "large input value {f}: possible precision loss", .{cli.quoteC(t)}),
+        .invalid_suffix_in_input => |b| cli.warn(ctx.*, "invalid suffix in input {f}: {f}", .{ cli.quoteArg(ctx.*, b.input), cli.quoteArg(ctx.*, b.rest) }),
+        .precision_loss => |t| cli.warn(ctx.*, "large input value {f}: possible precision loss", .{cli.quoteArg(ctx.*, t)}),
         .too_large_with_precision => |b| cli.warn(ctx.*, "value/precision too large to be printed: '{s}/{d}' (consider using --to)", .{ b.value, b.precision }),
         .too_large => |g| cli.warn(ctx.*, "value too large to be printed: '{s}' (consider using --to)", .{g}),
         .too_large_for_scale => |g| cli.warn(ctx.*, "value too large to be printed: '{s}' (cannot handle values > 999Q)", .{g}),

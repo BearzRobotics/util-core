@@ -134,7 +134,6 @@ See docs/compatibility/pwd.md for details.
 
 - Default is -P as in the GNU manual; POSIX.1-2024 says the default is -L. With POSIXLY_CORRECT set we default to -L.
 - Extra operands print `pwd: ignoring non-option arguments` and are otherwise ignored (as GNU).
-- Error messages use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
 
 # SEE ALSO
 

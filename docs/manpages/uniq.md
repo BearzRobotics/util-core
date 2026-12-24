@@ -208,7 +208,7 @@ See docs/compatibility/uniq.md for details.
 # LIMITATIONS
 
 - Comparison is bytewise (C locale); LC_COLLATE and multibyte characters are not used; -i folds ASCII only.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 # SEE ALSO
 

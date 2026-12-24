@@ -75,7 +75,7 @@ pub fn main(ctx: cli.Context) u8 {
                     }
                 }
                 if (found == null or amb) {
-                    cli.warn(ctx, "{s} argument {f} for '--time'\nValid arguments are:\n  - 'atime', 'access', 'use'\n  - 'mtime', 'modify'\nTry '{s} --help' for more information.", .{ if (amb) "ambiguous" else "invalid", cli.quoteC(v), ctx.name });
+                    cli.warn(ctx, "{s} argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ if (amb) "ambiguous" else "invalid", cli.quoteArg(ctx, v), cli.quoteArg(ctx, "--time"), cli.quoteMarks(ctx, "\n  - 'atime', 'access', 'use'\n  - 'mtime', 'modify'"), ctx.name });
                     return 1;
                 }
                 change_times |= if (found.? < 3) ch_atime else ch_mtime;
@@ -93,7 +93,7 @@ pub fn main(ctx: cli.Context) u8 {
 
     if (t_arg) |ta| {
         const t = datetime.posixTime(&zone, ta, true, cur_year) orelse {
-            cli.warn(ctx, "invalid date format {f}", .{cli.quoteC(ta)});
+            cli.warn(ctx, "invalid date format {f}", .{cli.quoteArg(ctx, ta)});
             return 1;
         };
         newtime = .{ .{ .sec = t, .nsec = 0 }, .{ .sec = t, .nsec = 0 } };
@@ -114,7 +114,7 @@ pub fn main(ctx: cli.Context) u8 {
     if (ref_file) |rf| {
         var err: std.os.linux.E = .SUCCESS;
         const st = sys.fileStat(rf, !no_deref, &err) orelse {
-            cli.warn(ctx, "failed to get attributes of {f}: {s}", .{ cli.quoteA(rf), sys.errnoText(err) });
+            cli.warn(ctx, "failed to get attributes of {f}: {s}", .{ cli.quoteNameA(ctx, rf), sys.errnoText(err) });
             return 1;
         };
         newtime[0] = .{ .sec = st.atime_s, .nsec = st.atime_ns };
@@ -123,14 +123,14 @@ pub fn main(ctx: cli.Context) u8 {
         if (flex_date) |fd| {
             if (change_times & ch_atime != 0) {
                 const r = dateRelative(ctx, gpa, &zone, fd, .{ .sec = newtime[0].sec, .nsec = @intCast(newtime[0].nsec) }) orelse {
-                    cli.warn(ctx, "invalid date format {f}", .{cli.quoteC(fd)});
+                    cli.warn(ctx, "invalid date format {f}", .{cli.quoteArg(ctx, fd)});
                     return 1;
                 };
                 newtime[0] = .{ .sec = r.sec, .nsec = r.nsec };
             }
             if (change_times & ch_mtime != 0) {
                 const r = dateRelative(ctx, gpa, &zone, fd, .{ .sec = newtime[1].sec, .nsec = @intCast(newtime[1].nsec) }) orelse {
-                    cli.warn(ctx, "invalid date format {f}", .{cli.quoteC(fd)});
+                    cli.warn(ctx, "invalid date format {f}", .{cli.quoteArg(ctx, fd)});
                     return 1;
                 };
                 newtime[1] = .{ .sec = r.sec, .nsec = r.nsec };
@@ -138,7 +138,7 @@ pub fn main(ctx: cli.Context) u8 {
         }
     } else if (flex_date) |fd| {
         const r = dateRelative(ctx, gpa, &zone, fd, now) orelse {
-            cli.warn(ctx, "invalid date format {f}", .{cli.quoteC(fd)});
+            cli.warn(ctx, "invalid date format {f}", .{cli.quoteArg(ctx, fd)});
             return 1;
         };
         newtime = .{ .{ .sec = r.sec, .nsec = r.nsec }, .{ .sec = r.sec, .nsec = r.nsec } };
@@ -182,7 +182,7 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: touch.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .cannot_touch => |f| cli.warn(ctx.*, "cannot touch {f}: {s}", .{ cli.quoteA(f.path), sys.errnoText(f.errno) }),
-        .set_times_failed => |f| cli.warn(ctx.*, "setting times of {f}: {s}", .{ cli.quoteA(f.path), sys.errnoText(f.errno) }),
+        .cannot_touch => |f| cli.warn(ctx.*, "cannot touch {f}: {s}", .{ cli.quoteNameA(ctx.*, f.path), sys.errnoText(f.errno) }),
+        .set_times_failed => |f| cli.warn(ctx.*, "setting times of {f}: {s}", .{ cli.quoteNameA(ctx.*, f.path), sys.errnoText(f.errno) }),
     }
 }

@@ -154,12 +154,12 @@ fn parseWidth(ctx: cli.Context, text: []const u8) ?usize {
         v = v *| 10 +| (c - '0');
     }
     if (!ok) {
-        cli.warn(ctx, "invalid number of columns: '{s}'", .{text});
+        cli.warn(ctx, "invalid number of columns: {f}", .{ cli.quoteArg(ctx, text) });
         return null;
     }
     // GNU keeps the last few values for its own use.
     if (v == 0 or v > std.math.maxInt(usize) - 9) {
-        cli.warn(ctx, "invalid number of columns: '{s}': Numerical result out of range", .{text});
+        cli.warn(ctx, "invalid number of columns: {f}: Numerical result out of range", .{ cli.quoteArg(ctx, text) });
         return null;
     }
     return v;

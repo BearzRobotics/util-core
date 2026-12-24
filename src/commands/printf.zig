@@ -41,7 +41,7 @@ pub fn main(ctx: cli.Context) u8 {
     };
     if (result.excess_argument) |first| {
         var wb: [4400]u8 = undefined;
-        const line = std.fmt.bufPrint(&wb, "{s}: warning: ignoring excess arguments, starting with {f}\n", .{ ctx.name, cli.quoteC(first) }) catch "";
+        const line = std.fmt.bufPrint(&wb, "{s}: warning: ignoring excess arguments, starting with {f}\n", .{ ctx.name, cli.quoteArg(ctx, first) }) catch "";
         Io.File.stderr().writeStreamingAll(ctx.io, line) catch {};
     }
     return result.status;
@@ -53,11 +53,11 @@ fn report(context: ?*anyopaque, ev: printf.Event) void {
         .missing_hex_digits => cli.warn(ctx.*, "missing hexadecimal number in escape", .{}),
         .invalid_universal_name => |h| cli.warn(ctx.*, "invalid universal character name \\{c}{s}", .{ @as(u8, if (h.len == 8) 'U' else 'u'), h }),
         .invalid_spec => |t| cli.warn(ctx.*, "{s}: invalid conversion specification", .{t}),
-        .not_numeric => |t| cli.warn(ctx.*, "{f}: expected a numeric value", .{cli.quoteC(t)}),
-        .partial_number => |t| cli.warn(ctx.*, "{f}: value not completely converted", .{cli.quoteC(t)}),
-        .number_out_of_range => |t| cli.warn(ctx.*, "{f}: Numerical result out of range", .{cli.quoteC(t)}),
-        .invalid_width => |t| cli.warn(ctx.*, "invalid field width: {f}", .{cli.quoteC(t)}),
-        .invalid_precision => |t| cli.warn(ctx.*, "invalid precision: {f}", .{cli.quoteC(t)}),
+        .not_numeric => |t| cli.warn(ctx.*, "{f}: expected a numeric value", .{cli.quoteArg(ctx.*, t)}),
+        .partial_number => |t| cli.warn(ctx.*, "{f}: value not completely converted", .{cli.quoteArg(ctx.*, t)}),
+        .number_out_of_range => |t| cli.warn(ctx.*, "{f}: Numerical result out of range", .{cli.quoteArg(ctx.*, t)}),
+        .invalid_width => |t| cli.warn(ctx.*, "invalid field width: {f}", .{cli.quoteArg(ctx.*, t)}),
+        .invalid_precision => |t| cli.warn(ctx.*, "invalid precision: {f}", .{cli.quoteArg(ctx.*, t)}),
         .field_too_wide => cli.warn(ctx.*, "write error: field width or precision too large", .{}),
         .char_constant_extra => |rest| {
             var buf: [4400]u8 = undefined;

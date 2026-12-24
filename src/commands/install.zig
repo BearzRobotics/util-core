@@ -40,7 +40,7 @@ fn extraMode(m: u32) bool {
 }
 
 fn run(ctx: cli.Context, out: *cli.Out) u8 {
-    var x: copy.Opts = .{};
+    var x: copy.Opts = .{ .utf8 = cli.utf8Locale(ctx.environ, false) };
     x.copy_as_regular = true;
     x.dereference = .always;
     x.unlink_dest_before_opening = true;
@@ -142,7 +142,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
     if (n_files <= @intFromBool(!(dir_arg or target_directory != null))) {
         if (n_files == 0) {
             cli.warn(ctx, "missing file operand", .{});
-        } else cli.warn(ctx, "missing destination file operand after {f}", .{cli.quoteA(operands[0])});
+        } else cli.warn(ctx, "missing destination file operand after {f}", .{cli.quoteNameA(ctx, operands[0])});
         return usageFail(ctx);
     }
     var e: E = .SUCCESS;
@@ -153,7 +153,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             return 1;
         }
         if (n_files > 2) {
-            cli.warn(ctx, "extra operand {f}", .{cli.quoteA(operands[2])});
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteNameA(ctx, operands[2])});
             return usageFail(ctx);
         }
     } else if (target_directory) |t| {
@@ -162,7 +162,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
         if (!target_ok) {
             const err: E = if (st == null) e else .NOTDIR;
             if (!(mkdir_and_install and err == .NOENT)) {
-                cli.warn(ctx, "failed to access {f}: {s}", .{ cli.quoteA(t), sys.errnoText(err) });
+                cli.warn(ctx, "failed to access {f}: {s}", .{ cli.quoteNameA(ctx, t), sys.errnoText(err) });
                 return 1;
             }
         }
@@ -173,13 +173,13 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             target_directory = last;
             n_files -= 1;
         } else if (n_files > 2) {
-            cli.warn(ctx, "target {f}: {s}", .{ cli.quoteA(last), sys.errnoText(if (st == null) e else .NOTDIR) });
+            cli.warn(ctx, "target {f}: {s}", .{ cli.quoteNameA(ctx, last), sys.errnoText(if (st == null) e else .NOTDIR) });
             return 1;
         }
     }
     if (specified_mode) |m| {
         const mm = mode_mod.apply(m, 0, false, 0) orelse {
-            cli.warn(ctx, "invalid mode {f}", .{cli.quoteC(m)});
+            cli.warn(ctx, "invalid mode {f}", .{cli.quoteArg(ctx, m)});
             return 1;
         };
         s.mode = mm;
@@ -209,7 +209,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             s.owner_id = u.uid;
         } else {
             const v = numparse.parseInt(u32, on, 0) catch {
-                cli.warn(ctx, "invalid user {f}", .{cli.quoteA(on)});
+                cli.warn(ctx, "invalid user {f}", .{cli.quoteNameA(ctx, on)});
                 return 1;
             };
             s.owner_id = v;
@@ -220,7 +220,7 @@ fn run(ctx: cli.Context, out: *cli.Out) u8 {
             s.group_id = g.gid;
         } else {
             const v = numparse.parseInt(u32, gn, 0) catch {
-                cli.warn(ctx, "invalid group {f}", .{cli.quoteA(gn)});
+                cli.warn(ctx, "invalid group {f}", .{cli.quoteNameA(ctx, gn)});
                 return 1;
             };
             s.group_id = v;

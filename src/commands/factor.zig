@@ -95,7 +95,7 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: factor.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .invalid_number => |t| cli.warn(ctx.*, "{f} is not a valid positive integer", .{cli.quoteC(t)}),
+        .invalid_number => |t| cli.warn(ctx.*, "{f} is not a valid positive integer", .{cli.quoteArg(ctx.*, t)}),
         .too_hard => |h| cli.warn(ctx.*, "{s}: too hard to factor (gave up after {d} elliptic curves)", .{ h.number, h.steps }),
         .out_of_memory => cli.warn(ctx.*, "memory exhausted", .{}),
     }

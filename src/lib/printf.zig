@@ -380,7 +380,7 @@ fn conversion(st: *State, f: []const u8, i: usize) ?usize {
             // The result goes back to a shell: it must never be cut short.
             var quoted: std.Io.Writer.Allocating = .init(st.env.gpa);
             defer quoted.deinit();
-            quoteShell(&quoted.writer, a) catch {
+            quoteShell(&quoted.writer, a, fu.localeIsUtf8(st.env)) catch {
                 st.oom = true; // the only way this writer fails
                 return null;
             };
@@ -470,8 +470,8 @@ fn invalidSpec(st: *State, text: []const u8) ?usize {
 
 /// Shell quoting as printf %q: plain when safe, '...' or $'...' otherwise
 /// (GNU shell-escape quoting, the rules of `quote.Quoted` without ':').
-fn quoteShell(w: *std.Io.Writer, name: []const u8) !void {
-    return quote.Quoted.format(.{ .name = name, .colon = false }, w);
+fn quoteShell(w: *std.Io.Writer, name: []const u8, utf8: bool) !void {
+    return quote.Quoted.format(.{ .name = name, .colon = false, .utf8 = utf8 }, w);
 }
 
 // ------------------------------------------------------------ numeric args

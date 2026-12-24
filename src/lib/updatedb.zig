@@ -174,7 +174,13 @@ pub fn run(env: Env, options: Options, observer: Observer) error{OutOfMemory}!Re
         error.Fatal => return .{ .status = 1 },
     };
     defer env.gpa.free(data);
-    return .{ .status = try replace(env, a, options.output, staging, data, observer) };
+    // As mv: into the directory, if the output names one.
+    var dest = options.output;
+    var stat_err: sys.E = .SUCCESS;
+    if (sys.fileStat(dest, true, &stat_err)) |st| {
+        if (st.isDir()) dest = try std.fs.path.join(a, &.{ dest, std.fs.path.basename(staging) });
+    }
+    return .{ .status = try replace(env, a, dest, staging, data, observer) };
 }
 
 /// Write `data` to a new file of an unguessable name, so that nothing planted

@@ -8,6 +8,8 @@
 # docs/compatibility/dircolors.md).
 UTIL="dircolors"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 
 # Under testlib's directory, which its trap removes.
 T=$(mktemp -d "$TEST_TMP/dircolors.XXXXXX") || exit 2

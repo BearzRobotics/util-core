@@ -25,7 +25,12 @@ fn stderrLine(ctx: cli.Context, comptime fmt: []const u8, args: anytype) void {
 fn report(context: ?*anyopaque, ev: updatedb.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .find_error => |e| stderrLine(ctx.*, "find: '{s}': {s}\n", .{ e.path, e.text }),
+        // A path such as "--localpaths" (an option given no value) is to GNU
+        // find an expression it does not know.
+        .find_error => |e| if (std.mem.startsWith(u8, e.path, "--"))
+            stderrLine(ctx.*, "find: unknown predicate `{s}'\n", .{e.path})
+        else
+            stderrLine(ctx.*, "find: '{s}': {s}\n", .{ e.path, e.text }),
         .find_bad_number => |e| stderrLine(ctx.*, "find: Expected a positive decimal integer argument to {s}, but got '{s}'\n", .{ e.option, e.value }),
         .user_failed => |e| stderrLine(ctx.*, "{s}: cannot search as user '{s}': {s}\n", .{ ctx.name, e.user, e.text }),
         .find_bad_regex => |e| stderrLine(ctx.*, "find: failed to compile regular expression '{s}': {s}\n", .{ e.pattern, e.text }),

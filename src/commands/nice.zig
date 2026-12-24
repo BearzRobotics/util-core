@@ -52,7 +52,7 @@ pub fn main(ctx: cli.Context) u8 {
     var delta: i64 = nice.default_adjustment;
     if (adjustment) |t| {
         delta = nice.parseAdjustment(t) catch {
-            cli.warn(ctx, "invalid adjustment {f}", .{cli.quoteC(t)});
+            cli.warn(ctx, "invalid adjustment {f}", .{cli.quoteArg(ctx, t)});
             return 125;
         };
     }

@@ -170,7 +170,7 @@ pub fn main(ctx: cli.Context) u8 {
                         }
                     }
                     if (found == null or ambiguous) {
-                        cli.warn(ctx, "{s} argument '{s}' for '--sort'\nValid arguments are:\n  - 'general-numeric'\n  - 'human-numeric'\n  - 'month'\n  - 'numeric'\n  - 'random'\n  - 'version'\nTry '{s} --help' for more information.", .{ if (found == null) "invalid" else "ambiguous", w, ctx.name });
+                        cli.warn(ctx, "{s} argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ if (found == null) "invalid" else "ambiguous", cli.quoteArg(ctx, w), cli.quoteArg(ctx, "--sort"), cli.quoteMarks(ctx, "\n  - 'general-numeric'\n  - 'human-numeric'\n  - 'month'\n  - 'numeric'\n  - 'random'\n  - 'version'"), ctx.name });
                         return 1;
                     }
                     setLetter(&cfg.gkey, letters[found.?], .both);
@@ -195,7 +195,7 @@ pub fn main(ctx: cli.Context) u8 {
                     } else if (std.mem.eql(u8, v, "quiet") or std.mem.eql(u8, v, "silent")) {
                         if (!setCheck(ctx, &cfg, .quiet)) return fail_status;
                     } else {
-                        cli.warn(ctx, "invalid argument '{s}' for '--check'\nValid arguments are:\n  - 'quiet', 'silent'\n  - 'diagnose-first'\nTry '{s} --help' for more information.", .{ v, ctx.name });
+                        cli.warn(ctx, "invalid argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, v), cli.quoteArg(ctx, "--check"), cli.quoteMarks(ctx, "\n  - 'quiet', 'silent'\n  - 'diagnose-first'"), ctx.name });
                         return 1;
                     }
                 },
@@ -274,7 +274,7 @@ pub fn main(ctx: cli.Context) u8 {
 
     if (!finishKeys(ctx, &cfg)) return fail_status;
     if (cfg.check != .none and cfg.files0_from == null and operands.items.len > 1) {
-        cli.warn(ctx, "extra operand '{s}' not allowed with -{c}", .{ operands.items[1], @as(u8, if (cfg.check == .quiet) 'C' else 'c') });
+        cli.warn(ctx, "extra operand {f} not allowed with -{c}", .{ cli.quoteNameA(ctx, operands.items[1]), @as(u8, if (cfg.check == .quiet) 'C' else 'c') });
         return fail_status;
     }
     // A check writes no output (--debug has messages of its own).
@@ -330,7 +330,7 @@ pub fn main(ctx: cli.Context) u8 {
     defer ctx.gpa.free(names0);
     if (cfg.files0_from) |list| {
         if (operands.items.len > 0) {
-            cli.warn(ctx, "extra operand '{s}'\nfile operands cannot be combined with --files0-from\nTry '{s} --help' for more information.", .{ operands.items[0], ctx.name });
+            cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --files0-from\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, operands.items[0]), ctx.name });
             return fail_status;
         }
         names0 = readAll(ctx, list) orelse return fail_status;
@@ -346,7 +346,7 @@ pub fn main(ctx: cli.Context) u8 {
             names.append(ctx.gpa, n) catch return oom(ctx);
         }
         if (names.items.len == 0) {
-            cli.warn(ctx, "no input from '{s}'", .{list});
+            cli.warn(ctx, "no input from {f}", .{cli.quoteArg(ctx, list)});
             return fail_status;
         }
     } else {
@@ -355,7 +355,7 @@ pub fn main(ctx: cli.Context) u8 {
     }
 
     if (cfg.check != .none and names.items.len > 1) {
-        cli.warn(ctx, "extra operand '{s}' not allowed with -{c}", .{ names.items[1], @as(u8, if (cfg.check == .quiet) 'C' else 'c') });
+        cli.warn(ctx, "extra operand {f} not allowed with -{c}", .{ cli.quoteNameA(ctx, names.items[1]), @as(u8, if (cfg.check == .quiet) 'C' else 'c') });
         return fail_status;
     }
 
@@ -380,7 +380,7 @@ fn report(context: ?*anyopaque, ev: sort.Event) void {
             cli.warn(ctx, "options '-{s}' are ignored", .{letters}),
         .note_r_last_resort => cli.warn(ctx, "option '-r' only applies to last-resort comparison", .{}),
         .random_open_failed => |e| cli.warn(ctx, "open failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
-        .random_eof => |path| cli.warn(ctx, "{f}: end of file", .{cli.quoteA(path)}),
+        .random_eof => |path| cli.warn(ctx, "{f}: end of file", .{cli.quoteNameA(ctx, path)}),
         .random_read_failed => |e| cli.warn(ctx, "read failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
         .open_failed => |e| {
             if (e.err == error.IsDir) {
@@ -401,19 +401,20 @@ fn report(context: ?*anyopaque, ev: sort.Event) void {
         .output_open_failed => |e| cli.warn(ctx, "open failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
         .write_failed => |e| {
             if (e.output == null) cli.noteStdoutFailure(cli.errText(r.stdout.err orelse error.WriteFailed));
+            const what = if (e.small) "fflush" else "write";
             if (e.output) |path| {
-                cli.warn(ctx, "write failed: {f}: {s}", .{ cli.quoteName(ctx, path), if (e.err) |err| cli.errText(err) else "write error" });
-            } else cli.warn(ctx, "write failed: 'standard output': {s}", .{cli.stdout_err orelse "write error"});
+                cli.warn(ctx, "{s} failed: {f}: {s}", .{ what, cli.quoteName(ctx, path), if (e.err) |err| cli.errText(err) else "write error" });
+            } else cli.warn(ctx, "{s} failed: 'standard output': {s}", .{ what, cli.stdout_err orelse "write error" });
             cli.warn(ctx, "write error", .{});
         },
         .out_of_memory => cli.warn(ctx, "memory exhausted", .{}),
-        .temporary_failed => |e| cli.warn(ctx, "cannot create temporary file in {f}: {s}", .{ cli.quoteA(e.directory), cli.errText(e.err) }),
-        .temporary_write_failed => |dir| cli.warn(ctx, "write failed: temporary file in {f}", .{cli.quoteA(dir)}),
+        .temporary_failed => |e| cli.warn(ctx, "cannot create temporary file in {f}: {s}", .{ cli.quoteNameA(ctx, e.directory), cli.errText(e.err) }),
+        .temporary_write_failed => |dir| cli.warn(ctx, "write failed: temporary file in {f}", .{cli.quoteNameA(ctx, dir)}),
         .compress_failed => |e| if (e.err == error.ProgramFailed)
             // GNU words it so whether compressing or decompressing failed.
-            cli.warn(ctx, "{f} [-d] terminated abnormally", .{cli.quoteA(e.program)})
+            cli.warn(ctx, "{f} [-d] terminated abnormally", .{cli.quoteNameA(ctx, e.program)})
         else
-            cli.warn(ctx, "couldn't execute {f}: {s}", .{ cli.quoteA(e.program), cli.errText(e.err) }),
+            cli.warn(ctx, "couldn't execute {f}: {s}", .{ cli.quoteNameA(ctx, e.program), cli.errText(e.err) }),
     }
 }
 
@@ -459,7 +460,6 @@ fn setLetter(o: *Ordering, c: u8, where: Where) void {
     }
 }
 
-
 fn unsupported(ctx: cli.Context, what: []const u8) u8 {
     cli.warn(ctx, "{s} is not implemented in this build", .{what});
     return fail_status;
@@ -494,7 +494,7 @@ fn setTab(ctx: cli.Context, cfg: *Config, given: *bool, arg: []const u8) bool {
         if (arg.len == 0) {
             cli.warn(ctx, "empty tab", .{});
         } else {
-            cli.warn(ctx, "multi-character tab '{s}'", .{arg});
+            cli.warn(ctx, "multi-character tab {f}", .{cli.quoteArg(ctx, arg)});
         }
         return false;
     }
@@ -559,7 +559,7 @@ fn badBufferSize(ctx: cli.Context, what: []const u8, arg: []const u8) ?usize {
 }
 
 fn badSpec(ctx: cli.Context, why: []const u8, spec: []const u8) bool {
-    cli.warn(ctx, "{s}: invalid field specification '{s}'", .{ why, spec });
+    cli.warn(ctx, "{s}: invalid field specification {f}", .{ why, cli.quoteArg(ctx, spec) });
     return false;
 }
 
@@ -570,7 +570,7 @@ fn parseCount(ctx: cli.Context, s: *[]const u8, msg: []const u8) ?usize {
     var i: usize = 0;
     while (i < s.len and std.ascii.isDigit(s.*[i])) : (i += 1) n = n *| 10 +| (s.*[i] - '0');
     if (i == 0) {
-        cli.warn(ctx, "{s}: invalid count at start of '{s}'", .{ msg, s.* });
+        cli.warn(ctx, "{s}: invalid count at start of {f}", .{ msg, cli.quoteArg(ctx, s.*) });
         return null;
     }
     s.* = s.*[i..];
@@ -618,7 +618,7 @@ fn parseObsolete(ctx: cli.Context, cfg: *Config, a: []const u8, args: []const []
         if (t.len > 0 and t[0] == '.') {
             t = t[1..];
             key.echar = digitsPrefix(&t) orelse {
-                cli.warn(ctx, "{s}: invalid number after '.': invalid count at start of '{s}'", .{ a2, t });
+                cli.warn(ctx, "{s}: invalid number after '.': invalid count at start of {f}", .{ a2, cli.quoteArg(ctx, t) });
                 return false;
             };
         }

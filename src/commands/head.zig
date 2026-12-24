@@ -9,6 +9,7 @@
 //! items in memory (as GNU does for non-seekable input).
 
 const std = @import("std");
+const bulkwriter = @import("../bulkwriter.zig");
 const cli = @import("../cli.zig");
 const count_arg = @import("../count_arg.zig");
 const head = @import("../lib/head.zig");
@@ -124,16 +125,20 @@ pub fn main(ctx: cli.Context) u8 {
 
     cfg.header = header;
     var buf: [8192]u8 = undefined;
-    var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
+    var stdout: bulkwriter.Watched = .{ .file = Io.File.stdout().writerStreaming(ctx.io, &buf) };
     const env: head.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const result = head.run(env, cfg, inputs.items, &stdout.interface, .{
+    const result = head.run(env, cfg, inputs.items, stdout.watch(), .{
         .context = @constCast(&ctx),
         .func = report,
     }) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
         error.WriteFailed => {
-            cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
-            cli.writeErrorWarn(ctx);
+            const reason = cli.errText(stdout.file.err orelse error.WriteFailed);
+            cli.noteStdoutFailure(reason);
+            if (stdout.large) {
+                cli.warned = true;
+                cli.warn(ctx, "error writing 'standard output': {s}", .{reason});
+            } else cli.writeErrorWarn(ctx);
             return 1;
         },
     };
@@ -172,7 +177,7 @@ fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *head.Options, header: *h
     // A size letter directly after the digits belongs to the count.
     if (i < a.len and std.mem.indexOfScalar(u8, "bkm", a[i]) != null) digits_end = i + 1;
     const num = count_arg.parse(a[1..digits_end]) orelse {
-        cli.warn(ctx, "invalid number of lines: '{s}'", .{a[1..digits_end]});
+        cli.warn(ctx, "invalid number of lines: {f}", .{cli.quoteArg(ctx, a[1..digits_end])});
         return false;
     };
     cfg.count = num.value;
@@ -190,7 +195,7 @@ fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *head.Options, header: *h
 
 fn setCount(ctx: cli.Context, cfg: *head.Options, bytes: bool, text: []const u8) bool {
     const c = count_arg.parse(text) orelse {
-        cli.warn(ctx, "invalid number of {s}: '{s}'", .{ if (bytes) "bytes" else "lines", text });
+        cli.warn(ctx, "invalid number of {s}: {f}", .{ if (bytes) "bytes" else "lines", cli.quoteArg(ctx, text) });
         return false;
     };
     cfg.bytes = bytes;

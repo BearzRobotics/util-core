@@ -16,8 +16,8 @@ const Io = std.Io;
 /// leak checking (their results live until exit).
 pub const default_db = locate.default_db;
 
-fn q(_: cli.Context, text: []const u8) cli.QuotedC {
-    return cli.quoteC(text);
+fn q(ctx: cli.Context, text: []const u8) cli.QuotedC {
+    return cli.quoteArg(ctx, text);
 }
 
 fn usageText(ctx: cli.Context) []const u8 {
@@ -131,7 +131,7 @@ pub fn main(ctx: cli.Context) u8 {
             },
             2000 => {
                 o.regex_syntax = fu.RegexSyntax.parse(opt.arg.?) orelse {
-                    cli.warn(ctx, "Unknown regular expression type {f}; valid types are 'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'.", .{q(ctx, opt.arg.?)});
+                    cli.warn(ctx, "Unknown regular expression type {f}; valid types are {s}.", .{ q(ctx, opt.arg.?), cli.quoteMarks(ctx, "'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'") });
                     return 1;
                 };
             },

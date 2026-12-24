@@ -69,13 +69,13 @@ pub fn main(ctx: cli.Context) u8 {
     if (prefix_arg) |pa| opts.prefix = pa;
     if (width_opt) |w| {
         opts.max_width = @intCast(parseWidth(w, fmt.max_width_limit) catch |e| {
-            cli.warn(ctx, "invalid width: {f}{s}", .{ cli.quoteC(w), if (e == error.range) ": Numerical result out of range" else "" });
+            cli.warn(ctx, "invalid width: {f}{s}", .{ cli.quoteArg(ctx, w), if (e == error.range) ": Numerical result out of range" else "" });
             return 1;
         });
     }
     if (goal_opt) |g| {
         opts.goal_width = @intCast(parseWidth(g, @intCast(opts.max_width)) catch |e| {
-            cli.warn(ctx, "invalid width: {f}{s}", .{ cli.quoteC(g), if (e == error.range) ": Value too large for defined data type" else "" });
+            cli.warn(ctx, "invalid width: {f}{s}", .{ cli.quoteArg(ctx, g), if (e == error.range) ": Value too large for defined data type" else "" });
             return 1;
         });
         if (width_opt == null) opts.max_width = opts.goal_width.? + 10;

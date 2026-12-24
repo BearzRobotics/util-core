@@ -33,7 +33,7 @@ pub fn main(ctx: cli.Context) u8 {
         if (lib.parseInterval(op)) |seconds| {
             total += seconds;
         } else {
-            cli.warn(ctx, "invalid time interval {f}", .{cli.quoteC(op)});
+            cli.warn(ctx, "invalid time interval {f}", .{cli.quoteArg(ctx, op)});
             bad = true;
         }
     }

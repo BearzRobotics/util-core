@@ -69,13 +69,13 @@ fn report(context: ?*anyopaque, ev: rmdir.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .removing => {},
-        .failed => |f| cli.warn(ctx.*, "failed to remove {s}{f}: {s}", .{ if (f.is_parent) "directory " else "", cli.quoteA(f.path), errMessage(f.err) }),
+        .failed => |f| cli.warn(ctx.*, "failed to remove {s}{f}: {s}", .{ if (f.is_parent) "directory " else "", cli.quoteNameA(ctx.*, f.path), errMessage(f.err) }),
     }
 }
 
 fn reportVerbose(context: ?*anyopaque, ev: rmdir.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    if (ev == .removing) cli.say(ctx.*, "removing directory, {f}", .{cli.quoteA(ev.removing)});
+    if (ev == .removing) cli.say(ctx.*, "removing directory, {f}", .{cli.quoteNameA(ctx.*, ev.removing)});
     report(context, ev);
 }
 

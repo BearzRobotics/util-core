@@ -6,6 +6,8 @@
 UTIL="truncate"
 SPARSE_FILES=1
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 TREE_SIZES=1
 S='printf 0123456789 > ten; : > empty; head -c 5000 /dev/zero > big'
 for sz in 0 1 5 10 11 100 4096 1K 1KB 1KiB 2M 1G 1T 2K 1b; do

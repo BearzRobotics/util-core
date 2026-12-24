@@ -388,6 +388,19 @@ pub fn quoteNameA(ctx: Context, name: []const u8) Quoted {
     return .{ .name = name, .always = true, .utf8 = utf8Locale(ctx.environ, false) };
 }
 
+/// `quoteC` knowing the locale: GNU's quote(), which in a UTF-8 locale puts
+/// ‘ and ’ around the text and leaves printable characters as they are.
+pub fn quoteArg(ctx: Context, text: []const u8) QuotedC {
+    return .{ .text = text, .utf8 = utf8Locale(ctx.environ, false) };
+}
+
+/// `text`, a fixed part of a message such as a list of valid arguments, with
+/// each 'word' in it as `quoteArg` would show it.
+pub fn quoteMarks(ctx: Context, comptime text: []const u8) []const u8 {
+    const marked = comptime quote_impl.curlyMarks(text);
+    return if (utf8Locale(ctx.environ, false)) marked else text;
+}
+
 /// Human-readable text for common file errors, matching strerror() wording
 /// that GNU tools print. Falls back to the Zig error name.
 pub const errText = @import("errtext.zig").errText;

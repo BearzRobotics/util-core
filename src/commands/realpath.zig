@@ -117,7 +117,7 @@ pub fn main(ctx: cli.Context) u8 {
     };
     if (result.bad_base) |b| {
         // -q does not cover a directory the whole run depends on.
-        cli.warn(ctx, "{f}: {s}", .{ cli.quote(b.name), paths.errorText(b.failure) });
+        cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, b.name), paths.errorText(b.failure) });
         return 1;
     }
     if (!cli.flushWriter(&stdout)) return 1;
@@ -134,7 +134,7 @@ fn report(context: ?*anyopaque, ev: realpath.Event) void {
     const r: *Report = @ptrCast(@alignCast(context.?));
     if (r.quiet) return;
     r.out.flush() catch {};
-    cli.warn(r.ctx.*, "{f}: {s}", .{ cli.quote(ev.name), paths.errorText(ev.failure) });
+    cli.warn(r.ctx.*, "{f}: {s}", .{ cli.quoteName(r.ctx.*, ev.name), paths.errorText(ev.failure) });
 }
 
 fn help(ctx: cli.Context) u8 {

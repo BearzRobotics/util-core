@@ -36,15 +36,15 @@ pub fn main(ctx: cli.Context) u8 {
     if (files.items.len < 2) {
         if (files.items.len == 0) {
             cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
-        } else cli.warn(ctx, "missing operand after {f}\nTry '{s} --help' for more information.", .{ cli.quoteA(files.items[0]), ctx.name });
+        } else cli.warn(ctx, "missing operand after {f}\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, files.items[0]), ctx.name });
         return 1;
     }
     if (files.items.len > 2) {
-        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteA(files.items[2]), ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, files.items[2]), ctx.name });
         return 1;
     }
     link.run(.{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ }, files.items[0], files.items[1]) catch |e| {
-        cli.warn(ctx, "cannot create link {f} to {f}: {s}", .{ cli.quoteA(files.items[1]), cli.quoteA(files.items[0]), cli.errText(e) });
+        cli.warn(ctx, "cannot create link {f} to {f}: {s}", .{ cli.quoteNameA(ctx, files.items[1]), cli.quoteNameA(ctx, files.items[0]), cli.errText(e) });
         return 1;
     };
     return 0;

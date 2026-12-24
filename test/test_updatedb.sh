@@ -306,4 +306,16 @@ if userns setpriv --reuid=65534 --regid=65534 --clear-groups true 2>/dev/null &&
 else
     skip_test "searching as another user (needs unshare with a subordinate id range)"
 fi
+# --output naming a directory: the script's mv puts FILE.n inside it.
+mkdir -p "$W/od/g/src" "$W/od/g/db" "$W/od/u/src" "$W/od/u/db"
+for w in g u; do
+    if [ $w = g ]; then p=$FU/updatedb; else p=$BIN_DIR/updatedb; fi
+    (cd "$W/od/$w" && LC_ALL=C "$p" --localpaths="$PWD/src" --output=db >out 2>&1; echo "status $?" >>out; ls db >>out)
+done
+if cmp -s "$W/od/g/out" "$W/od/u/out"; then PASS=$((PASS + 1)); echo "PASS --output=DIRECTORY"
+else FAIL=$((FAIL + 1)); echo "FAIL --output=DIRECTORY"; cat "$W/od/u/out"; fi
+if LC_ALL=C timeout 30 "$BIN_DIR/updatedb" --localpaths --output="$W/od/lp" 2>&1 | grep -qx "find: unknown predicate \`--localpaths'"; then
+    PASS=$((PASS + 1)); echo "PASS --localpaths with no value"
+else FAIL=$((FAIL + 1)); echo "FAIL --localpaths with no value"; fi
+
 cd /; print_summary

@@ -102,7 +102,9 @@ pub const Event = union(enum) {
     disorder: struct { name: []const u8, line: usize, text: []const u8, term: u8 },
     output_open_failed: struct { path: []const u8, err: anyerror },
     /// Writing the result failed; `streaming` for the -m path that writes as it reads.
-    write_failed: struct { output: ?[]const u8, streaming: bool, err: ?anyerror = null },
+    /// `small`: the whole output fits the buffer GNU sort holds until it
+    /// closes the file.
+    write_failed: struct { output: ?[]const u8, streaming: bool, err: ?anyerror = null, small: bool = false },
     out_of_memory,
     /// No temporary file could be made in `directory`.
     temporary_failed: struct { directory: []const u8, err: anyerror },
@@ -315,7 +317,7 @@ pub fn run(env: Env, opts: Options, inputs: []const []const u8, out_w: *Io.Write
     }
     out.flush();
     if (out.failed or closeFailed(&out_file)) {
-        obs.emit(.{ .write_failed = .{ .output = opts.output, .streaming = false, .err = out.file_error } });
+        obs.emit(.{ .write_failed = .{ .output = opts.output, .streaming = false, .err = out.file_error, .small = out.offered <= 4096 } });
         return .{ .status = fail_status };
     }
     return .{ .status = 0 };
@@ -1401,7 +1403,7 @@ fn mergeStream(env: Env, obs: Observer, out_w: *Io.Writer, s: *const Sorter, cfg
     if (status != 0) return status;
     out.flush();
     if (out.failed) {
-        obs.emit(.{ .write_failed = .{ .output = null, .streaming = true } });
+        obs.emit(.{ .write_failed = .{ .output = null, .streaming = true, .small = out.offered <= 4096 } });
         return fail_status;
     }
     return 0;

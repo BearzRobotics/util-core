@@ -31,7 +31,7 @@ pub fn run(ctx: cli.Context, bracket: bool) u8 {
     else
         test_lib.evaluate(env, tokens, .{}, observer)) catch |e| switch (e) {
         error.MissingBracket => {
-            cli.warn(ctx, "missing ']'", .{});
+            cli.warn(ctx, "missing {f}", .{cli.quoteArg(ctx, "]")});
             return 2;
         },
         error.Syntax => return 2,
@@ -43,15 +43,15 @@ fn report(context: ?*anyopaque, ev: test_lib.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .no_length_for => |op| cli.warn(ctx.*, "{s} does not accept -l", .{op}),
-        .extra_argument => |t| cli.warn(ctx.*, "extra argument {f}", .{cli.quoteC(t)}),
-        .missing_argument_after => |t| cli.warn(ctx.*, "missing argument after {f}", .{cli.quoteC(t)}),
-        .binary_operator_expected => |t| cli.warn(ctx.*, "{f}: binary operator expected", .{cli.quoteC(t)}),
-        .unary_operator_expected => |t| cli.warn(ctx.*, "{f}: unary operator expected", .{cli.quoteC(t)}),
-        .invalid_integer => |t| cli.warn(ctx.*, "invalid integer {f}", .{cli.quoteC(t)}),
+        .extra_argument => |t| cli.warn(ctx.*, "extra argument {f}", .{cli.quoteArg(ctx.*, t)}),
+        .missing_argument_after => |t| cli.warn(ctx.*, "missing argument after {f}", .{cli.quoteArg(ctx.*, t)}),
+        .binary_operator_expected => |t| cli.warn(ctx.*, "{f}: binary operator expected", .{cli.quoteArg(ctx.*, t)}),
+        .unary_operator_expected => |t| cli.warn(ctx.*, "{f}: unary operator expected", .{cli.quoteArg(ctx.*, t)}),
+        .invalid_integer => |t| cli.warn(ctx.*, "invalid integer {f}", .{cli.quoteArg(ctx.*, t)}),
         .close_paren_expected => |found| if (found) |f|
-            cli.warn(ctx.*, "{f} expected, found {f}", .{ cli.quoteC(")"), cli.quoteC(f) })
+            cli.warn(ctx.*, "{f} expected, found {f}", .{ cli.quoteArg(ctx.*, ")"), cli.quoteArg(ctx.*, f) })
         else
-            cli.warn(ctx.*, "{f} expected", .{cli.quoteC(")")}),
+            cli.warn(ctx.*, "{f} expected", .{cli.quoteArg(ctx.*, ")")}),
     }
 }
 

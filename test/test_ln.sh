@@ -3,6 +3,8 @@
 # include symlink targets.
 UTIL="ln"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 TREE_LINKS=1    # a copy must not pass for a hard link
 S='echo A > a; echo B > b; mkdir d; echo C > d/c; ln -s a sl; ln -s d sd; ln -s nowhere dang'
 

@@ -3,6 +3,8 @@
 # for prompts come from TREE_STDIN; without it standard input is /dev/null.
 UTIL="rm"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 S='echo x > a; : > empty; echo y > b; mkdir d; echo z > d/f; mkdir d/sub; echo w > d/sub/g; mkdir e; ln -s a sl; ln -s d sd; ln -s nowhere dang; mkfifo ff; echo r > ro; chmod 444 ro; mkdir full; touch full/1 full/2 full/3; mkdir ro_dir; touch ro_dir/f; chmod 555 ro_dir; touch "sp ace"'
 yes_all="$(mktemp)"; yes y | head -50 > "$yes_all"
 no_all="$(mktemp)"; yes n | head -50 > "$no_all"

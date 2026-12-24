@@ -4,6 +4,8 @@
 # unprivileged user those cases compare the diagnostics.
 UTIL="mknod"
 . "$(dirname "$0")/testlib.sh"
+# Both programs in one locale; test_quoting.sh covers the UTF-8 marks.
+export LC_ALL=C
 help_cmp
 S='touch exists; mkdir d'
 run_tree "no args"            "$S"

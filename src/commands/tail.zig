@@ -14,6 +14,7 @@
 //! last N items in memory.
 
 const std = @import("std");
+const bulkwriter = @import("../bulkwriter.zig");
 const numparse = @import("../numparse.zig");
 const cli = @import("../cli.zig");
 const count_arg = @import("../count_arg.zig");
@@ -77,7 +78,7 @@ pub fn main(ctx: cli.Context) u8 {
                         8 => if (!setPid(ctx, &cfg, val)) return 1,
                         else => {
                             _ = numparse.parseInt(u64, val, 10) catch {
-                                cli.warn(ctx, "invalid maximum number of unchanged stats between opens: '{s}'", .{val});
+                                cli.warn(ctx, "invalid maximum number of unchanged stats between opens: {f}", .{cli.quoteArg(ctx, val)});
                                 return 1;
                             };
                         },
@@ -88,7 +89,7 @@ pub fn main(ctx: cli.Context) u8 {
                     if (eq) |e| {
                         const how = a[e + 1 ..];
                         if (how.len == 0 or !(std.mem.startsWith(u8, "descriptor", how) or std.mem.startsWith(u8, "name", how))) {
-                            cli.warn(ctx, "invalid argument '{s}' for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'\nTry '{s} --help' for more information.", .{ how, ctx.name });
+                            cli.warn(ctx, "invalid argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, how), cli.quoteArg(ctx, "--follow"), cli.quoteMarks(ctx, "\n  - 'descriptor'\n  - 'name'"), ctx.name });
                             return 1;
                         }
                         cfg.follow_name = std.mem.startsWith(u8, "name", how);
@@ -170,16 +171,20 @@ pub fn main(ctx: cli.Context) u8 {
     cfg.header = header;
     if (cfg.follow and isPipeOrSocket(ctx, Io.File.stdout())) cfg.output = Io.File.stdout();
     var buf: [8192]u8 = undefined;
-    var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
+    var stdout: bulkwriter.Watched = .{ .file = Io.File.stdout().writerStreaming(ctx.io, &buf) };
     const env: tail.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
-    const result = tail.run(env, cfg, lib_inputs.items, &stdout.interface, .{
+    const result = tail.run(env, cfg, lib_inputs.items, stdout.watch(), .{
         .context = @constCast(&ctx),
         .func = report,
     }) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
         error.WriteFailed => {
-            cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
-            cli.writeErrorWarn(ctx);
+            const reason = cli.errText(stdout.file.err orelse error.WriteFailed);
+            cli.noteStdoutFailure(reason);
+            if (stdout.large) {
+                cli.warned = true;
+                cli.warn(ctx, "error writing 'standard output': {s}", .{reason});
+            } else cli.writeErrorWarn(ctx);
             return 1;
         },
     };
@@ -246,7 +251,7 @@ fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *tail.Options) bool {
     while (i < a.len and std.ascii.isDigit(a[i])) i += 1;
     var count: u64 = 10;
     if (i > 1) count = numparse.parseInt(u64, a[1..i], 10) catch {
-        cli.warn(ctx, "invalid number: '{s}': Numerical result out of range", .{a});
+        cli.warn(ctx, "invalid number: {f}: Numerical result out of range", .{cli.quoteArg(ctx, a)});
         return false;
     };
     cfg.from_start = a[0] == '+';
@@ -266,7 +271,7 @@ fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *tail.Options) bool {
 
 fn setCount(ctx: cli.Context, cfg: *tail.Options, bytes: bool, text: []const u8) bool {
     const c = count_arg.parse(text) orelse {
-        cli.warn(ctx, "invalid number of {s}: '{s}'", .{ if (bytes) "bytes" else "lines", text });
+        cli.warn(ctx, "invalid number of {s}: {f}", .{ if (bytes) "bytes" else "lines", cli.quoteArg(ctx, text) });
         return false;
     };
     cfg.bytes = bytes;
@@ -278,7 +283,7 @@ fn setCount(ctx: cli.Context, cfg: *tail.Options, bytes: bool, text: []const u8)
 fn setSleep(ctx: cli.Context, cfg: *tail.Options, text: []const u8) bool {
     const v = numparse.parseFloat(f64, text) catch -1;
     if (!(v >= 0)) {
-        cli.warn(ctx, "invalid number of seconds: '{s}'", .{text});
+        cli.warn(ctx, "invalid number of seconds: {f}", .{cli.quoteArg(ctx, text)});
         return false;
     }
     cfg.sleep_seconds = v;
@@ -288,7 +293,7 @@ fn setSleep(ctx: cli.Context, cfg: *tail.Options, text: []const u8) bool {
 fn setPid(ctx: cli.Context, cfg: *tail.Options, text: []const u8) bool {
     const v = numparse.parseInt(i32, text, 10) catch -1;
     if (v < 0) {
-        cli.warn(ctx, "invalid PID: '{s}'", .{text});
+        cli.warn(ctx, "invalid PID: {f}", .{cli.quoteArg(ctx, text)});
         return false;
     }
     cfg.pid = v;

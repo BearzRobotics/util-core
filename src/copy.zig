@@ -91,6 +91,10 @@ pub const Sink = struct {
 };
 
 pub const Opts = struct {
+    /// Names in messages are shown for a UTF-8 locale (`cli.utf8Locale`):
+    /// printable characters as they are, not escaped byte by byte.
+    utf8: bool = false,
+
     backup_type: backup.Type = .none,
 
     dereference: Deref = .undefined,
@@ -339,6 +343,16 @@ pub const Copier = struct {
         c.sink.observer.emit(ev);
     }
 
+    /// `name` as GNU's quoteaf shows it in this locale.
+    pub fn qa(c: *const Copier, name: []const u8) quote.Quoted {
+        return .{ .name = name, .always = true, .utf8 = c.x.utf8 };
+    }
+
+    /// `name` as GNU's quotef shows it in this locale.
+    pub fn qn(c: *const Copier, name: []const u8) quote.Quoted {
+        return .{ .name = name, .utf8 = c.x.utf8 };
+    }
+
     pub fn errPrint(c: *Copier, comptime fmt: []const u8, args: anytype) void {
         c.emit(.flush);
         const text = std.fmt.allocPrint(c.gpa, fmt, args) catch return c.emit(.{ .diag = "memory exhausted" });
@@ -376,7 +390,7 @@ pub const Copier = struct {
 
     /// "WHAT 'NAME': error", and false for the caller to return.
     fn fail(c: *Copier, what: []const u8, name: []const u8, e: E) bool {
-        c.errPrint("{s} {f}: {s}", .{ what, quote.quoteA(name), sys.errnoText(e) });
+        c.errPrint("{s} {f}: {s}", .{ what, c.qa(name), sys.errnoText(e) });
         return false;
     }
 
@@ -393,12 +407,12 @@ pub const Copier = struct {
 
     fn sayPair(c: *Copier, verb: []const u8, it: Item, saved: ?Backup) void {
         if (saved) |b| {
-            c.say("{s}{f} -> {f} (backup: {f})\n", .{ verb, quote.quoteA(it.src_name), quote.quoteA(it.dst_name), quote.quoteA(b.full) });
-        } else c.say("{s}{f} -> {f}\n", .{ verb, quote.quoteA(it.src_name), quote.quoteA(it.dst_name) });
+            c.say("{s}{f} -> {f} (backup: {f})\n", .{ verb, c.qa(it.src_name), c.qa(it.dst_name), c.qa(b.full) });
+        } else c.say("{s}{f} -> {f}\n", .{ verb, c.qa(it.src_name), c.qa(it.dst_name) });
     }
 
     fn sayRemoved(c: *Copier, name: []const u8) void {
-        if (c.x.verbose) c.say("removed {f}\n", .{quote.quoteA(name)});
+        if (c.x.verbose) c.say("removed {f}\n", .{c.qa(name)});
     }
 
     /// Nothing is to be done for `it`, and that is not a failure. A move must
@@ -436,7 +450,7 @@ pub const Copier = struct {
 
         if (st.isDir() and !x.recursive) {
             const why: []const u8 = if (x.install_mode) "" else "-r not specified; ";
-            c.errPrint("{s}omitting directory {f}", .{ why, quote.quoteA(it.src_name) });
+            c.errPrint("{s}omitting directory {f}", .{ why, c.qa(it.src_name) });
             return false;
         }
 
@@ -446,7 +460,7 @@ pub const Copier = struct {
         if (noted) {
             if (listed(&c.src_info, idOf(st), it.dst_name)) {
                 const kind: []const u8 = if (st.isDir()) "directory" else "file";
-                c.errPrint("warning: source {s} {f} specified more than once", .{ kind, quote.quoteA(it.src_name) });
+                c.errPrint("warning: source {s} {f} specified more than once", .{ kind, c.qa(it.src_name) });
                 return c.leave(it, rename_succeeded);
             }
             if (!x.move_mode and !st.isDir()) c.list(&c.src_info, idOf(st), it.dst_name) catch return c.outOfMemory();
@@ -489,7 +503,7 @@ pub const Copier = struct {
         if (it.top() and follow_dst and c.dest_info.count() != 0) {
             if (it.dst.stat(false, &err)) |own| {
                 if (own.isLink() and listed(&c.dest_info, idOf(own), it.dst_name)) {
-                    c.errPrint("will not copy {f} through just-created symlink {f}", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name) });
+                    c.errPrint("will not copy {f} through just-created symlink {f}", .{ c.qa(it.src_name), c.qa(it.dst_name) });
                     return false;
                 }
             }
@@ -504,7 +518,7 @@ pub const Copier = struct {
             if (x.backup_type != .none and (x.move_mode or !old.isDir()) and !isDots(baseName(it.src.name))) {
                 if (x.backup_type != .numbered and c.backupIsSource(it)) {
                     const verb: []const u8 = if (x.move_mode) "moved" else "copied";
-                    c.errPrint("backing up {f} might destroy source;  {f} not {s}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name), verb });
+                    c.errPrint("backing up {f} might destroy source;  {f} not {s}", .{ c.qa(it.dst_name), c.qa(it.src_name), verb });
                     return false;
                 }
                 if (backup.backupRename(c.env, x.backup_suffix, c.arena.allocator(), it.dst.fd(), it.dst.name, x.backup_type, &err)) |name| {
@@ -547,11 +561,11 @@ pub const Copier = struct {
         var made: Made = .ok;
         if (st.isDir() and c.made_dirs.contains(idOf(st))) {
             // The copy has reached its own output.
-            c.errPrint("cannot copy a directory, {f}, into itself, {f}", .{ quote.quoteA(c.top_src), quote.quoteA(c.top_dst) });
+            c.errPrint("cannot copy a directory, {f}, into itself, {f}", .{ c.qa(c.top_src), c.qa(c.top_dst) });
             into_self.* = true;
             made = .failed;
         } else if (earlier != null and st.isDir() and !follow and !x.hard_link) {
-            c.errPrint("will not create hard link {f} to directory {f}", .{ quote.quoteA(it.dst_name), quote.quoteA(earlier.?) });
+            c.errPrint("will not create hard link {f} to directory {f}", .{ c.qa(it.dst_name), c.qa(earlier.?) });
             made = .failed;
         } else if (earlier != null and !st.isDir() and !x.hard_link) {
             // The linked name gets no line of its own when moving.
@@ -563,7 +577,7 @@ pub const Copier = struct {
                 if (renaming == .EXIST) renaming = sys.renameAt(it.src.fd(), it.src.name, it.dst.fd(), it.dst.name, 0);
                 const e = renaming orelse return c.renamed(it, saved, rename_succeeded);
                 if (e == .INVAL) {
-                    c.errPrint("cannot move {f} to a subdirectory of itself, {f}", .{ quote.quoteA(c.top_src), quote.quoteA(c.top_dst) });
+                    c.errPrint("cannot move {f} to a subdirectory of itself, {f}", .{ c.qa(c.top_src), c.qa(c.top_dst) });
                     into_self.* = true;
                     return true;
                 }
@@ -572,7 +586,7 @@ pub const Copier = struct {
                     // These say something about what is there already.
                     switch (e) {
                         .EXIST, .NOTEMPTY, .ISDIR, .DQUOT, .NOSPC, .MLINK, .TXTBSY => return c.fail("cannot overwrite", it.dst_name, e),
-                        else => c.errPrint("cannot move {f} to {f}: {s}", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name), sys.errnoText(e) }),
+                        else => c.errPrint("cannot move {f} to {f}: {s}", .{ c.qa(it.src_name), c.qa(it.dst_name), sys.errnoText(e) }),
                     }
                     return false;
                 }
@@ -581,7 +595,7 @@ pub const Copier = struct {
                 // arrived.
                 if (sys.unlinkAt(it.dst.fd(), it.dst.name, st.isDir())) |ue| {
                     if (ue != .NOENT) {
-                        c.errPrint("inter-device move failed: {f} to {f}; unable to remove target: {s}", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name), sys.errnoText(ue) });
+                        c.errPrint("inter-device move failed: {f} to {f}; unable to remove target: {s}", .{ c.qa(it.src_name), c.qa(it.dst_name), sys.errnoText(ue) });
                         if (recorded) _ = c.copied.remove(idOf(st));
                         return false;
                     }
@@ -623,7 +637,7 @@ pub const Copier = struct {
         // far as noticing that there is nothing to exchange with.
         const failure: ?E = if (nothing_there) .NOENT else sys.renameAt(it.src.fd(), it.src.name, it.dst.fd(), it.dst.name, sys.RENAME_EXCHANGE);
         const e = failure orelse {
-            if (c.x.verbose) c.say("exchanged {f} <-> {f}\n", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name) });
+            if (c.x.verbose) c.say("exchanged {f} <-> {f}\n", .{ c.qa(it.src_name), c.qa(it.dst_name) });
             return true;
         };
         // EINVAL also means a file system that cannot exchange.
@@ -633,7 +647,7 @@ pub const Copier = struct {
             "one is inside the other"
         else
             sys.errnoText(.OPNOTSUPP);
-        c.errPrint("cannot exchange {f} and {f}: {s}", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name), why });
+        c.errPrint("cannot exchange {f} and {f}: {s}", .{ c.qa(it.src_name), c.qa(it.dst_name), why });
         return false;
     }
 
@@ -647,11 +661,11 @@ pub const Copier = struct {
 
         if (overwrites and (x.update == .none or x.update == .none_fail)) {
             if (x.update == .none_fail) {
-                c.errPrint("not replacing {f}", .{quote.quoteA(it.dst_name)});
+                c.errPrint("not replacing {f}", .{c.qa(it.dst_name)});
                 if (rename_succeeded) |r| r.* = true;
                 return false;
             }
-            if (x.debug) c.say("skipped {f}\n", .{quote.quoteA(it.dst_name)});
+            if (x.debug) c.say("skipped {f}\n", .{c.qa(it.dst_name)});
             return c.leave(it, rename_succeeded);
         }
 
@@ -666,13 +680,13 @@ pub const Copier = struct {
             .distinct => {},
             .nothing_to_do => return c.leave(it, rename_succeeded),
             .refuse => {
-                c.errPrint("{f} and {f} are the same file", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name) });
+                c.errPrint("{f} and {f} are the same file", .{ c.qa(it.src_name), c.qa(it.dst_name) });
                 return false;
             },
         };
 
         if (x.update == .older and !st.isDir() and !newer(st, old)) {
-            if (x.debug) c.say("skipped {f}\n", .{quote.quoteA(it.dst_name)});
+            if (x.debug) c.say("skipped {f}\n", .{c.qa(it.dst_name)});
             const kept = c.leave(it, rename_succeeded);
             // What is already there stands for this file: another name of it
             // met later is linked here, even without --preserve=links.
@@ -691,8 +705,8 @@ pub const Copier = struct {
 
         if (st.isDir() != old.isDir() and x.backup_type == .none) {
             if (st.isDir()) {
-                c.errPrint("cannot overwrite non-directory {f} with directory {f}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name) });
-            } else c.errPrint("cannot overwrite directory {f} with non-directory {f}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name) });
+                c.errPrint("cannot overwrite non-directory {f} with directory {f}", .{ c.qa(it.dst_name), c.qa(it.src_name) });
+            } else c.errPrint("cannot overwrite directory {f} with non-directory {f}", .{ c.qa(it.dst_name), c.qa(it.src_name) });
             return false;
         }
 
@@ -701,7 +715,7 @@ pub const Copier = struct {
                 // A just-made link that would be written through is reported
                 // by the caller.
                 if (!(follow_dst and own.isLink()) and listed(&c.dest_info, idOf(own), it.dst_name)) {
-                    c.errPrint("will not overwrite just-created {f} with {f}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name) });
+                    c.errPrint("will not overwrite just-created {f} with {f}", .{ c.qa(it.dst_name), c.qa(it.src_name) });
                     return false;
                 }
             }
@@ -906,7 +920,7 @@ pub const Copier = struct {
     fn linkEarlier(c: *Copier, earlier: []const u8, it: Item, follow: bool) bool {
         var replaced = false;
         if (c.link(.path(earlier), it.dst, follow, true, &replaced)) |e| {
-            c.errPrint("cannot create hard link {f} to {f}: {s}", .{ quote.quoteA(it.dst_name), quote.quoteA(earlier), sys.errnoText(e) });
+            c.errPrint("cannot create hard link {f} to {f}: {s}", .{ c.qa(it.dst_name), c.qa(earlier), sys.errnoText(e) });
             return false;
         }
         if (replaced) c.sayRemoved(it.dst_name);
@@ -918,7 +932,7 @@ pub const Copier = struct {
         if (sys.renameAt(it.dst.fd(), b.name, it.dst.fd(), it.dst.name, 0)) |e| {
             _ = c.fail("cannot un-backup", it.dst_name, e);
         } else if (c.x.verbose) {
-            c.say("{f} -> {f} (unbackup)\n", .{ quote.quoteA(b.full), quote.quoteA(it.dst_name) });
+            c.say("{f} -> {f} (unbackup)\n", .{ c.qa(b.full), c.qa(it.dst_name) });
         }
     }
 
@@ -972,7 +986,7 @@ pub const Copier = struct {
     fn ownerFailure(c: *Copier, e: E, dst_name: []const u8, is_link: bool) Owner {
         if (refused(e) and !c.x.chown_privileges) return .lost;
         if (is_link) {
-            c.errPrint("failed to preserve ownership for {f}: {s}", .{ quote.quote(dst_name), sys.errnoText(e) });
+            c.errPrint("failed to preserve ownership for {f}: {s}", .{ c.qn(dst_name), sys.errnoText(e) });
         } else _ = c.fail("failed to preserve ownership for", dst_name, e);
         return if (c.x.require_preserve) .give_up else .lost;
     }
@@ -1102,7 +1116,7 @@ pub const Copier = struct {
         var up = it.parent;
         while (up) |a| : (up = a.up) {
             if (std.meta.eql(a.id, idOf(st))) {
-                c.errPrint("cannot copy cyclic symbolic link {f}", .{quote.quoteA(it.src_name)});
+                c.errPrint("cannot copy cyclic symbolic link {f}", .{c.qa(it.src_name)});
                 return .failed;
             }
         }
@@ -1129,7 +1143,7 @@ pub const Copier = struct {
                 }
             }
             if (x.verbose) {
-                if (x.move_mode) c.say("created directory {f}\n", .{quote.quoteA(it.dst_name)}) else c.sayPair("", it, null);
+                if (x.move_mode) c.say("created directory {f}\n", .{c.qa(it.dst_name)}) else c.sayPair("", it, null);
             }
         }
         c.noteDestination(it);
@@ -1218,7 +1232,7 @@ pub const Copier = struct {
         } else if (x.hard_link) {
             var replaced = false;
             if (c.link(it.src, it.dst, follow, x.unlink_dest_after_failed_open, &replaced)) |e| {
-                c.errPrint("cannot create hard link {f} to {f}: {s}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name), sys.errnoText(e) });
+                c.errPrint("cannot create hard link {f} to {f}: {s}", .{ c.qa(it.dst_name), c.qa(it.src_name), sys.errnoText(e) });
                 return .failed;
             }
             // The link shares the source's inode: there is nothing to set.
@@ -1252,7 +1266,7 @@ pub const Copier = struct {
             if (sys.fileStat(".", true, &err)) |cwd| {
                 if (sys.fileStatAt(it.dst.fd(), if (prefix.len == 0) "." else prefix, true, &err)) |dir| {
                     if (!sameInode(cwd, dir)) {
-                        c.errPrint("{f}: can make relative symbolic links only in current directory", .{quote.quote(it.dst_name)});
+                        c.errPrint("{f}: can make relative symbolic links only in current directory", .{c.qn(it.dst_name)});
                         return false;
                     }
                 }
@@ -1262,7 +1276,7 @@ pub const Copier = struct {
         if (e == .EXIST and c.x.unlink_dest_after_failed_open) {
             e = replacelink.replace(c.env.io, it.src_name, it.dst.fd(), it.dst.name, .symbolic) orelse return true;
         }
-        c.errPrint("cannot create symbolic link {f} to {f}: {s}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name), sys.errnoText(e) });
+        c.errPrint("cannot create symbolic link {f} to {f}: {s}", .{ c.qa(it.dst_name), c.qa(it.src_name), sys.errnoText(e) });
         return false;
     }
 
@@ -1283,7 +1297,7 @@ pub const Copier = struct {
         switch (type_bits) {
             0o010000, 0o020000, 0o060000, 0o140000 => {},
             else => {
-                c.errPrint("{f} has unknown file type", .{quote.quoteA(it.src_name)});
+                c.errPrint("{f} has unknown file type", .{c.qa(it.src_name)});
                 return .failed;
             },
         }
@@ -1330,7 +1344,7 @@ pub const Copier = struct {
                 }
                 c.sayRemoved(it.dst_name);
             } else if (err == .LOOP and !was_link) {
-                c.errPrint("cannot create regular file {f}: it was replaced by a symbolic link while being copied", .{quote.quoteA(it.dst_name)});
+                c.errPrint("cannot create regular file {f}: it was replaced by a symbolic link while being copied", .{c.qa(it.dst_name)});
                 return null;
             } else if (err != .NOENT) {
                 _ = c.cannotCreate(it, err);
@@ -1346,7 +1360,7 @@ pub const Copier = struct {
             var le: E = .SUCCESS;
             if (sys.readlinkAt(it.dst.fd(), name, &buf, &le) != null) {
                 if (!c.x.open_dangling_dest_symlink) {
-                    c.errPrint("not writing through dangling symlink {f}", .{quote.quoteA(it.dst_name)});
+                    c.errPrint("not writing through dangling symlink {f}", .{c.qa(it.dst_name)});
                     return null;
                 }
                 if (sys.openFdAt(it.dst.fd(), name, flags, mode, &err)) |fd| return fd;
@@ -1357,7 +1371,7 @@ pub const Copier = struct {
     }
 
     fn cloneFailed(c: *Copier, it: Item, e: E) bool {
-        c.errPrint("failed to clone {f} from {f}: {s}", .{ quote.quoteA(it.dst_name), quote.quoteA(it.src_name), sys.errnoText(e) });
+        c.errPrint("failed to clone {f} from {f}: {s}", .{ c.qa(it.dst_name), c.qa(it.src_name), sys.errnoText(e) });
         return false;
     }
 
@@ -1379,13 +1393,13 @@ pub const Copier = struct {
         var err: E = .SUCCESS;
         const nofollow: u32 = if (follow) 0 else sys.O.NOFOLLOW;
         const in = sys.openFdAt(it.src.fd(), it.src.name, sys.O.RDONLY | nofollow, 0, &err) orelse {
-            c.errPrint("cannot open {f} for reading: {s}", .{ quote.quoteA(it.src_name), sys.errnoText(err) });
+            c.errPrint("cannot open {f} for reading: {s}", .{ c.qa(it.src_name), sys.errnoText(err) });
             return false;
         };
         defer _ = sys.closeFd(in);
         const opened = sys.fstatFd(in, &err) orelse return c.fail("cannot fstat", it.src_name, err);
         if (!std.meta.eql(idOf(opened), idOf(st))) {
-            c.errPrint("skipping file {f}, as it was replaced while being copied", .{quote.quoteA(it.src_name)});
+            c.errPrint("skipping file {f}, as it was replaced while being copied", .{c.qa(it.src_name)});
             return false;
         }
 
@@ -1403,7 +1417,7 @@ pub const Copier = struct {
         // Whatever happened to the names meanwhile, never write a file onto
         // itself.
         if (sameInode(st, made) and made.isReg()) {
-            c.errPrint("{f} and {f} are the same file", .{ quote.quoteA(it.src_name), quote.quoteA(it.dst_name) });
+            c.errPrint("{f} and {f} are the same file", .{ c.qa(it.src_name), c.qa(it.dst_name) });
             return false;
         }
 

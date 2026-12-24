@@ -232,7 +232,7 @@ fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8)
 }
 
 fn badNumber(ctx: cli.Context, letter: u8, value: []const u8) u8 {
-    cli.warn(ctx, "option -{c}: invalid number {f}", .{ letter, cli.quoteA(value) });
+    cli.warn(ctx, "option -{c}: invalid number {f}", .{ letter, cli.quoteNameA(ctx, value) });
     return 1;
 }
 

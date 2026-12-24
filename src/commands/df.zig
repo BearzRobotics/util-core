@@ -46,8 +46,8 @@ const Report = struct {
         const self: *Report = @ptrCast(@alignCast(context.?));
         const ctx = self.ctx;
         switch (ev) {
-            .cannot_stat => |e| cli.warn(ctx, "{f}: {s}", .{ cli.quote(e.name), sys.errnoText(e.errno) }),
-            .over_mounted => |file| cli.warn(ctx, "cannot access {f}: over-mounted by another device", .{cli.quoteA(file)}),
+            .cannot_stat => |e| cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, e.name), sys.errnoText(e.errno) }),
+            .over_mounted => |file| cli.warn(ctx, "cannot access {f}: over-mounted by another device", .{cli.quoteNameA(ctx, file)}),
             .mount_table_unreadable => |e| cli.warn(ctx, "{s}cannot read table of mounted file systems: {s}", .{ if (e.fatal) "" else "Warning: ", "No such file or directory" }),
             .no_file_systems_processed => cli.warn(ctx, "no file systems processed", .{}),
         }
@@ -61,11 +61,11 @@ fn decodeOutputArg(s: *S, arg: []const u8) bool {
     var it = std.mem.splitScalar(u8, arg, ',');
     while (it.next()) |tok| {
         const f = df.Field.parse(tok) orelse {
-            cli.warn(ctx, "option --output: field {f} unknown", .{cli.quoteC(tok)});
+            cli.warn(ctx, "option --output: field {f} unknown", .{cli.quoteArg(ctx, tok)});
             return false;
         };
         if (s.output_used[@intFromEnum(f)]) {
-            cli.warn(ctx, "option --output: field {f} used more than once", .{cli.quoteC(f.name())});
+            cli.warn(ctx, "option --output: field {f} used more than once", .{cli.quoteArg(ctx, f.name())});
             return false;
         }
         s.output_fields.append(ctx.gpa, f) catch {};
@@ -77,9 +77,9 @@ fn decodeOutputArg(s: *S, arg: []const u8) bool {
 fn xstrtolFatal(ctx: cli.Context, e: human.StrtolError, o: getopt.Opt, arg: []const u8) void {
     const name: []const u8 = if (o.is_long) "--block-size" else "-B";
     switch (e) {
-        .invalid => cli.warn(ctx, "invalid {s} argument {f}", .{ name, cli.quoteC(arg) }),
-        .invalid_suffix_char, .invalid_suffix_char_with_overflow => cli.warn(ctx, "invalid suffix in {s} argument {f}", .{ name, cli.quoteC(arg) }),
-        .overflow => cli.warn(ctx, "{s} argument {f} too large", .{ name, cli.quoteC(arg) }),
+        .invalid => cli.warn(ctx, "invalid {s} argument '{s}'", .{ name, arg }),
+        .invalid_suffix_char, .invalid_suffix_char_with_overflow => cli.warn(ctx, "invalid suffix in {s} argument '{s}'", .{ name, arg }),
+        .overflow => cli.warn(ctx, "{s} argument '{s}' too large", .{ name, arg }),
         .ok => {},
     }
 }
@@ -234,7 +234,7 @@ fn realMain(s: *S) u8 {
         for (s.select_types.items) |inc| {
             for (s.exclude_types.items) |exc| {
                 if (std.mem.eql(u8, inc, exc)) {
-                    cli.warn(ctx, "file system type {f} both selected and excluded", .{cli.quoteC(inc)});
+                    cli.warn(ctx, "file system type {f} both selected and excluded", .{cli.quoteArg(ctx, inc)});
                     matched = true;
                     break;
                 }

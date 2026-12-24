@@ -41,11 +41,11 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: expr.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .missing_argument_after => |t| cli.warn(ctx.*, "syntax error: missing argument after {f}", .{cli.quoteC(t)}),
-        .expecting_close_after => |t| cli.warn(ctx.*, "syntax error: expecting {f} after {f}", .{ cli.quoteC(")"), cli.quoteC(t) }),
-        .expecting_close_instead => |t| cli.warn(ctx.*, "syntax error: expecting {f} instead of {f}", .{ cli.quoteC(")"), cli.quoteC(t) }),
+        .missing_argument_after => |t| cli.warn(ctx.*, "syntax error: missing argument after {f}", .{cli.quoteArg(ctx.*, t)}),
+        .expecting_close_after => |t| cli.warn(ctx.*, "syntax error: expecting {f} after {f}", .{ cli.quoteC(")"), cli.quoteArg(ctx.*, t) }),
+        .expecting_close_instead => |t| cli.warn(ctx.*, "syntax error: expecting {f} instead of {f}", .{ cli.quoteC(")"), cli.quoteArg(ctx.*, t) }),
         .unexpected_close => cli.warn(ctx.*, "syntax error: unexpected ')'", .{}),
-        .unexpected_argument => |t| cli.warn(ctx.*, "syntax error: unexpected argument {f}", .{cli.quoteC(t)}),
+        .unexpected_argument => |t| cli.warn(ctx.*, "syntax error: unexpected argument {f}", .{cli.quoteArg(ctx.*, t)}),
         .non_integer_argument => cli.warn(ctx.*, "non-integer argument", .{}),
         .division_by_zero => cli.warn(ctx.*, "division by zero", .{}),
         .regex_error => |m| cli.warn(ctx.*, "{s}", .{m}),

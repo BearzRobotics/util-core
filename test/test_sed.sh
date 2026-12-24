@@ -875,4 +875,10 @@ for script in 's/s/X/Ig' 's/[s]/X/Ig' 's/σ/X/Ig' 's/[[:lower:]]/X/Ig' 's/[^ς]/
     else FAIL=$((FAIL + 1)); echo "FAIL audit: $script: $u"; fi
 done
 
+# A line too long for the memory there is: a failed read, as in GNU.
+g=$( (ulimit -v 200000; timeout 20 "${GNU_BIN:-/usr/bin}/sed" p /dev/zero 2>&1 >/dev/null; echo "status $?") | sed 's|/usr/bin/||')
+u=$( (ulimit -v 200000; timeout 20 "$BIN_DIR/sed" p /dev/zero 2>&1 >/dev/null; echo "status $?") )
+if [ "$g" = "$u" ]; then PASS=$((PASS + 1)); echo "PASS sed p /dev/zero under a memory limit"
+else FAIL=$((FAIL + 1)); echo "FAIL sed p /dev/zero under a memory limit: $u"; fi
+
 cd /; print_summary

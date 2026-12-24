@@ -96,7 +96,7 @@ pub fn main(ctx: cli.Context) u8 {
 
     const result = (if (files0) |list| blk: {
         if (operands.len > 0) {
-            cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --files0-from\nTry '{s} --help' for more information.", .{ cli.quoteA(operands[0]), ctx.name });
+            cli.warn(ctx, "extra operand {f}\nfile operands cannot be combined with --files0-from\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, operands[0]), ctx.name });
             return 1;
         }
         break :blk fromList(ctx, env, opts, list, &stdout.interface, observer);
@@ -148,7 +148,7 @@ fn fromOperands(ctx: cli.Context, env: wc.Env, opts: wc.Options, operands: []con
 fn fromList(ctx: cli.Context, env: wc.Env, opts: wc.Options, list: []const u8, out: *Io.Writer, observer: wc.Observer) Failure!wc.Result {
     const from_stdin = std.mem.eql(u8, list, "-");
     const file = if (from_stdin) Io.File.stdin() else Io.Dir.cwd().openFile(ctx.io, list, .{ .allow_directory = true }) catch |e| {
-        cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteA(list), cli.errText(e) });
+        cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx, list), cli.errText(e) });
         return error.Reported;
     };
     defer if (!from_stdin) file.close(ctx.io);
@@ -196,11 +196,11 @@ fn fromList(ctx: cli.Context, env: wc.Env, opts: wc.Options, list: []const u8, o
         number += 1;
         if (entry.len == 0) {
             try out.flush();
-            cli.warn(ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quote(list), number });
+            cli.warn(ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quoteName(ctx, list), number });
             rep.refuse();
         } else if (from_stdin and std.mem.eql(u8, entry, "-")) {
             try out.flush();
-            cli.warn(ctx, "when reading file names from stdin, no file name of {f} allowed", .{cli.quoteA(entry)});
+            cli.warn(ctx, "when reading file names from stdin, no file name of {f} allowed", .{cli.quoteNameA(ctx, entry)});
             rep.refuse();
         } else {
             // The report keeps no name, so the buffer can be used again.
@@ -212,7 +212,7 @@ fn fromList(ctx: cli.Context, env: wc.Env, opts: wc.Options, list: []const u8, o
 }
 
 fn listError(ctx: cli.Context, list: []const u8, e: anyerror) error{Reported} {
-    cli.warn(ctx, "{f}: read error: {s}", .{ cli.quote(list), cli.errText(e) });
+    cli.warn(ctx, "{f}: read error: {s}", .{ cli.quoteName(ctx, list), cli.errText(e) });
     return error.Reported;
 }
 

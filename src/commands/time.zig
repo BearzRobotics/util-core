@@ -142,7 +142,7 @@ pub fn main(ctx: cli.Context) u8 {
                 'V', getopt.version_id => return if (cli.printVersion(ctx)) 0 else 125,
                 o_duration => {
                     const ms = numparse.parseInt(u64, o.arg.?, 10) catch {
-                        getopt.usageError(ctx, "invalid duration {f}: expected milliseconds", .{cli.quoteC(o.arg.?)});
+                        getopt.usageError(ctx, "invalid duration {f}: expected milliseconds", .{cli.quoteArg(ctx, o.arg.?)});
                         return 125;
                     };
                     st.duration_ns = std.math.mul(u64, ms, std.time.ns_per_ms) catch std.math.maxInt(u64);
@@ -150,7 +150,7 @@ pub fn main(ctx: cli.Context) u8 {
                 o_runs, o_min_runs, o_max_runs => {
                     const n = numparse.parseInt(usize, o.arg.?, 10) catch 0;
                     if (n == 0) {
-                        getopt.usageError(ctx, "invalid number of runs {f}", .{cli.quoteC(o.arg.?)});
+                        getopt.usageError(ctx, "invalid number of runs {f}", .{cli.quoteArg(ctx, o.arg.?)});
                         return 125;
                     }
                     switch (o.id) {
@@ -160,14 +160,14 @@ pub fn main(ctx: cli.Context) u8 {
                     }
                 },
                 o_warmup => st.warmup = numparse.parseInt(u32, o.arg.?, 10) catch {
-                    getopt.usageError(ctx, "invalid warm-up count {f}", .{cli.quoteC(o.arg.?)});
+                    getopt.usageError(ctx, "invalid warm-up count {f}", .{cli.quoteArg(ctx, o.arg.?)});
                     return 125;
                 },
                 o_shell => st.shell = o.arg.?,
                 o_allow => st.allow_failures = true,
                 o_color => st.color = std.meta.stringToEnum(ColorMode, o.arg.?) orelse blk: {
                     if (std.mem.eql(u8, o.arg.?, "always")) break :blk .ansi;
-                    getopt.usageError(ctx, "invalid argument {f} for '--color' (auto, never or ansi)", .{cli.quoteC(o.arg.?)});
+                    getopt.usageError(ctx, "invalid argument {f} for '--color' (auto, never or ansi)", .{cli.quoteArg(ctx, o.arg.?)});
                     return 125;
                 },
                 o_setup => st.setup.append(arena, o.arg.?) catch return oom(ctx),
@@ -178,14 +178,14 @@ pub fn main(ctx: cli.Context) u8 {
                 o_export_csv => st.export_csv = o.arg.?,
                 o_param_list => {
                     const par = time.parseParameterList(arena, o.arg.?) catch {
-                        getopt.usageError(ctx, "invalid --parameter-list {f}: expected NAME=V1,V2,...", .{cli.quoteC(o.arg.?)});
+                        getopt.usageError(ctx, "invalid --parameter-list {f}: expected NAME=V1,V2,...", .{cli.quoteArg(ctx, o.arg.?)});
                         return 125;
                     };
                     st.params.append(arena, par) catch return oom(ctx);
                 },
                 o_param_scan => {
                     const par = time.parseParameterScan(arena, o.arg.?) catch {
-                        getopt.usageError(ctx, "invalid --parameter-scan {f}: expected NAME:MIN:MAX[:STEP]", .{cli.quoteC(o.arg.?)});
+                        getopt.usageError(ctx, "invalid --parameter-scan {f}: expected NAME:MIN:MAX[:STEP]", .{cli.quoteArg(ctx, o.arg.?)});
                         return 125;
                     };
                     st.params.append(arena, par) catch return oom(ctx);
@@ -194,7 +194,7 @@ pub fn main(ctx: cli.Context) u8 {
                 o_output => st.output = o.arg.?,
                 o_env => st.env = o.arg.?,
                 o_metrics => st.metrics = time.parseMetrics(o.arg.?) orelse {
-                    getopt.usageError(ctx, "invalid --metrics {f} (a preset: default, time, all; or row names, see --help)", .{cli.quoteC(o.arg.?)});
+                    getopt.usageError(ctx, "invalid --metrics {f} (a preset: default, time, all; or row names, see --help)", .{cli.quoteArg(ctx, o.arg.?)});
                     return 125;
                 },
                 else => unreachable,
@@ -347,7 +347,7 @@ fn runBench(ctx: cli.Context, env: time.Env, arena: std.mem.Allocator, operands:
         };
         for (words) |wd| {
             const eq = std.mem.indexOfScalar(u8, wd, '=') orelse {
-                cli.warn(ctx, "--env: expected NAME=VALUE, got {f}", .{cli.quoteC(wd)});
+                cli.warn(ctx, "--env: expected NAME=VALUE, got {f}", .{cli.quoteArg(ctx, wd)});
                 return 125;
             };
             env_map.?.put(wd[0..eq], wd[eq + 1 ..]) catch return oom(ctx);
@@ -389,7 +389,7 @@ fn runBench(ctx: cli.Context, env: time.Env, arena: std.mem.Allocator, operands:
             shellArgv(arena, sh, ex.line) catch return oom(ctx)
         else
             time.splitCommand(arena, ex.line) catch |e| {
-                cli.warn(ctx, "{f}: {s}", .{ cli.quoteC(ex.line), if (e == error.UnterminatedQuote) "unterminated quote" else "out of memory" });
+                cli.warn(ctx, "{f}: {s}", .{ cli.quoteArg(ctx, ex.line), if (e == error.UnterminatedQuote) "unterminated quote" else "out of memory" });
                 return 125;
             };
         if (argv.len == 0) {

@@ -201,7 +201,7 @@ pub fn main(ctx: cli.Context) u8 {
     defer if (source != null) list.close();
     if (expr.files0From()) |from| {
         if (starts.items.len > 0) {
-            cli.warn(ctx, "extra operand {f}", .{cli.quoteA(starts.items[0])});
+            cli.warn(ctx, "extra operand {f}", .{cli.quoteNameA(ctx, starts.items[0])});
             cli.warn(ctx, "file operands cannot be combined with -files0-from", .{});
             return 1;
         }
@@ -247,7 +247,7 @@ const NameList = struct {
     fn open(l: *NameList, ctx: cli.Context, from: []const u8) bool {
         const stdin = std.mem.eql(u8, from, "-");
         const file = if (stdin) Io.File.stdin() else Io.Dir.cwd().openFile(ctx.io, from, .{ .allow_directory = true }) catch |e| {
-            cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteA(from), cli.errText(e) });
+            cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx, from), cli.errText(e) });
             return false;
         };
         l.* = .{ .ctx = ctx, .name = if (stdin) "(standard input)" else from, .file = file, .stdin = stdin, .reader = undefined, .buf = undefined, .entry = .init(ctx.gpa) };
@@ -269,7 +269,7 @@ const NameList = struct {
                 l.failed = true;
                 switch (e) {
                     error.WriteFailed => _ = oom(l.ctx),
-                    error.ReadFailed => cli.warn(l.ctx, "{f}: read error: {s}", .{ cli.quoteA(l.name), cli.errText(l.reader.err.?) }),
+                    error.ReadFailed => cli.warn(l.ctx, "{f}: read error: {s}", .{ cli.quoteNameA(l.ctx, l.name), cli.errText(l.reader.err.?) }),
                 }
                 return null;
             };
@@ -278,7 +278,7 @@ const NameList = struct {
             if (ended and l.entry.written().len == 0) return null;
             l.number += 1;
             if (l.entry.written().len > 0) return l.entry.written();
-            cli.warn(l.ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quoteA(l.name), l.number });
+            cli.warn(l.ctx, "{f}:{d}: invalid zero-length file name", .{ cli.quoteNameA(l.ctx, l.name), l.number });
             l.failed = true;
         }
     }

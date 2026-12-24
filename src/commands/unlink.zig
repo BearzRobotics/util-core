@@ -38,11 +38,11 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
     if (files.items.len > 1) {
-        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteA(files.items[1]), ctx.name });
+        cli.warn(ctx, "extra operand {f}\nTry '{s} --help' for more information.", .{ cli.quoteNameA(ctx, files.items[1]), ctx.name });
         return 1;
     }
     unlink.run(.{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ }, files.items[0]) catch |e| {
-        cli.warn(ctx, "cannot unlink {f}: {s}", .{ cli.quoteA(files.items[0]), cli.errText(e) });
+        cli.warn(ctx, "cannot unlink {f}: {s}", .{ cli.quoteNameA(ctx, files.items[0]), cli.errText(e) });
         return 1;
     };
     return 0;

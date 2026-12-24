@@ -124,7 +124,7 @@ See docs/compatibility/rmdir.md for details.
 # LIMITATIONS
 
 - `rmdir .` is refused by our code before calling the OS (the standard library treats EINVAL from rmdir as a programmer bug and panics); the message matches GNU's.
-- `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
+- `--help` text is shorter than GNU's.
 
 
 # SEE ALSO

@@ -30,6 +30,8 @@ pub const Remove = enum {
 };
 
 pub const Options = struct {
+    /// File names in messages are shown for a UTF-8 locale.
+    utf8: bool = false,
     force: bool = false,
 
     n_iterations: u64 = 3,
@@ -491,7 +493,7 @@ const Shredder = struct {
         if (dir) |d| {
             if (!s.flushToDisk(d, dir_name)) ok = false;
             if (sys.closeFd(d)) |e| {
-                s.say("{f}: failed to close: {s}", .{ quote.quote(dir_name), sys.errnoText(e) });
+                s.say("{f}: failed to close: {s}", .{ quote.Quoted{ .name = dir_name, .utf8 = s.options.utf8 }, sys.errnoText(e) });
                 ok = false;
             }
         }
@@ -531,7 +533,7 @@ pub fn run(env: Env, options: Options, names: []const []const u8, observer: Obse
 
     var ok = true;
     for (names) |name| {
-        const shown = try std.fmt.allocPrint(env.gpa, "{f}", .{quote.quote(name)});
+        const shown = try std.fmt.allocPrint(env.gpa, "{f}", .{quote.Quoted{ .name = name, .utf8 = options.utf8 }});
         defer env.gpa.free(shown);
         s.shown = shown;
         const done = if (std.mem.eql(u8, name, "-")) try s.standardOutput() else try s.namedFile(name);

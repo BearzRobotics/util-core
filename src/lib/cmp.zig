@@ -27,6 +27,9 @@ pub const Mode = enum {
 
 pub const Options = struct {
     mode: Mode = .first_diff,
+    /// Messages as GNU words them in a UTF-8 locale: "byte" for "char", and
+    /// ‘ ’ around a name.
+    utf8: bool = false,
     /// -b: show the differing bytes (text output only).
     print_bytes: bool = false,
     /// -n: compare at most this many bytes.
@@ -332,7 +335,7 @@ pub fn writeDifference(w: *Io.Writer, options: Options, names: [2][]const u8, wi
             if (options.print_bytes) {
                 try w.print("{s} {s} differ: byte {d}, line {d} is {o: >3} {s} {o: >3} {s}\n", .{ names[0], names[1], d.byte, d.line, d.a, sprintc(&b0, d.a), d.b, sprintc(&b1, d.b) });
             } else {
-                try w.print("{s} {s} differ: char {d}, line {d}\n", .{ names[0], names[1], d.byte, d.line });
+                try w.print("{s} {s} differ: {s} {d}, line {d}\n", .{ names[0], names[1], if (options.utf8) "byte" else "char", d.byte, d.line });
             }
         },
         .all_diffs => {
@@ -352,8 +355,9 @@ pub fn writeDifference(w: *Io.Writer, options: Options, names: [2][]const u8, wi
 /// leading "cmp: " and the trailing newline).
 pub fn writeEof(w: *Io.Writer, options: Options, names: [2][]const u8, e: Eof) Io.Writer.Error!void {
     const name = names[e.file];
-    if (e.after_byte == 0) return w.print("EOF on '{s}' which is empty", .{name});
-    try w.print("EOF on '{s}' after byte {d}", .{ name, e.after_byte });
+    const marks: [2][]const u8 = if (options.utf8) .{ "\u{2018}", "\u{2019}" } else .{ "'", "'" };
+    if (e.after_byte == 0) return w.print("EOF on {s}{s}{s} which is empty", .{ marks[0], name, marks[1] });
+    try w.print("EOF on {s}{s}{s} after byte {d}", .{ marks[0], name, marks[1], e.after_byte });
     if (options.mode == .all_diffs) return;
     if (e.partial) try w.print(", in line {d}", .{e.line}) else try w.print(", line {d}", .{e.line});
 }

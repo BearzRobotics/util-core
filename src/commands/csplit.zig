@@ -98,7 +98,7 @@ pub fn main(ctx: cli.Context) u8 {
                 const v = numparse.parseInt(i64, o.arg.?, 10) catch -1;
                 if (v < 0 or v > std.math.maxInt(i32)) {
                     const bad_syntax = numparse.parseInt(i64, o.arg.?, 10) catch null == null;
-                    cli.warn(ctx, "invalid number: {f}{s}", .{ cli.quoteC(o.arg.?), if (bad_syntax) "" else ": Value too large for defined data type" });
+                    cli.warn(ctx, "invalid number: {f}{s}", .{ cli.quoteArg(ctx, o.arg.?), if (bad_syntax) "" else ": Value too large for defined data type" });
                     return 1;
                 }
                 opts.digits = @intCast(v);
@@ -116,7 +116,7 @@ pub fn main(ctx: cli.Context) u8 {
         if (ops.len == 0)
             getopt.usageError(ctx, "missing operand", .{})
         else
-            getopt.usageError(ctx, "missing operand after {f}", .{cli.quoteC(ops[ops.len - 1])});
+            getopt.usageError(ctx, "missing operand after {f}", .{cli.quoteArg(ctx, ops[ops.len - 1])});
         return 1;
     }
     if (opts.suffix_format) |sf| if (!checkSuffixFormat(ctx, sf)) return 1;
@@ -129,7 +129,7 @@ pub fn main(ctx: cli.Context) u8 {
         // GNU opens a directory fine and fails on the first read.
         if (e == error.IsDir) {
         } else {
-            cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteA(ops[0]), cli.errText(e) });
+            cli.warn(ctx, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx, ops[0]), cli.errText(e) });
             return 1;
         }
     }
@@ -151,23 +151,23 @@ pub fn main(ctx: cli.Context) u8 {
             c.regexpr = true;
             c.ignore = delim == '%';
             c.re = posixre.compile(arena, pat, false, false) catch {
-                cli.warn(ctx, "{f}: invalid regular expression: {s}", .{ cli.quoteC(a), posixre.diagnose(pat) });
+                cli.warn(ctx, "{f}: invalid regular expression: {s}", .{ cli.quoteArg(ctx, a), posixre.diagnose(pat) });
                 return 1;
             };
             const rest = a[1 + close + 1 ..];
             if (rest.len > 0) {
                 c.offset = parseSigned(rest) orelse {
-                    cli.warn(ctx, "{f}: integer expected after delimiter", .{cli.quoteC(a)});
+                    cli.warn(ctx, "{f}: integer expected after delimiter", .{cli.quoteArg(ctx, a)});
                     return 1;
                 };
             }
         } else {
             const v = numparse.parseInt(i64, a, 10) catch {
-                cli.warn(ctx, "{f}: invalid pattern", .{cli.quoteC(a)});
+                cli.warn(ctx, "{f}: invalid pattern", .{cli.quoteArg(ctx, a)});
                 return 1;
             };
             if (v < 0 or (a.len > 0 and a[0] == '-')) {
-                cli.warn(ctx, "{f}: invalid pattern", .{cli.quoteC(a)});
+                cli.warn(ctx, "{f}: invalid pattern", .{cli.quoteArg(ctx, a)});
                 return 1;
             }
             if (v == 0) {
@@ -175,10 +175,10 @@ pub fn main(ctx: cli.Context) u8 {
                 return 1;
             }
             if (v < last_val) {
-                cli.warn(ctx, "line number {f} is smaller than preceding line number, {d}", .{ cli.quoteC(a), last_val });
+                cli.warn(ctx, "line number {f} is smaller than preceding line number, {d}", .{ cli.quoteArg(ctx, a), last_val });
                 return 1;
             }
-            if (v == last_val) cli.warn(ctx, "warning: line number {f} is the same as preceding line number", .{cli.quoteC(a)});
+            if (v == last_val) cli.warn(ctx, "warning: line number {f} is the same as preceding line number", .{cli.quoteArg(ctx, a)});
             last_val = v;
             c.lines_required = v;
         }
@@ -186,7 +186,7 @@ pub fn main(ctx: cli.Context) u8 {
             i += 1;
             const r = ops[i];
             if (r[r.len - 1] != '}') {
-                cli.warn(ctx, "{f}: '}}' is required in repeat count", .{cli.quoteC(r)});
+                cli.warn(ctx, "{f}: '}}' is required in repeat count", .{cli.quoteArg(ctx, r)});
                 return 1;
             }
             const inner = r[1 .. r.len - 1];
@@ -195,7 +195,7 @@ pub fn main(ctx: cli.Context) u8 {
             } else {
                 const v = numparse.parseInt(i64, inner, 10) catch -1;
                 if (v < 0 or inner.len == 0 or inner[0] == '-' or inner[0] == '+') {
-                    cli.warn(ctx, "{f}}}: integer required between '{{' and '}}'", .{cli.quoteC(r[0 .. r.len - 1])});
+                    cli.warn(ctx, "{f}}}: integer required between '{{' and '}}'", .{cli.quoteArg(ctx, r[0 .. r.len - 1])});
                     return 1;
                 }
                 c.repeat = v;
@@ -219,17 +219,17 @@ fn report(context: ?*anyopaque, ev: csplit.Event) void {
     switch (ev) {
         .read_error_directory => cli.warn(ctx.*, "read error: Is a directory", .{}),
         .read_error => cli.warn(ctx.*, "read error", .{}),
-        .create_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
-        .write_error => |name| cli.warn(ctx.*, "write error for {f}", .{cli.quoteA(name)}),
-        .delete_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
+        .create_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
+        .write_error => |name| cli.warn(ctx.*, "write error for {f}", .{cli.quoteNameA(ctx.*, name)}),
+        .delete_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
         .line_out_of_range => |e| if (e.repetition != 0)
-            cli.warn(ctx.*, "{f}: line number out of range on repetition {d}", .{ cli.quoteC(e.text), e.repetition })
+            cli.warn(ctx.*, "{f}: line number out of range on repetition {d}", .{ cli.quoteArg(ctx.*, e.text), e.repetition })
         else
-            cli.warn(ctx.*, "{f}: line number out of range", .{cli.quoteC(e.text)}),
+            cli.warn(ctx.*, "{f}: line number out of range", .{cli.quoteArg(ctx.*, e.text)}),
         .match_not_found => |e| if (e.repetition != 0)
-            cli.warn(ctx.*, "{f}: match not found on repetition {d}", .{ cli.quoteC(e.text), e.repetition })
+            cli.warn(ctx.*, "{f}: match not found on repetition {d}", .{ cli.quoteArg(ctx.*, e.text), e.repetition })
         else
-            cli.warn(ctx.*, "{f}: match not found", .{cli.quoteC(e.text)}),
+            cli.warn(ctx.*, "{f}: match not found", .{cli.quoteArg(ctx.*, e.text)}),
         .memory_exhausted => cli.warn(ctx.*, "memory exhausted", .{}),
     }
 }
