@@ -25,6 +25,24 @@ fn parseSize(ctx: cli.Context, text: []const u8, what: []const u8) ?u64 {
     return c.?.value;
 }
 
+/// ---io-blksize, GNU's hidden option for its tests. The size is checked and
+/// otherwise unused: it changes nothing that can be seen.
+fn checkBlockSize(ctx: cli.Context, given: []const u8) bool {
+    var text = std.mem.trimStart(u8, given, &std.ascii.whitespace);
+    if (std.mem.startsWith(u8, text, "+")) text = text[1..];
+    const c = count_arg.parse(text);
+    const why: []const u8 = if (c == null or c.?.sign != .none or text.len == 0)
+        ""
+    else if (c.?.value == 0)
+        ": Numerical result out of range"
+    else if (c.?.value > 0x7ff0_0000) // the observed limit
+        ": Value too large for defined data type"
+    else
+        return true;
+    cli.warn(ctx, "invalid IO block size: {f}{s}", .{ cli.quoteC(given), why });
+    return false;
+}
+
 pub fn main(ctx: cli.Context) u8 {
     var mode: ?Mode = null;
     var size: u64 = 1000;
@@ -59,6 +77,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "filter", .arg = .required, .id = 1103 },
         .{ .name = "verbose", .id = 1104 },
         .{ .name = "separator", .arg = .required, .id = 't' },
+        .{ .name = "-io-blksize", .arg = .required, .id = 1105 },
     });
     defer p.deinit();
     const set_mode = struct {
@@ -131,6 +150,7 @@ pub fn main(ctx: cli.Context) u8 {
             },
             'u' => unbuffered = true,
             1104 => verbose = true,
+            1105 => if (!checkBlockSize(ctx, o.arg.?)) return 1,
             '0'...'9' => |d| digits.append(ctx.gpa, @intCast(d)) catch return 1,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
             getopt.version_id => return if (cli.printVersion(ctx)) 0 else 1,

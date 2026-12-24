@@ -327,5 +327,12 @@ case $out in
 *) FAIL=$((FAIL + 1)); echo "FAIL split -a too large: $out" ;;
 esac
 
+printf "\n[ ---io-blksize (issue #9) ]\n"
+S9='printf "abcdefgh\n" > f'
+for v in 1 2 1K ' 2' +2 K 0 x '' -1 2146435072 2146435073 99999999999999999999; do
+    run_tree "---io-blksize='$v'" "$S9" "---io-blksize=$v" -b3 f
+done
+run_tree "---io abbreviated, separate value" "$S9" ---io 2 -b3 f
+
 print_summary
 [ "$FAIL" -eq 0 ]
