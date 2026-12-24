@@ -49,7 +49,6 @@ pub const State = struct {
 
 pub const Highlighter = struct {
     reg: *Registry,
-    line_id: u64 = 0,
     scopes: std.ArrayList(ScopeId) = .empty,
     points: std.ArrayList(usize) = .empty,
     seg: std.ArrayList(ScopeId) = .empty,
@@ -120,7 +119,10 @@ pub const Highlighter = struct {
     /// `sink.token(start, end, scopes)` with scopes valid only during the call.
     pub fn highlightLine(h: *Highlighter, st: *State, line: []const u8, sink: anytype) !void {
         const gpa = h.reg.gpa;
-        h.line_id += 1;
+        // Counted in the registry: the rules' search caches outlive this
+        // highlighter, and another must not reuse a line number.
+        h.reg.line_id += 1;
+        const line_id = h.reg.line_id;
         var pos: usize = 0;
         var zero_steps: u32 = 0;
 
@@ -133,10 +135,10 @@ pub const Highlighter = struct {
             for (rules) |rule| {
                 if (!try h.reg.ensureCompiled(rule)) continue;
                 const rt = &rule.rt;
-                const fresh = rt.cacheable and rt.cache_line == h.line_id and
+                const fresh = rt.cacheable and rt.cache_line == line_id and
                     (!rt.cache_found or rt.cache_regs[0] >= pos);
                 if (!fresh) {
-                    rt.cache_line = if (rt.cacheable) h.line_id else 0;
+                    rt.cache_line = if (rt.cacheable) line_id else 0;
                     rt.cache_found = false;
                     if (rt.searcher.find(line, pos)) |maybe| {
                         if (maybe) |m| {

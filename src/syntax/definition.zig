@@ -122,6 +122,8 @@ pub const Registry = struct {
     /// Every MatchRule, so deinit can free compiled regexes.
     rules: std.ArrayList(*MatchRule) = .empty,
     diag: yaml.Diagnostic = .{},
+    /// Lines highlighted so far, by any highlighter.
+    line_id: u64 = 0,
     /// Why the last load failed.
     last_error: []const u8 = "",
     /// What is left of `max_grammar_items` for the grammar being loaded.

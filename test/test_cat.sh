@@ -100,7 +100,12 @@ if command -v script >/dev/null 2>&1; then
 else
     SKIP=$((SKIP + 7)); printf "SKIP NO_COLOR tests (script(1) not found)\n"
 fi
-rm -rf $TEST_TMP/test_cat_syn $TEST_TMP/test_cat5.toy
+# A second file is highlighted as if it were alone.
+printf 'if\n' > $TEST_TMP/test_cat6.toy
+printf 'x else\n' > $TEST_TMP/test_cat7.toy
+check_ours "second file is highlighted too" "${ESC}[35mif${ESC}[0m
+x ${ESC}[35melse${ESC}[0m" $SYN $TEST_TMP/test_cat6.toy $TEST_TMP/test_cat7.toy
+rm -rf $TEST_TMP/test_cat_syn $TEST_TMP/test_cat5.toy $TEST_TMP/test_cat6.toy $TEST_TMP/test_cat7.toy
 
 rm -f $TEST_TMP/test_cat1.txt $TEST_TMP/test_cat2.txt $TEST_TMP/test_cat3.txt $TEST_TMP/test_cat4.txt
 # What has been read is written before cat waits for more.
