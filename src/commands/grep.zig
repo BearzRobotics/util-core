@@ -496,6 +496,17 @@ pub fn main(ctx: cli.Context) u8 {
         keycc = keys.items.len;
     }
     if (o.prepare(keycc, no_keys)) return 1;
+    // As GNU grep: -P takes one pattern, however often it is repeated. The
+    // operators of a Boolean query (--and, --not, --bool) are not patterns.
+    if (o.syntax == .perl and !use_bool and !no_keys) {
+        var lines = std.mem.splitScalar(u8, keys.items, '\n');
+        const first = lines.first();
+        while (lines.next()) |line| {
+            if (std.mem.eql(u8, line, first)) continue;
+            cli.warn(ctx, "the -P option only supports a single pattern", .{});
+            return 2;
+        }
+    }
 
     var report_state = Report{ .ctx = ctx, .no_messages = no_messages };
     const observer: grep.Observer = .{ .context = &report_state, .func = report };

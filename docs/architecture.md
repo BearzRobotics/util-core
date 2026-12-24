@@ -148,6 +148,9 @@ FFI:
 
 ## Search and regex layer
 
+`grep -P` hands its pattern to regex-zig's `.pcre` dialect untouched; the
+rest is translated:
+
 - `src/posixre.zig`: dialect translation to regex-zig's Perl syntax, option
   flags (`utf8`, `icase`, `lenient_brace`), leftmost-longest `Finder`, and
   diagnostics matching glibc/GNU grep/sed wording.
