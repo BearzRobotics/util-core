@@ -165,6 +165,11 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
 
+    // With standard input closed the named file would be opened in its place.
+    for (files.items) |name| if (std.mem.eql(u8, name, "-") and cli.stdinClosed()) {
+        cli.warn(ctx, "read error: Bad file descriptor", .{});
+        return 1;
+    };
     var ins: [2]join.Input = undefined;
     for (files.items, 0..) |name, k| {
         ins[k] = if (std.mem.eql(u8, name, "-"))
@@ -192,12 +197,13 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: join.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
+    if (ev.err) |e| if (e == error.OutOfMemory) return cli.warn(ctx.*, "memory exhausted", .{});
     switch (ev.kind) {
         .open_failed => if (ev.err.? == error.IsDir) {
             cli.warn(ctx.*, "read error: Is a directory", .{});
-        } else cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(ev.name), cli.errText(ev.err.?) }),
-        .read_failed => cli.warn(ctx.*, "{f}: read error: {s}", .{ cli.quote(ev.name), cli.errText(ev.err.?) }),
-        .not_sorted => cli.warn(ctx.*, "{f}:{d}: is not sorted: {s}", .{ cli.quote(ev.name), ev.lineno, ev.text }),
+        } else cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err.?) }),
+        .read_failed => cli.warn(ctx.*, "{f}: read error: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err.?) }),
+        .not_sorted => cli.warn(ctx.*, "{f}:{d}: is not sorted: {s}", .{ cli.quoteName(ctx.*, ev.name), ev.lineno, ev.text }),
         .input_disorder => cli.warn(ctx.*, "input is not in sorted order", .{}),
     }
 }
@@ -210,7 +216,7 @@ fn fileNumber(ctx: cli.Context, v: []const u8) ?u8 {
 }
 
 fn fieldNumber(ctx: cli.Context, v: []const u8) ?usize {
-    const n = numparse.parseInt(usize, v, 10) catch {
+    const n = saturated(v) orelse {
         cli.warn(ctx, "invalid field number: '{s}'", .{v});
         return null;
     };
@@ -219,6 +225,11 @@ fn fieldNumber(ctx: cli.Context, v: []const u8) ?usize {
         return null;
     }
     return n;
+}
+
+/// A field number; one beyond any line's fields stays beyond them.
+fn saturated(v: []const u8) ?usize {
+    return numparse.parseInt(usize, v, 10) catch |e| if (e == error.Overflow and v[0] != '-') std.math.maxInt(usize) else null;
 }
 
 /// Record a join field (1-based). The message counts from 0, as GNU's does.
@@ -246,20 +257,21 @@ fn parseOutput(ctx: cli.Context, cfg: *join.Options, out_spec: *std.ArrayList(jo
             out_spec.append(gpa, .{ .file = 0, .field = 0 }) catch return false;
             continue;
         }
-        if (item.len >= 2 and (item[0] == '1' or item[0] == '2') and item[1] == '.') {
-            const n = numparse.parseInt(usize, item[2..], 10) catch {
-                cli.warn(ctx, "invalid field number: '{s}'", .{item[2..]});
-                return false;
-            };
-            if (n == 0) {
-                cli.warn(ctx, "invalid field number: '{s}'", .{item[2..]});
-                return false;
-            }
-            out_spec.append(gpa, .{ .file = item[0] - '0', .field = n }) catch return false;
-            continue;
+        const file: u8 = if (item.len > 0) item[0] else 0;
+        if (file != '0' and file != '1' and file != '2') {
+            cli.warn(ctx, "invalid file number in field spec: '{s}'", .{item});
+            return false;
         }
-        cli.warn(ctx, "invalid file number in field spec: '{s}'", .{item});
-        return false;
+        if (file == '0' or item.len < 2 or item[1] != '.') {
+            cli.warn(ctx, "invalid field specifier: '{s}'", .{item});
+            return false;
+        }
+        const n = saturated(item[2..]) orelse 0;
+        if (n == 0) {
+            cli.warn(ctx, "invalid field number: '{s}'", .{item[2..]});
+            return false;
+        }
+        out_spec.append(gpa, .{ .file = file - '0', .field = n }) catch return false;
     }
     return true;
 }
