@@ -135,4 +135,32 @@ got=$(echo aabbcc | timeout 10 "$BIN_DIR/tr" -d '[a*18446744073709551614]')
 if [ "$got" = bbcc ]; then PASS=$((PASS + 1)); echo "PASS huge valid repeat in string1"
 else FAIL=$((FAIL + 1)); echo "FAIL huge valid repeat in string1: $got"; fi
 
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'tr '\''[:upper:]'\'' '\''[:upper:]'\'' < f' 'tr '\''[:upper:]'\'' '\''[:upper:]'\'' < f'
+run_shell_cmp 'tr '\''[:lower:]'\'' '\''[:lower:]'\'' < f' 'tr '\''[:lower:]'\'' '\''[:lower:]'\'' < f'
+run_shell_cmp 'tr '\''[a*x]'\'' y < f' 'tr '\''[a*x]'\'' y < f'
+run_shell_cmp 'tr '\''[::]'\'' x < f' 'tr '\''[::]'\'' x < f'
+run_shell_cmp 'tr '\''[==]'\'' x < f' 'tr '\''[==]'\'' x < f'
+
 print_summary

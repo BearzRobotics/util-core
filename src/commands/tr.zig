@@ -124,8 +124,14 @@ fn report(context: ?*anyopaque, ev: tr.Event) void {
         .trailing_backslash => cli.warn(ctx.*, "warning: an unescaped backslash at end of string is not portable", .{}),
         .ambiguous_octal => |d| cli.warn(ctx.*, "warning: the ambiguous octal escape \\{s} is being\n\tinterpreted as the 2-byte sequence \\0{c}{c}, {c}", .{ d[0..3], d[0], d[1], d[2] }),
         .reverse_range => |r| cli.warn(ctx.*, "range-endpoints of '{c}-{c}' are in reverse collating sequence order", .{ r.lo, r.hi }),
-        .equiv_operand => |s| cli.warn(ctx.*, "{s}: equivalence class operand must be a single character", .{s}),
-        .invalid_class => |s| cli.warn(ctx.*, "invalid character class '{s}'", .{s}),
+        .equiv_operand => |s| if (s.len == 0)
+            cli.warn(ctx.*, "missing equivalence class character '[==]'", .{})
+        else
+            cli.warn(ctx.*, "{s}: equivalence class operand must be a single character", .{s}),
+        .invalid_class => |s| if (s.len == 0)
+            cli.warn(ctx.*, "missing character class name '[::]'", .{})
+        else
+            cli.warn(ctx.*, "invalid character class '{s}'", .{s}),
         .invalid_repeat => |s| cli.warn(ctx.*, "invalid repeat count '{s}' in [c*n] construct", .{s}),
         .repeat_in_string1 => cli.warn(ctx.*, "the [c*] repeat construct may not appear in string1", .{}),
         .several_fills => cli.warn(ctx.*, "only one [c*] repeat construct may appear in string2", .{}),
@@ -139,7 +145,7 @@ fn report(context: ?*anyopaque, ev: tr.Event) void {
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
