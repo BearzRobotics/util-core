@@ -70,17 +70,22 @@ pub fn main(ctx: cli.Context) u8 {
         dests.append(ctx.gpa, .{ .name = p, .target = .{ .path = p } }) catch return oom(ctx);
     }
 
+    const stdin_closed = !sys.fdOpen(0);
     const env: tee.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
     const result = tee.run(env, .{ .append = append, .output_error = mode }, Io.File.stdin(), dests.items, .{
         .context = @constCast(&ctx),
         .func = report,
     }) catch return oom(ctx);
-    return if (result.failed) 1 else 0;
+    // Closing an input that was never open fails too (GNU says both).
+    if (stdin_closed) cli.warn(ctx, "standard input: {s}", .{sys.errnoText(.BADF)});
+    return if (result.failed or stdin_closed) 1 else 0;
 }
 
 fn report(context: ?*anyopaque, ev: tee.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, if (ev.errno) |e| sys.errnoText(e) else cli.errText(ev.err) });
+    const text = if (ev.errno) |e| sys.errnoText(e) else cli.errText(ev.err);
+    if (ev.read) return cli.warn(ctx.*, "read error: {s}", .{text});
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(ev.name), text });
 }
 
 fn oom(ctx: cli.Context) u8 {

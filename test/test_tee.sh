@@ -95,4 +95,17 @@ run_cmp "--output-error abbreviation" --output-error=warn-n
 run_cmp "--output-error ambiguous" --output-error=e
 run_cmp "--output-error invalid" --output-error=zz
 
+# Diagnostics: quoted names, "read error", closed descriptors (issue #10).
+T=$(mktemp -d); cd "$T"
+for t in gnu ours; do
+    {
+        echo x | $t >/dev/full; echo $?
+        $t </; echo $?
+        $t f <&-; echo $?
+        echo x | $t "nx/it's" 'n x/y'; echo $?
+        echo x | $t >&-; echo $?
+    } > "$T/$t.all" 2>&1
+done
+if cmp -s "$T/gnu.all" "$T/ours.all"; then PASS=$((PASS + 1)); echo "PASS diagnostics"; else FAIL=$((FAIL + 1)); echo "FAIL diagnostics"; diff "$T/gnu.all" "$T/ours.all"; fi
+cd /; rm -rf "$T"
 print_summary

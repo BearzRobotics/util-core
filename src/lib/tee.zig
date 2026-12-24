@@ -48,6 +48,8 @@ pub const Event = struct {
     err: anyerror = error.Unexpected,
     /// Set for a failed close, which says why: the error shown instead of `err`.
     errno: ?sys.E = null,
+    /// The input could not be read.
+    read: bool = false,
 };
 
 pub const Result = struct { failed: bool = false };
@@ -102,7 +104,7 @@ fn copy(env: Env, options: Options, input: Io.File, destinations: []const Destin
     var buf: [64 * 1024]u8 = undefined;
     while (live > 0) {
         const n = common.readChunk(env.io, input, &buf) catch |e| {
-            observer.emit(.{ .name = "standard input", .err = e });
+            observer.emit(.{ .name = "standard input", .err = e, .read = true });
             status = 1;
             break;
         };
