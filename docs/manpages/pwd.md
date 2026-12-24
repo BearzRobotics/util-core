@@ -21,7 +21,7 @@ pwd - print the name of the current working directory
                   |  yes                     |
                   v                          |
         PWD absolute, no "." / ".." parts,   |
-        and resolves to the same directory?--no
+        and names the same directory?   --no
                   |yes
                   v
             print $PWD (may contain symlinks)
@@ -32,10 +32,10 @@ Most shells have a built-in `pwd` that uses their own idea of the current direct
 # OPTIONS
 
 -L, --logical
-: Use `$PWD` if valid, as described above. "Valid" means: the value is absolute (starts with `/`), contains no `.` or `..` component, and resolving it gives the same directory as the kernel's answer. A relative, stale, nonexistent, or wrong `PWD` is ignored without a message.
+: Use `$PWD` if valid, as described above. "Valid" means: the value is absolute (starts with `/`), contains no `.` or `..` component, and it names the same directory (device and inode). A relative, stale, nonexistent, or wrong `PWD` is ignored without a message.
 
 -P, --physical
-: Print the kernel's path with all symbolic links resolved. This is the default.
+: Print the kernel's path with all symbolic links resolved. This is the default. A path longer than the system returns in one call (over PATH_MAX) is found by looking up each directory in its parent, which needs permission to read the parents.
 
 --help
 : Print usage to standard output and exit 0.
@@ -100,8 +100,8 @@ Safe use in scripts, in case the path has spaces:
 
 # DIAGNOSTICS
 
-pwd: cannot get current directory: CurrentDirUnlinked
-: The directory the process is in has been deleted (`rmdir` from another shell). Status 1. `cd` to a directory that exists, or `cd "$OLDPWD"`. The text after the colon is an internal error name rather than an operating system message; other possible names describe permission or path-length failures.
+pwd: couldn't find directory entry in '..' with matching i-node
+: The directory the process is in has been deleted (`rmdir` from another shell). Status 1. `cd` to a directory that exists, or `cd "$OLDPWD"`.
 
 pwd: ignoring non-option arguments
 : You passed words that are not options. They are discarded; the exit status stays 0. Remove them.
@@ -122,7 +122,7 @@ pwd: invalid option -- 'x'
 
 # DIFFERENCES FROM GNU
 
-The default is physical unless POSIXLY_CORRECT is set, like GNU. The text of the error for a deleted directory differs from GNU's ("cannot access parent directories").
+The default is physical unless POSIXLY_CORRECT is set, like GNU.
 
 # COMPATIBILITY
 
@@ -135,8 +135,6 @@ See docs/compatibility/pwd.md for details.
 - Default is -P as in the GNU manual; POSIX.1-2024 says the default is -L. With POSIXLY_CORRECT set we default to -L.
 - Extra operands print `pwd: ignoring non-option arguments` and are otherwise ignored (as GNU).
 - Error messages use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
-- $PWD validity is checked by comparing resolved paths, GNU compares device/inode; they differ only if two distinct directories resolve identically.
-- Paths longer than PATH_MAX are not handled.
 
 # SEE ALSO
 

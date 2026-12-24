@@ -39,6 +39,11 @@ pub fn main(ctx: cli.Context) u8 {
             cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
             return 1;
         },
+        // GNU's words, from the search it makes when the system has no path.
+        error.CurrentDirUnlinked => {
+            cli.warn(ctx, "couldn't find directory entry in '..' with matching i-node", .{});
+            return 1;
+        },
         else => {
             cli.warn(ctx, "cannot get current directory: {s}", .{cli.errText(e)});
             return 1;
