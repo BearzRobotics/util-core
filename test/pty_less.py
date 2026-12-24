@@ -301,6 +301,23 @@ feed = [("piped %d\n" % i).encode() for i in range(60)]
 out, st, _ = session([cat], [(b'', 0.5), (b'q', 0.5)], stdin_feed=feed, delay=0.01)
 check('cat: a long piped stream is paged and quits with q', '\x1b[?1049h' in out and '\x1b[?1049l' in out and st == 0)
 
+# s and :e write and open files: in less only, never in cat's pager.
+kept = os.path.join(tmp, 'pty_kept')
+lines = [("piped %d\n" % i).encode() for i in range(60)]
+with open(kept, 'w') as f:
+    f.write('before\n')
+out, st, _ = session([less], [(b's', 0.3), (kept.encode() + b'\r', 0.3), (b'D', 0.3), (b'q', 0.5)], stdin_feed=lines, delay=0.01)
+check('less: s asks before writing over a file', 'exists; Overwrite' in out and open(kept).read() == 'before\n')
+out, st, _ = session([less], [(b's', 0.3), (kept.encode() + b'\r', 0.3), (b'O', 0.3), (b'q', 0.5)], stdin_feed=lines, delay=0.01)
+check('less: s saves the input', open(kept, 'rb').read() == b''.join(lines))
+os.remove(kept)
+os.environ['LESSSECURE'] = '1'
+out, st, _ = session([less], [(b's', 0.3), (kept.encode() + b'\r', 0.3), (b'q', 0.5)], stdin_feed=lines, delay=0.01)
+check('less: LESSSECURE turns s off', 'Command not available' in out and not os.path.exists(kept))
+del os.environ['LESSSECURE']
+out, st, _ = session([cat], [(b's', 0.3), (b'E', 0.3), (b':e', 0.3), (b'q', 0.5)], stdin_feed=lines, delay=0.01)
+check('cat: its pager has no s and no :e', st == 0 and 'log file:' not in out and 'Examine:' not in out)
+
 # cat with itself as the pager, directly or through a script. Unfixed, each cat
 # starts another without end, so these run only inside a systemd scope that caps
 # the number of processes and the memory, and which is stopped afterwards.

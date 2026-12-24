@@ -165,6 +165,22 @@ fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8)
             o.target_line = std.fmt.parseInt(isize, value.?, 10) catch return badNumber(ctx, 'j', value.?);
         },
         'J' => o.status_column = true,
+        'P' => {
+            // -P[smMh=w]STRING; a $ ends it.
+            var text = value.?[0 .. std.mem.indexOfScalar(u8, value.?, '$') orelse value.?.len];
+            const kind: u8 = if (text.len > 0 and std.mem.indexOfScalar(u8, "smMh=w", text[0]) != null) text[0] else 's';
+            if (text.len > 0 and text[0] == kind) text = text[1..];
+            const kept = arena.dupe(u8, text) catch return 1;
+            switch (kind) {
+                's' => o.prompts.short = kept,
+                'm' => o.prompts.medium = kept,
+                'M' => o.prompts.long = kept,
+                '=' => o.prompts.equals = kept,
+                'w' => o.prompts.waiting = kept,
+                // The help here is one line, with no prompt of its own.
+                else => {},
+            }
+        },
         'm' => o.prompt = .medium,
         'M' => o.prompt = .long,
         'N' => o.numbers = true,
@@ -220,12 +236,39 @@ fn badNumber(ctx: cli.Context, letter: u8, value: []const u8) u8 {
     return 1;
 }
 
+/// Where the string of -P starts in a word of LESS: after `P`, among option
+/// letters that take no value. The offset of the string; `--prompt=` too.
+fn promptStart(word: []const u8) ?usize {
+    if (std.mem.startsWith(u8, word, "--prompt=")) return "--prompt=".len;
+    var i: usize = @intFromBool(std.mem.startsWith(u8, word, "-"));
+    while (i < word.len) : (i += 1) {
+        if (word[i] == 'P') return i + 1;
+        if (std.mem.indexOfScalar(u8, "aAcCdeEfFgGiIJKLmMnNqQrRsSuUVwWX~", word[i]) == null) break;
+    }
+    return null;
+}
+
 /// The LESS variable holds options, with or without their dash, and +commands.
 fn environmentOptions(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8), arena: std.mem.Allocator) void {
     const text = set.host.get("LESS") orelse return;
     var words: std.ArrayList([:0]const u8) = .empty;
     var it = std.mem.tokenizeAny(u8, text, " \t$");
-    while (it.next()) |word| {
+    while (it.next()) |found| {
+        var word = found;
+        // A prompt string holds blanks: it runs to the next $.
+        if (promptStart(word)) |at| {
+            const from = it.index - word.len + at;
+            const end = std.mem.indexOfScalarPos(u8, text, from, '$') orelse text.len;
+            it.index = end;
+            // The options before the P.
+            const flags = if (std.mem.startsWith(u8, word, "--")) "" else word[0 .. at - 1];
+            if (flags.len > 0 and !std.mem.eql(u8, flags, "-")) {
+                words.append(arena, std.fmt.allocPrintSentinel(arena, "{s}{s}", .{ if (flags[0] == '-') "" else "-", flags }, 0) catch return) catch return;
+            }
+            const value = text[from..end];
+            words.append(arena, std.fmt.allocPrintSentinel(arena, "-P{s}", .{value}, 0) catch return) catch return;
+            continue;
+        }
         if (word[0] == '+') {
             commands.append(arena, std.mem.trimStart(u8, word, "+")) catch return;
             continue;
@@ -355,6 +398,7 @@ pub fn main(ctx: cli.Context) u8 {
     defer ui.?.deinit();
     ui.?.host = host.hook();
     ui.?.bindings = host.bindings();
+    ui.?.log = log;
     if (tag) |name| ui.?.start_request = .{ .tag = name };
     if (follow) ui.?.run("F");
 
@@ -362,6 +406,7 @@ pub fn main(ctx: cli.Context) u8 {
     var buf: [65536]u8 = undefined;
     feed: for (inputs.items) |*in| {
         if (inputs.items.len > 1) ui.?.beginFile(shownName(in.*));
+        ui.?.log_input = in.isStdin();
         if (in.head.len > 0) ui.?.feed(in.head) catch break :feed;
         if (in.file) |file| while (true) {
             const n = cli.readChunk(ctx.io, file, &buf) catch |e| {
@@ -371,7 +416,6 @@ pub fn main(ctx: cli.Context) u8 {
                 break;
             };
             if (n == 0) break;
-            if (log) |f| if (in.isStdin()) f.writeStreamingAll(ctx.io, buf[0..n]) catch {};
             ui.?.feed(buf[0..n]) catch break :feed;
         };
     }
@@ -388,7 +432,8 @@ pub fn main(ctx: cli.Context) u8 {
 }
 
 fn shownName(source: lesshost.Source) []const u8 {
-    return if (source.isStdin()) "stdin" else source.name;
+    // Standard input has no name, in the prompt as in less.
+    return if (source.isStdin()) "" else source.name;
 }
 
 /// Standard output is not a terminal: copy the inputs as GNU less does. What

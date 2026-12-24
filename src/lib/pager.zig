@@ -20,7 +20,7 @@
 //! space f ^F ^V PgDn page down (z: and set the page); b ^B PgUp (w) page up;
 //! d ^D / u ^U half page; j e ^E ^N Enter Down / k y ^Y ^P Up rows;
 //! g < Home first line; G > End last; p % percent; Left Right ESC-( ESC-)
-//! sideways; / ? search for an extended regular expression (at the prompt ^N
+//! sideways; { } ( ) [ ] ESC-^F ESC-^B matching brackets; / ? search for an extended regular expression (at the prompt ^N
 //! or ! non-matching lines, ^R plain text); n N repeat; ESC-u highlighting
 //! off and on; m ' marks; :n :p :x :f files; - toggle -S -N -i -I; F follow
 //! (^X ^C end it); = ^G position; r R ^L redraw; h help line; q Q ZZ :q quit.
@@ -152,6 +152,38 @@ pub const Highlight = enum { all, last, none };
 
 pub const Prompt = enum { short, medium, long };
 
+/// Prompt strings (less -P), in the language of less(1) PROMPTS; null for
+/// the one of less. The text is borrowed: it must outlive the pager.
+pub const Prompts = struct {
+    short: ?[]const u8 = null,
+    medium: ?[]const u8 = null,
+    long: ?[]const u8 = null,
+    /// What = shows.
+    equals: ?[]const u8 = null,
+    /// While waiting for more data in follow mode.
+    waiting: ?[]const u8 = null,
+
+    const default_short = "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x..%t";
+    const default_medium = "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x.:?pB%pB\\%:byte %bB?s/%s...%t";
+    const default_long = "?f%f .?n?m(%T %i of %m) ..?ltlines %lt-%lb?L/%L. :byte %bB?s/%s. .?e(END) ?x- Next\\: %x.:?pB%pB\\%..%t";
+    const default_equals = "?f%f .?m(%T %i of %m) .?ltlines %lt-%lb?L/%L. .byte %bB?s/%s. ?e(END) :?pB%pB\\%..%t";
+};
+
+/// What the % items of a prompt string stand for, where the caller of
+/// `Pager.expandPrompt` knows better than the pager: %E, and names escaped
+/// for a shell. Null for what the pager has.
+pub const PromptValues = struct {
+    editor: []const u8 = "vi",
+    /// %f.
+    name: ?[]const u8 = null,
+    /// %F.
+    base: ?[]const u8 = null,
+    /// %g.
+    quoted: ?[]const u8 = null,
+    /// %x.
+    next: ?[]const u8 = null,
+};
+
 /// Whether reaching the end quits: no, the second time (less -e), at once (-E).
 pub const QuitAtEnd = enum { no, second, first };
 
@@ -184,6 +216,7 @@ pub const Options = struct {
     target_fraction: f32 = 0,
     quit_at_end: QuitAtEnd = .no,
     prompt: Prompt = .short,
+    prompts: Prompts = .{},
     /// Highlight the first line not seen before after paging forward (-W).
     show_unread: bool = false,
     /// Rows moved by the page keys (less -z); 0 for the whole screen.
@@ -204,8 +237,9 @@ pub const Options = struct {
     /// off the alternate screen.
     mouse: bool = false,
     keep_screen: bool = false,
-    /// Take the keys for what only the caller can do, because it opens files
-    /// or runs programs: `v`, `!`, `#`, `|`, `:t`, `t` and `T`. They then set
+    /// Take the keys for what only the caller can do, because it opens or
+    /// writes files or runs programs: `v`, `!`, `#`, `|`, `:t`, `t`, `T`,
+    /// `:e`, `E`, `^X^V` and `s`. They then set
     /// `Pager.request`. Off, so that a program that shows text never gains a
     /// way to run another unless it asks for one.
     host_commands: bool = false,
@@ -226,10 +260,18 @@ pub const Request = union(enum) {
     tag: []const u8,
     /// t and T: so many tags on, or back.
     tag_step: isize,
+    /// :e: the line typed; `insertFile` shows what it names.
+    examine: []const u8,
+    /// Tab while typing that line: complete `input`.
+    complete,
+    /// s: keep a copy of the input in this file.
+    save: []const u8,
+    /// The key that answered a question put with `ask`.
+    answer: u8,
 };
 
 /// What the line being typed at the bottom is for.
-const Input = enum { search, filter, shell, pshell, mark, pipe, tag };
+const Input = enum { search, filter, shell, pshell, mark, pipe, tag, examine, save, answer, brackets };
 
 /// One & pattern.
 const Filter = struct {
@@ -282,7 +324,10 @@ pub const Pager = struct {
     input: std.ArrayList(u8) = .empty,
     pattern: std.ArrayList(u8) = .empty,
     message: []const u8 = "",
-    msg_buf: [256]u8 = undefined,
+    /// Where a prompt string is expanded.
+    prompt_text: std.ArrayList(u8) = .empty,
+    /// The question of `ask`.
+    question: []const u8 = "",
     /// Where counting the rows of a line, and finding a row of it to draw, got
     /// to: so that a line that is still growing is not walked from its start
     /// again each time.
@@ -305,7 +350,7 @@ pub const Pager = struct {
     found: ?usize = null,
     /// A number typed before a command.
     count: ?usize = null,
-    pending: enum { none, mark_set, mark_goto, colon, option, quit_z } = .none,
+    pending: enum { none, mark_set, mark_goto, colon, option, quit_z, ctrl_x } = .none,
     marks: [52]?Mark = @splat(null),
     /// Where the last jump started, for ''.
     previous: ?Mark = null,
@@ -364,6 +409,7 @@ pub const Pager = struct {
         p.filters.deinit(p.gpa);
         p.filtered.deinit(p.gpa);
         p.last_shell.deinit(p.gpa);
+        p.prompt_text.deinit(p.gpa);
     }
 
     /// What is appended from now on belongs to a new file, `name` (which the
@@ -396,6 +442,48 @@ pub const Pager = struct {
         p.drawn = null;
         p.greeted = false;
         return true;
+    }
+
+    /// Show a new file, `name` (which the caller keeps alive) holding
+    /// `bytes`, placed after the shown one. For input that has ended: what
+    /// is appended later would belong to the last file, so following stops.
+    pub fn insertFile(p: *Pager, name: []const u8, bytes: []const u8) !void {
+        if (p.files.items.len == 0) try p.files.append(p.gpa, .{ .name = p.name, .first = 0 });
+        try p.files.ensureUnusedCapacity(p.gpa, 1);
+        const old = p.file;
+        p.files.items[old].top = p.top;
+        p.files.items[old].sub = p.sub;
+        const at = old + 1;
+        const first = if (at < p.files.items.len) p.files.items[at].first else p.starts.items.len;
+        p.files.insertAssumeCapacity(at, .{ .name = name, .first = first });
+        for (&p.marks) |*m| if (m.*) |*mark| {
+            if (mark.file >= at) mark.file += 1;
+        };
+        if (p.previous) |*m| if (m.file >= at) {
+            m.file += 1;
+        };
+        p.file = at;
+        p.top = 0;
+        p.sub = 0;
+        p.replaceFile(bytes) catch |e| {
+            _ = p.files.orderedRemove(at);
+            p.file = old;
+            p.top = p.files.items[old].top;
+            p.sub = p.files.items[old].sub;
+            return e;
+        };
+        p.previous_file = old;
+        p.name = name;
+        p.greeted = false;
+        p.growing = false;
+        p.follow = false;
+    }
+
+    /// Put `question` (kept alive by the caller) at the bottom; the next key
+    /// comes back as `Request.answer`, but q quits.
+    pub fn ask(p: *Pager, question: []const u8) void {
+        p.question = question;
+        p.prompt(.answer, null);
     }
 
     /// Lines of the shown file.
@@ -854,6 +942,32 @@ pub const Pager = struct {
                     const n: isize = std.math.cast(isize, count orelse 1) orelse 1;
                     p.request = .{ .tag_step = if (c == 't') n else -n };
                 },
+                '{', '(', '[', '}', ')', ']' => {
+                    const open: u8 = switch (c) {
+                        '{', '}' => '{',
+                        '(', ')' => '(',
+                        else => '[',
+                    };
+                    const close: u8 = switch (open) {
+                        '{' => '}',
+                        '(' => ')',
+                        else => ']',
+                    };
+                    p.matchBracket(open, close, c == open, count orelse 1);
+                },
+                'E' => {
+                    if (!p.opts.host_commands) return .none;
+                    p.prompt(.examine, null);
+                },
+                0x18 => {
+                    if (!p.opts.host_commands) return .none;
+                    p.pending = .ctrl_x;
+                },
+                's' => {
+                    if (!p.opts.host_commands) return .none;
+                    // Only what has no name can be a pipe.
+                    if (p.named()) p.message = "Input is not a pipe" else p.prompt(.save, null);
+                },
                 '/', '?' => {
                     p.mode = .input;
                     p.input_kind = .search;
@@ -898,6 +1012,11 @@ pub const Pager = struct {
                     p.follow = true;
                     p.toBottom();
                 },
+                // ESC-^F and ESC-^B: the two brackets are typed next.
+                0x06, 0x02 => {
+                    p.prompt(.brackets, count);
+                    p.forward = c == 0x06;
+                },
                 else => return .none,
             },
             .home => p.gotoLine(1),
@@ -928,7 +1047,10 @@ pub const Pager = struct {
             if (action == .quit) return action;
         }
         // +!cmd, +&pattern: the end of the command ends what is typed.
-        if (p.mode == .input and p.input_kind != .search and p.input_kind != .mark) action = p.key(.enter);
+        if (p.mode == .input) switch (p.input_kind) {
+            .search, .mark, .answer, .brackets => {},
+            else => action = p.key(.enter),
+        };
         // A number on its own is a line to go to.
         if (p.count) |n| {
             p.count = null;
@@ -943,10 +1065,15 @@ pub const Pager = struct {
         p.pending = .none;
         const count = p.count;
         p.count = null;
+        if (what == .ctrl_x) {
+            // ^V arrives as the key that pages down.
+            if (k == .page_down or (k == .char and (k.char == 'v' or k.char == 'V'))) p.prompt(.examine, null);
+            return .redraw;
+        }
         if (k != .char) return .redraw;
         const c = k.char;
         switch (what) {
-            .none => unreachable,
+            .none, .ctrl_x => unreachable,
             .quit_z => if (c == 'Z') return .quit,
             .mark_set => if (markIndex(c)) |i| {
                 p.marks[i] = p.spot();
@@ -971,6 +1098,7 @@ pub const Pager = struct {
                 'x' => _ = p.showFile((count orelse 1) -| 1),
                 'f' => p.position(),
                 't' => if (p.opts.host_commands) p.prompt(.tag, null),
+                'e' => if (p.opts.host_commands) p.prompt(.examine, null),
                 else => return .redraw,
             },
             .option => {
@@ -1088,23 +1216,244 @@ pub const Pager = struct {
 
     /// The = command.
     fn position(p: *Pager) void {
+        p.message = p.promptFor(p.opts.prompts.equals orelse Prompts.default_equals);
+    }
+
+    /// `fmt` expanded for the status row. The result is good until the next.
+    fn promptFor(p: *Pager, fmt: []const u8) []const u8 {
+        p.prompt_text.clearRetainingCapacity();
+        p.expandPrompt(fmt, .{}, p.gpa, &p.prompt_text) catch return "Out of memory";
+        return p.prompt_text.items;
+    }
+
+    /// Expand a prompt string (less(1), PROMPTS) into `out`.
+    pub fn expandPrompt(p: *Pager, fmt: []const u8, values: PromptValues, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        var i: usize = 0;
+        _ = try p.expandPart(fmt, &i, values, gpa, out, out.items.len, true, 0);
+    }
+
+    /// Up to a `.` or `:` that ends a test (`depth` > 0); which of them, or 0.
+    fn expandPart(p: *Pager, fmt: []const u8, i: *usize, values: PromptValues, gpa: std.mem.Allocator, out: *std.ArrayList(u8), from: usize, keep: bool, depth: usize) error{OutOfMemory}!u8 {
+        while (i.* < fmt.len) {
+            const c = fmt[i.*];
+            i.* += 1;
+            switch (c) {
+                '\\' => if (i.* < fmt.len) {
+                    if (keep) try out.append(gpa, fmt[i.*]);
+                    i.* += 1;
+                },
+                // As less does: outside a test a `.` is nothing, and a `:`
+                // drops what follows up to the next one.
+                '.', ':' => if (depth > 0) return c else if (c == ':') {
+                    _ = try p.expandPart(fmt, i, values, gpa, out, from, false, 1);
+                },
+                '?' => {
+                    if (i.* >= fmt.len) return 0;
+                    const condition = fmt[i.*];
+                    i.* += 1;
+                    var which: u8 = 't';
+                    if (std.mem.indexOfScalar(u8, "bdlpP", condition) != null and i.* < fmt.len) {
+                        which = fmt[i.*];
+                        i.* += 1;
+                    }
+                    const yes = switch (condition) {
+                        'a' => out.items.len > from,
+                        'b' => true,
+                        'B', 's', 'L', 'D' => p.eof,
+                        'c' => p.shift > 0,
+                        'd', 'l' => p.lineCount() > 0 and p.screenLine(which) != null,
+                        'e' => p.eof and p.atBottom(),
+                        'f' => p.named(),
+                        'm' => p.files.items.len > 1,
+                        'n' => !p.greeted,
+                        'p', 'P' => p.eof,
+                        'x' => p.file + 1 < p.files.items.len,
+                        else => false,
+                    };
+                    // (Past any sensible nesting the rest is dropped.)
+                    if (depth >= 64) return 0;
+                    if (try p.expandPart(fmt, i, values, gpa, out, from, keep and yes, depth + 1) == ':') {
+                        _ = try p.expandPart(fmt, i, values, gpa, out, from, keep and !yes, depth + 1);
+                    }
+                },
+                '%' => {
+                    if (i.* >= fmt.len) return 0;
+                    const item = fmt[i.*];
+                    i.* += 1;
+                    var which: u8 = 't';
+                    if (std.mem.indexOfScalar(u8, "bdlpP", item) != null and i.* < fmt.len) {
+                        which = fmt[i.*];
+                        i.* += 1;
+                    }
+                    if (!keep) continue;
+                    if (item == 't') {
+                        while (out.items.len > from and out.items[out.items.len - 1] == ' ') out.items.len -= 1;
+                        continue;
+                    }
+                    try p.expandItem(item, which, values, gpa, out);
+                },
+                else => if (keep) try out.append(gpa, c),
+            }
+        }
+        return 0;
+    }
+
+    /// The shown input has a file name.
+    fn named(p: *const Pager) bool {
+        return p.name.len > 0 and !std.mem.eql(u8, p.name, "-");
+    }
+
+    /// The line (from 0) a %l, %b, %d, %p or %P item speaks of; `B`, the one
+    /// after the bottom, may be one past the last.
+    fn screenLine(p: *Pager, which: u8) ?usize {
+        if (p.lineCount() == 0) return if (which == 'B') 0 else null;
+        const rows = switch (which) {
+            't' => 0,
+            'm' => (p.body() - 1) / 2,
+            'b', 'B' => p.body() - 1,
+            'j' => p.targetRow(),
+            else => return null,
+        };
+        var pos: Pos = .{ .line = p.top, .sub = p.sub };
+        for (0..rows) |_| if (!p.stepDown(&pos)) break;
+        return pos.line + @intFromBool(which == 'B');
+    }
+
+    fn expandItem(p: *Pager, item: u8, which: u8, values: PromptValues, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
         const n = p.lineCount();
-        const bottom = p.bottomLine() orelse 0;
         const first = if (n == 0) 0 else p.starts.items[p.firstLine()];
-        const total = if (n == 0) 0 else p.byteEnd(n - 1) - first;
-        const upto = if (n == 0) 0 else p.byteEnd(bottom) - first;
-        var of_files: [64]u8 = undefined;
-        const which = if (p.files.items.len > 1) std.fmt.bufPrint(&of_files, " (file {d} of {d})", .{ p.file + 1, p.files.items.len }) catch "" else "";
-        p.message = std.fmt.bufPrint(&p.msg_buf, "{f}{s} lines {d}-{d}/{d}{s} byte {d}/{d}", .{
-            quote.Visible{ .name = if (p.name.len < 120) p.name else "" },
-            which,
-            @min(p.top + 1, n),
-            if (n == 0) 0 else bottom + 1,
-            n,
-            if (p.eof) "" else "+",
-            upto,
-            total,
-        }) catch "";
+        const size: u64 = if (n == 0) 0 else p.byteEnd(n - 1) - first;
+        const page = p.body();
+        const name = if (p.named()) p.name else "-";
+        const next: ?[]const u8 = if (p.file + 1 < p.files.items.len) p.files.items[p.file + 1].name else null;
+        var num: ?u64 = null;
+        var word: []const u8 = "?";
+        switch (item) {
+            'b' => if (p.screenLine(which)) |l| {
+                num = if (l >= n) size else p.starts.items[p.firstLine() + l] - first;
+            },
+            'B', 's' => if (p.eof) {
+                num = size;
+            },
+            'c' => num = p.shift,
+            'd' => if (p.screenLine(which)) |l| {
+                num = l / page + 1;
+            },
+            'D' => if (p.eof) {
+                num = (n +| (page - 1)) / page;
+            },
+            'E' => word = values.editor,
+            'f' => word = values.name orelse name,
+            'F' => word = values.base orelse std.fs.path.basename(name),
+            'g' => if (values.quoted) |q| {
+                word = q;
+            } else {
+                // For reading only: a command gets `values.quoted`.
+                for (name) |c| {
+                    if (std.mem.indexOfScalar(u8, shell_marks, c) != null) try out.append(gpa, '\\');
+                    try out.append(gpa, c);
+                }
+                return;
+            },
+            'i' => num = p.file + 1,
+            'l' => if (p.screenLine(which)) |l| {
+                num = @min(l + 1, n);
+            },
+            'L' => if (p.eof) {
+                num = n;
+            },
+            'm' => num = @max(p.files.items.len, 1),
+            'o' => {},
+            // Percent through the file, by bytes and by lines, to the nearest.
+            'p' => if (p.eof) if (p.screenLine(which)) |l| {
+                const at: u64 = if (l >= n) size else p.starts.items[p.firstLine() + l] - first;
+                num = if (size == 0) 0 else (at * 100 + size / 2) / size;
+            },
+            // (less 668 counts one line more than the file has here.)
+            'P' => if (p.eof) if (p.screenLine(which)) |l| {
+                num = (@as(u64, l + 1) * 100 + (n + 1) / 2) / (n + 1);
+            },
+            'T' => word = "file",
+            'x' => word = values.next orelse next orelse "?",
+            // An unknown item is nothing.
+            else => return,
+        }
+        if (num) |v| try out.print(gpa, "{d}", .{v}) else try out.appendSlice(gpa, word);
+    }
+
+    const shell_marks = " ;*?\t\n'\"()<>[]|&^`#\\$%=~{},!";
+
+    /// { ( [ and } ) ]: from the `count`th such bracket in the top line go to
+    /// its partner, shown on the bottom row; or from one in the bottom line
+    /// back to its partner, shown on the top row.
+    fn matchBracket(p: *Pager, open: u8, close: u8, forward: bool, count: usize) void {
+        const n = p.lineCount();
+        var pos: Pos = .{ .line = p.top, .sub = p.sub };
+        if (!forward) for (0..p.body() - 1) |_| if (!p.stepDown(&pos)) {
+            p.message = "Nothing in bottom line";
+            return;
+        };
+        if (n == 0) {
+            p.message = "No bracket in top line";
+            return;
+        }
+        const own = if (forward) open else close;
+        const other = if (forward) close else open;
+        var l = pos.line;
+        var ln = p.line(l);
+        var at: usize = 0;
+        var left = @max(count, 1);
+        while (std.mem.indexOfScalarPos(u8, ln, at, own)) |found| {
+            at = found;
+            left -= 1;
+            if (left == 0) break;
+            at += 1;
+        }
+        if (left > 0) {
+            p.message = if (forward) "No bracket in top line" else "No bracket in bottom line";
+            return;
+        }
+        var depth: usize = 0;
+        while (true) {
+            // The next byte, in the direction of travel.
+            if (forward) {
+                at += 1;
+                while (at >= ln.len) {
+                    l += 1;
+                    if (l >= n) {
+                        p.message = "No matching bracket";
+                        return;
+                    }
+                    ln = p.line(l);
+                    at = 0;
+                }
+            } else {
+                while (at == 0) {
+                    if (l == 0) {
+                        p.message = "No matching bracket";
+                        return;
+                    }
+                    l -= 1;
+                    ln = p.line(l);
+                    at = ln.len;
+                }
+                at -= 1;
+            }
+            if (ln[at] == own and own != other) {
+                depth += 1;
+            } else if (ln[at] == other) {
+                if (depth == 0) break;
+                depth -= 1;
+            }
+        }
+        p.remember();
+        var to: Pos = .{ .line = l, .sub = 0 };
+        if (forward) {
+            to.sub = p.rowsOf(l) - 1;
+            for (0..p.body() - 1) |_| if (!p.stepUp(&to)) break;
+        }
+        p.top = to.line;
+        p.sub = to.sub;
     }
 
     /// Row counts depend on the options and the width.
@@ -1165,7 +1514,9 @@ pub const Pager = struct {
         p.count = null;
         const text = p.input.items;
         switch (p.input_kind) {
-            .search, .mark => {},
+            .search, .mark, .answer, .brackets => {},
+            .examine => p.request = .{ .examine = text },
+            .save => p.request = .{ .save = text },
             .filter => p.addFilter(text),
             .shell => {
                 // "!!" repeats the last command.
@@ -1278,6 +1629,39 @@ pub const Pager = struct {
             p.pipeMark(k);
             return .redraw;
         }
+        if (p.input_kind == .answer) {
+            switch (k) {
+                .interrupt, .escape => p.mode = .browse,
+                .char => |c| {
+                    if (c == 'q' or c == 'Q') return .quit;
+                    p.mode = .browse;
+                    p.request = .{ .answer = c };
+                },
+                else => {},
+            }
+            return .redraw;
+        }
+        if (p.input_kind == .brackets) {
+            switch (k) {
+                .char => |c| {
+                    p.input.append(p.gpa, c) catch {
+                        p.mode = .browse;
+                        return .redraw;
+                    };
+                    if (p.input.items.len == 2) {
+                        p.mode = .browse;
+                        const count = p.count orelse 1;
+                        p.count = null;
+                        p.matchBracket(p.input.items[0], p.input.items[1], p.forward, count);
+                    }
+                },
+                else => {
+                    p.mode = .browse;
+                    p.count = null;
+                },
+            }
+            return .redraw;
+        }
         if (p.input_kind != .search) {
             switch (k) {
                 .interrupt, .escape, .meta => {
@@ -1291,7 +1675,9 @@ pub const Pager = struct {
                 .down => if (p.input.items.len == 0 and p.input_kind == .filter) {
                     p.input_invert = !p.input_invert;
                 },
-                .char => |c| if (p.input_kind == .filter and p.input.items.len == 0 and c == '!') {
+                .char => |c| if (p.input_kind == .examine and c == '\t') {
+                    p.request = .complete;
+                } else if (p.input_kind == .filter and p.input.items.len == 0 and c == '!') {
                     p.input_invert = !p.input_invert;
                 } else if (p.input_kind == .filter and p.input.items.len == 0 and c == 0x12) {
                     p.input_literal = !p.input_literal;
@@ -1741,10 +2127,15 @@ pub const Pager = struct {
                 .mark => "|mark: ",
                 .pipe => "!",
                 .tag => "tag: ",
+                .examine => "Examine: ",
+                .save => "log file: ",
+                .answer => p.question,
+                .brackets => "Brackets: ",
             });
-            try w.writeAll(p.input.items);
+            // (A completed file name may hold control characters.)
+            try w.print("{f}", .{quote.Visible{ .name = p.input.items }});
         } else if (p.message.len > 0) {
-            try w.print("\x1b[7m{s}\x1b[0m", .{p.message});
+            try w.print("\x1b[7m{f}\x1b[0m", .{quote.Visible{ .name = p.message }});
         } else if (p.note.len > 0) {
             if (p.filters.items.len > 0) try w.writeAll("& ");
             try w.print("\x1b[7m{f} {s}\x1b[0m", .{ quote.Visible{ .name = p.name }, p.note });
@@ -1753,36 +2144,33 @@ pub const Pager = struct {
         } else if (p.count) |n| {
             try w.print(":{d}", .{n});
         } else if (p.follow) {
+            if (p.opts.prompts.waiting) |fmt| return p.drawPrompt(w, fmt);
             try w.writeAll(if (p.atBottom())
                 "\x1b[7mWaiting for data... (^X or ^C to stop)\x1b[0m"
             else
                 "\x1b[7mFollowing (G: go to the end, ^X or ^C: stop)\x1b[0m");
-        } else if (p.filters.items.len > 0 and p.opts.prompt == .short) {
+        } else {
             // A reminder that not every line is shown.
-            try w.writeAll(if (p.eof and p.atBottom()) "& \x1b[7m(END)\x1b[0m" else "& :");
-        } else if (p.opts.prompt != .short) {
             if (p.filters.items.len > 0) try w.writeAll("& ");
-            const n = p.lineCount();
-            const bottom = p.bottomLine() orelse 0;
-            const first = if (n == 0) 0 else p.starts.items[p.firstLine()];
-            const total = if (n == 0) 0 else p.byteEnd(n - 1) - first;
-            const upto = if (n == 0) 0 else p.byteEnd(bottom) - first;
-            const percent = if (total == 0) 100 else upto * 100 / total;
-            try w.writeAll("\x1b[7m");
-            if (p.opts.prompt == .long) {
-                try w.print("{f} lines {d}-{d}/{d} ", .{ quote.Visible{ .name = p.name }, @min(p.top + 1, n), if (n == 0) 0 else bottom + 1, n });
-            }
-            if (p.eof and p.atBottom()) try w.writeAll("(END)") else if (p.eof) try w.print("{d}%", .{percent}) else if (p.opts.prompt == .medium) try w.print("byte {d}", .{upto});
-            try w.writeAll("\x1b[0m");
-        } else if (p.eof and p.atBottom()) {
-            if (p.file + 1 < p.files.items.len) {
-                try w.print("\x1b[7m(END) - Next: {f}\x1b[0m", .{quote.Visible{ .name = p.files.items[p.file + 1].name }});
-            } else try w.writeAll("\x1b[7m(END)\x1b[0m");
-        } else if (!p.greeted and p.name.len > 0 and p.name.len < p.cols) {
-            try w.print("\x1b[7m{f}", .{quote.Visible{ .name = p.name }});
-            if (p.files.items.len > 1) try w.print(" (file {d} of {d})", .{ p.file + 1, p.files.items.len });
-            try w.writeAll("\x1b[0m");
-        } else try w.writeByte(':');
+            const custom = p.opts.prompts;
+            try p.drawPrompt(w, switch (p.opts.prompt) {
+                .short => custom.short orelse Prompts.default_short,
+                .medium => custom.medium orelse Prompts.default_medium,
+                .long => custom.long orelse Prompts.default_long,
+            });
+        }
+    }
+
+    /// The expansion of `fmt`, highlighted, its end kept when it is too wide;
+    /// a colon when there is nothing.
+    fn drawPrompt(p: *Pager, w: *Io.Writer, fmt: []const u8) Io.Writer.Error!void {
+        var text = p.promptFor(fmt);
+        if (text.len == 0) return w.writeByte(':');
+        var width: usize = 0;
+        var i: usize = 0;
+        while (i < text.len) : (i += unicode.decode(text, i).len) width += 1;
+        while (width > p.cols) : (width -= 1) text = text[unicode.decode(text, 0).len..];
+        try w.print("\x1b[7m{f}\x1b[0m", .{quote.Visible{ .name = text }});
     }
 
     pub const enter_sequence = "\x1b[?1049h\x1b[?7l\x1b[2J";
@@ -2247,4 +2635,64 @@ test "pager: mouse wheel and meta keys" {
     try std.testing.expectEqual(@as(?Key, .wheel_down), k.feed('M'));
     _ = k.feed(0x1b);
     try std.testing.expectEqual(@as(?Key, .{ .meta = 'u' }), k.feed('u'));
+}
+
+test "pager: prompt strings, their conditions and items" {
+    const gpa = std.testing.allocator;
+    var p = Pager.init(gpa, .{}, 5, 80);
+    defer p.deinit();
+    p.name = "f";
+    _ = try p.append("a\nb\nc\nd\ne\nf\ng\nh\n");
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const cases = [_][2][]const u8{
+        .{ "%f %lt-%lb ?e(END):more. %L", "f 1-4 more ?" },
+        .{ "?a(a)x?a(a2).", "" },
+        .{ "?n?f%f.\\:..%t|", "f:|" },
+        .{ "a.b:c.d:e", "abd" },
+        .{ "%z%%x?q(q):no.", "xno" },
+    };
+    for (cases) |c| {
+        out.clearRetainingCapacity();
+        try p.expandPrompt(c[0], .{}, gpa, &out);
+        try std.testing.expectEqualStrings(c[1], out.items);
+    }
+    p.finish();
+    out.clearRetainingCapacity();
+    try p.expandPrompt("%L %B %pB %PB %dt/%D ?e(END):%lB.", .{}, gpa, &out);
+    try std.testing.expectEqualStrings("8 16 50 56 1/2 5", out.items);
+}
+
+test "pager: brackets go to their partner" {
+    const gpa = std.testing.allocator;
+    var p = Pager.init(gpa, .{}, 4, 40);
+    defer p.deinit();
+    _ = try p.append("x { (\n1\n2\n3\n4\n{ }\n5\n) } y\n6\n7\n8\n9\n");
+    p.finish();
+    _ = p.key(.{ .char = '{' });
+    try std.testing.expectEqual(@as(usize, 5), p.top);
+    // The last bracket's partner, from the bottom line to the top one.
+    _ = p.key(.{ .char = '}' });
+    try std.testing.expectEqualStrings("x { (", p.line(p.top));
+    _ = p.command("2{");
+    try std.testing.expectEqualStrings("No bracket in top line", p.message);
+    for ([_]Key{ .{ .meta = 0x06 }, .{ .char = '(' }, .{ .char = ')' } }) |k| _ = p.key(k);
+    try std.testing.expectEqual(@as(usize, 5), p.top);
+}
+
+test "pager: a file inserted after the shown one" {
+    const gpa = std.testing.allocator;
+    var p = Pager.init(gpa, .{ .host_commands = true }, 5, 40);
+    defer p.deinit();
+    try p.addFile("a");
+    _ = try p.append("a1\n");
+    try p.addFile("c");
+    _ = try p.append("c1\n");
+    p.finish();
+    try p.insertFile("b", "b1\nb2\n");
+    try std.testing.expectEqualStrings("b1\nb2\n", p.linesBytes(0, 9));
+    try std.testing.expect(p.showFile(2));
+    try std.testing.expectEqualStrings("c1\n", p.linesBytes(0, 9));
+    try std.testing.expect(p.showFile(0));
+    try std.testing.expectEqualStrings("a1\n", p.linesBytes(0, 9));
 }

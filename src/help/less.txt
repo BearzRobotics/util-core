@@ -21,6 +21,9 @@ standard output is not a terminal, less copies its input like cat.
   -o, --log-file=FILE         keep a copy of what is read from a pipe
   -O, --LOG-FILE=FILE         the same, overwriting FILE
   -p, --pattern=PATTERN       start at the first match
+  -P, --prompt=[smMw=]STRING  the prompt: s short, m medium, M long, w while
+                              waiting in F, = the = command (see less(1),
+                              PROMPTS)
   -R, --RAW-CONTROL-CHARS     show colour escape sequences as colours (-r: same)
   -s, --squeeze-blank-lines   show runs of blank lines as one
   -S, --chop-long-lines       cut long lines at the screen edge instead of
@@ -46,7 +49,7 @@ standard output is not a terminal, less copies its input like cat.
   -T, --tag-file=FILE         the tags file (default: tags)
       --lesskey-src=FILE      read key bindings from this lesskey file
       --lesskey-content=TEXT  lesskey lines, separated by ';'
-  -b -B -c -C -d -D -h -k -K -n -P -q -Q -u -y --use-color
+  -b -B -c -C -d -D -h -k -K -n -q -Q -u -y --use-color
                               accepted for compatibility, no effect
 
 The LESS variable holds options and +commands to apply first. A +COMMAND is
@@ -69,6 +72,11 @@ Keys (a number typed first gives a count or a line):
   mX, 'X, ''                  set a mark, go to it, go back
   :n, :p, :x, :f              next, previous, first file; position
   -S, -N, -i, -I              toggle that option
+  {, (, [ / }, ), ]           from a bracket in the top / bottom line to its
+                              partner
+  ESC-^F XY, ESC-^B XY        the same for the pair XY
+  :e FILE, E, ^X^V            examine another file (Tab completes the name)
+  s FILE                      save what is read from a pipe
   &PATTERN                    show only matching lines (empty: all again)
   v                           edit the file ($VISUAL, $EDITOR, vi)
   !COMMAND, #COMMAND          run a shell command (#: with prompt codes)

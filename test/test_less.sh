@@ -18,6 +18,8 @@ run_cmp "copy an empty file"      "$TEST_TMP/empty.txt"
 run_cmp "odd file"                "$TEST_TMP/odd.txt"
 run_cmp "-F on a pipe"            -F "$F"
 run_cmp "-R"                      -R "$F"
+run_cmp "-P copies off a terminal" '-Ps%f$' "$F"
+CMP_STDIN="$F" run_cmp "-P= in LESS form" -P=x
 run_cmp "-N copies without numbers off a terminal" -N "$F"
 CMP_STDIN="$F" run_cmp "stdin implicit"
 CMP_STDIN="$F" run_cmp "stdin by name -"   -
