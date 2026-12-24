@@ -83,7 +83,8 @@ pub fn runReader(env: Env, options: Options, r: *Io.Reader, w: *Io.Writer, obser
         var it = std.mem.tokenizeAny(u8, batch, blanks);
         while (it.next()) |tok| {
             if (out.failed) break;
-            if (!one(env, observer, &out, tok, options)) ok = false;
+            // As GNU, which takes each token as a C string.
+            if (!one(env, observer, &out, std.mem.sliceTo(tok, 0), options)) ok = false;
         }
     }
     out.flush();

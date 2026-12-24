@@ -74,7 +74,7 @@ pub fn main(ctx: cli.Context) u8 {
         var stdin = Io.File.stdin().readerStreaming(ctx.io, &rbuf);
         break :blk factor.runReader(env, options, &stdin.interface, &stdout.interface, observer) catch |e| {
             if (e == error.ReadFailed) {
-                cli.warn(ctx, "read error: {s}", .{cli.errText(stdin.err orelse error.ReadFailed)});
+                cli.warn(ctx, "error reading input: {s}", .{cli.errText(stdin.err orelse error.ReadFailed)});
                 return 1;
             }
             break :blk e;
