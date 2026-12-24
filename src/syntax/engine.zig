@@ -69,8 +69,15 @@ pub const Frame = struct {
     captures: ?*Captures = null,
     /// `with_prototype` patterns in force here.
     proto: ?*const Proto = null,
-    /// Set on the first context of an embedding.
+    /// Set on the first context of an embedding, with what the embedding
+    /// match captured for its escape.
     embed: ?*const def.Embed = null,
+    escape_captures: ?*Captures = null,
+
+    fn release(f: Frame, gpa: std.mem.Allocator) void {
+        if (f.captures) |c| c.release(gpa);
+        if (f.escape_captures) |c| c.release(gpa);
+    }
 };
 
 pub const State = struct {
@@ -84,13 +91,12 @@ pub const State = struct {
     }
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
-        for (s.stack.items) |f| if (f.captures) |c| c.release(gpa);
+        for (s.stack.items) |f| f.release(gpa);
         s.stack.deinit(gpa);
     }
 
     fn pop(s: *State, gpa: std.mem.Allocator) void {
-        const f = s.stack.pop().?;
-        if (f.captures) |c| c.release(gpa);
+        s.stack.pop().?.release(gpa);
     }
 };
 
@@ -98,6 +104,10 @@ pub const Highlighter = struct {
     reg: *Registry,
     scopes: std.ArrayList(ScopeId) = .empty,
     points: std.ArrayList(usize) = .empty,
+    /// The registers of the match being applied, copied: a later search can
+    /// drop the cached pattern that holds them.
+    regs: std.ArrayList(usize) = .empty,
+    escape_regs: std.ArrayList(usize) = .empty,
 
     pub fn init(reg: *Registry) Highlighter {
         return .{ .reg = reg };
@@ -106,6 +116,8 @@ pub const Highlighter = struct {
     pub fn deinit(h: *Highlighter) void {
         h.scopes.deinit(h.reg.gpa);
         h.points.deinit(h.reg.gpa);
+        h.regs.deinit(h.reg.gpa);
+        h.escape_regs.deinit(h.reg.gpa);
     }
 
     /// Match rules of `ctx` in priority order: the `with_prototype` patterns
@@ -284,8 +296,10 @@ pub const Highlighter = struct {
             var limit = line.len;
             for (stack.items, 0..) |f, i| {
                 const e = f.embed orelse continue;
-                const regs = (try h.search(e.escape, f.captures, line, pos, utf8)) orelse continue;
+                const regs = (try h.search(e.escape, f.escape_captures, line, pos, utf8)) orelse continue;
                 if (escape == null or regs[0] < escape.?.start) {
+                    h.escape_regs.clearRetainingCapacity();
+                    try h.escape_regs.appendSlice(gpa, regs);
                     escape = .{ .rule = e.escape, .start = regs[0], .end = regs[1] };
                     escape_frame = i;
                     limit = regs[0];
@@ -296,12 +310,12 @@ pub const Highlighter = struct {
             const top = stack.items[stack.items.len - 1];
             const flat = try h.flatten(top.ctx, top.proto);
             var best: ?Found = null;
-            var best_regs: []const usize = &.{};
             for (flat.rules) |rule| {
                 const regs = (try h.search(rule, top.captures, seen, pos, utf8)) orelse continue;
                 if (best == null or regs[0] < best.?.start) {
                     best = .{ .rule = rule, .start = regs[0], .end = regs[1] };
-                    best_regs = regs;
+                    h.regs.clearRetainingCapacity();
+                    try h.regs.appendSlice(gpa, regs);
                     if (regs[0] == pos) break; // cannot be beaten
                 }
             }
@@ -316,16 +330,15 @@ pub const Highlighter = struct {
                     try h.baseScopes(st, stack.items.len, 0);
                     sink.token(pos, esc.start, h.scopes.items);
                 }
-                // Looked up again: the rules searched since may share it.
-                const regs = (try h.search(esc.rule, stack.items[escape_frame].captures, line, esc.start, utf8)) orelse unreachable;
                 try h.baseScopes(st, escape_frame, 0);
-                try h.emitMatch(esc.rule, regs, sink);
+                try h.emitMatch(esc.rule, h.escape_regs.items, sink);
                 while (stack.items.len > escape_frame) st.pop(gpa);
                 try h.progress(st, &pos, esc.end, &zero_steps, sink);
                 continue;
             }
 
             const rule = best.?.rule;
+            const best_regs: []const usize = h.regs.items;
             const ms = best.?.start;
             const me = best.?.end;
             if (ms > pos) {
@@ -384,45 +397,49 @@ pub const Highlighter = struct {
             var proto = stack.items[stack.items.len - 1 - popping].proto;
             if (rule.with_prototype) |w| proto = try h.reg.proto(w, proto);
             var captures: ?*Captures = null;
-            errdefer if (captures) |c| c.release(gpa);
+            defer if (captures) |c| c.release(gpa);
             if (ntargets > 0) {
                 var wanted = embed != null and embed.?.escape.wants_captures;
                 for (targets[0..ntargets]) |c| wanted = wanted or (try h.flatten(c, proto)).wants_captures;
-                // The flattening above searched nothing, so the registers
-                // still hold this match.
                 if (wanted) captures = try h.capture(line, best_regs);
             }
 
             // Apply the stack change.
             for (0..popping) |_| st.pop(gpa);
             var inherited: ?*const def.Embed = null;
+            var inherited_captures: ?*Captures = null;
+            defer if (inherited_captures) |c| c.release(gpa);
             if (replacing) {
                 const last = stack.items[stack.items.len - 1];
                 // The first context of an embedding is replaced, its escape
                 // stays; `main` alone stays when nothing takes its place.
                 if (ntargets > 0 and last.embed != null) {
                     inherited = last.embed;
-                    if (last.captures) |c| {
+                    if (last.escape_captures) |c| {
                         c.refs += 1;
-                        if (captures) |mine| mine.release(gpa);
-                        captures = c;
+                        inherited_captures = c;
                     }
                     st.pop(gpa);
                 } else if (last.embed == null and (stack.items.len > 1 or ntargets > 0)) st.pop(gpa);
             }
             for (targets[0..ntargets], 0..) |c, i| {
                 if (stack.items.len >= max_stack_depth) break;
-                if (captures) |mine| mine.refs += 1;
-                errdefer if (captures) |mine| mine.release(gpa);
-                try stack.append(gpa, .{
-                    .ctx = c,
-                    .captures = captures,
-                    .proto = proto,
-                    .embed = if (i == 0) embed orelse inherited else null,
-                });
+                try stack.ensureUnusedCapacity(gpa, 1);
+                var frame: Frame = .{ .ctx = c, .proto = proto };
+                if (captures) |mine| {
+                    mine.refs += 1;
+                    frame.captures = mine;
+                }
+                if (i == 0) {
+                    frame.embed = embed orelse inherited;
+                    const for_escape = if (embed != null) captures else inherited_captures;
+                    if (for_escape) |mine| {
+                        mine.refs += 1;
+                        frame.escape_captures = mine;
+                    }
+                }
+                stack.appendAssumeCapacity(frame);
             }
-            if (captures) |mine| mine.release(gpa);
-            captures = null;
             if (stack.items.len == 0) try stack.append(gpa, .{ .ctx = st.syntax.contexts.get("main").? });
 
             try h.progress(st, &pos, me, &zero_steps, sink);

@@ -357,6 +357,8 @@ pub const Registry = struct {
         defer syn.linking = false;
         const a = r.arena();
         const parents = syn.extends;
+        // Once, whatever happens: a failure must not be repeated every line.
+        syn.extends = &.{};
         // Later parents win over earlier ones, the child over all of them.
         var variables: std.StringHashMapUnmanaged([]const u8) = .empty;
         var inherited: std.StringHashMapUnmanaged(*Context) = .empty;
@@ -393,7 +395,6 @@ pub const Registry = struct {
             if (child.clear_scopes == 0) child.clear_scopes = base.clear_scopes;
             if (!base.meta_include_prototype) child.meta_include_prototype = false;
         }
-        syn.extends = &.{};
     }
 
     /// A copy of `from` for `syn`: its rules expand `syn`'s variables.

@@ -212,3 +212,73 @@ test "every rule of the built-in grammars compiles and finds its contexts" {
     }
     try std.testing.expectEqual(@as(usize, 0), bad);
 }
+
+// Every grammar over shuffled pieces of one another's syntax: tokens must
+// cover each line exactly, and nothing may leak or crash.
+test "built-in grammars take any mixture of openers and closers" {
+    const gpa = std.testing.allocator;
+    var s = Session.init(gpa);
+    defer s.deinit();
+    _ = try s.loadBuiltin();
+    const pieces = [_][]const u8{
+        "<<EOF",  "EOF",   "<<-'X'", "X",    "R\"ab(", ")ab\"", "r#\"",  "\"#",  "[==[",    "]==]",
+        "<script>", "</script>", "<style>", "</style>", "```py", "```",   "~~~",   "\"SELECT a FROM t", "\"\"\"", "'",
+        "\"",     "`",     "${",     "}",    "{",       "(",      ")",     "[",     "]",       "/*",
+        "*/",     "- k: |", "  ",    "<div a=", ">",   "</",     "?>",    "<?php", " ",       "x",
+        "é",      "日",    "\xff",   "$((",  "))",      "=",      "#",     "\\",    "%w[",     ";",
+    };
+    const Cover = struct {
+        at: usize = 0,
+        ok: bool = true,
+        pub fn token(c: *@This(), a: usize, b: usize, _: []const def.ScopeId) void {
+            if (a != c.at or b < a) c.ok = false;
+            c.at = b;
+        }
+    };
+    var prng = std.Random.DefaultPrng.init(1);
+    const random = prng.random();
+    var hl = @import("engine.zig").Highlighter.init(&s.reg);
+    defer hl.deinit();
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(gpa);
+    for (s.reg.syntaxes.items) |syn| {
+        try s.reg.link(syn, 0);
+        var st = try @import("engine.zig").State.init(gpa, syn);
+        defer st.deinit(gpa);
+        for (0..40) |_| {
+            line.clearRetainingCapacity();
+            for (0..random.uintLessThan(usize, 8)) |_| try line.appendSlice(gpa, pieces[random.uintLessThan(usize, pieces.len)]);
+            try line.append(gpa, '\n');
+            var cover: Cover = .{};
+            try hl.highlightLine(&st, line.items, &cover);
+            if (!cover.ok or cover.at != line.items.len) {
+                std.debug.print("{s}: {s}", .{ syn.name, line.items });
+                return error.LineNotCovered;
+            }
+        }
+    }
+}
+
+test "many different closers: the pattern cache is emptied and refilled" {
+    const gpa = std.testing.allocator;
+    var s = Session.init(gpa);
+    defer s.deinit();
+    _ = try s.loadBuiltin();
+    const engine = @import("engine.zig");
+    var st = try engine.State.init(gpa, s.byUserName("shell").?);
+    defer st.deinit(gpa);
+    var hl = engine.Highlighter.init(&s.reg);
+    defer hl.deinit();
+    const Ignore = struct {
+        pub fn token(_: *@This(), _: usize, _: usize, _: []const def.ScopeId) void {}
+    };
+    var sink: Ignore = .{};
+    var buf: [64]u8 = undefined;
+    for (0..700) |i| {
+        try hl.highlightLine(&st, try std.fmt.bufPrint(&buf, "cat <<W{d}\n", .{i}), &sink);
+        try std.testing.expectEqual(2, st.stack.items.len);
+        try hl.highlightLine(&st, try std.fmt.bufPrint(&buf, "W{d}\n", .{i}), &sink);
+        try std.testing.expectEqual(1, st.stack.items.len);
+    }
+    try std.testing.expect(s.reg.substituted.count() <= 256);
+}
