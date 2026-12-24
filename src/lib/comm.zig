@@ -54,7 +54,7 @@ pub const Result = struct { failed: bool = false };
 pub const Observer = common.Observer(Event);
 
 const Side = struct {
-    reader: lines.LineReader,
+    reader: *lines.LineReader,
     cur: std.ArrayList(u8) = .empty,
     prev: std.ArrayList(u8) = .empty,
     present: bool = false,
@@ -71,13 +71,14 @@ pub fn run(env: Env, options: Options, first: Input, second: Input, writer: *Io.
     const term = options.terminator;
     const sep: []const u8 = if (options.delimiter.len == 0) "\x00" else options.delimiter;
 
+    var readers: [2]lines.LineReader = undefined;
     var sides: [2]Side = undefined;
     var opened: usize = 0;
     defer for (sides[0..opened]) |*s| {
         s.cur.deinit(env.gpa);
         s.prev.deinit(env.gpa);
         s.before.deinit(env.gpa);
-        s.reader.deinit();
+        if (s.reader != &readers[0] or s == &sides[0]) s.reader.deinit();
         if (s.owned) s.file.close(env.io);
     };
     const ins = [2]Input{ first, second };
@@ -86,7 +87,10 @@ pub fn run(env: Env, options: Options, first: Input, second: Input, writer: *Io.
             observer.emit(.{ .kind = .open_failed, .name = in.name orelse "-", .err = e });
             return .{ .failed = true };
         };
-        sides[k] = .{ .reader = lines.LineReader.init(env.gpa, env.io, o.file, term), .file = o.file, .owned = o.owned };
+        // One open file given twice is one stream, read by turns (GNU).
+        const shared = k == 1 and first.source == .file and in.source == .file and in.source.file.handle == sides[0].file.handle;
+        if (!shared) readers[k] = lines.LineReader.init(env.gpa, env.io, o.file, term);
+        sides[k] = .{ .reader = if (shared) &readers[0] else &readers[k], .file = o.file, .owned = o.owned };
         opened = k + 1;
     }
 

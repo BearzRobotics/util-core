@@ -96,6 +96,13 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ operands.items[2], ctx.name });
         return 1;
     }
+    var dashes: usize = 0;
+    for (operands.items) |path| dashes += @intFromBool(std.mem.eql(u8, path, "-"));
+    // With standard input closed the named file would be opened in its place.
+    if (dashes > 0 and cli.stdinClosed()) {
+        cli.warn(ctx, "-: Bad file descriptor", .{});
+        return 1;
+    }
     var ins: [2]comm.Input = undefined;
     for (operands.items, 0..) |path, k| {
         ins[k] = if (std.mem.eql(u8, path, "-"))
@@ -107,6 +114,7 @@ pub fn main(ctx: cli.Context) u8 {
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
     const env: comm.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
+    const session: Session = .{ .ctx = ctx, .both_stdin = dashes == 2 };
     const result = comm.run(env, .{
         .suppress = suppress,
         .check_order = check,
@@ -114,7 +122,7 @@ pub fn main(ctx: cli.Context) u8 {
         .total = total,
         .terminator = term,
     }, ins[0], ins[1], &stdout.interface, .{
-        .context = @constCast(&ctx),
+        .context = @constCast(&session),
         .func = report,
     }) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
@@ -124,21 +132,29 @@ pub fn main(ctx: cli.Context) u8 {
             return 1;
         },
     };
+    // GNU closes standard input once for each operand and fails at the second.
+    if (session.both_stdin) {
+        cli.warn(ctx, "-", .{});
+        return 1;
+    }
     return if (result.failed) 1 else 0;
 }
 
+const Session = struct { ctx: cli.Context, both_stdin: bool };
+
 fn report(context: ?*anyopaque, ev: comm.Event) void {
-    const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
+    const session: *const Session = @ptrCast(@alignCast(context.?));
+    const ctx = &session.ctx;
     switch (ev.kind) {
-        .open_failed => cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err.?) }),
+        .open_failed => cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err.?) }),
         .read_failed => cli.warn(ctx.*, "read error", .{}),
         .file_disorder => cli.warn(ctx.*, "file {d} is not in sorted order", .{ev.file}),
-        .input_disorder => cli.warn(ctx.*, "input is not in sorted order", .{}),
+        .input_disorder => if (!session.both_stdin) cli.warn(ctx.*, "input is not in sorted order", .{}),
     }
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
