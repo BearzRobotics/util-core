@@ -34,11 +34,11 @@ fn argmatch(ctx: cli.Context, opt: []const u8, value: []const u8, names: []const
     var buf: [256]u8 = undefined;
     var len: usize = 0;
     for (names) |nm| {
-        const piece = std.fmt.bufPrint(buf[len..], "\n  - {f}", .{cli.quoteC(nm)}) catch break;
+        const piece = std.fmt.bufPrint(buf[len..], "\n  - {f}", .{cli.quoteArg(ctx, nm)}) catch break;
         len += piece.len;
     }
     cli.warn(ctx, "{s} argument {f} for {f}\nValid arguments are:{s}\nTry '{s} --help' for more information.", .{
-        if (amb) "ambiguous" else "invalid", cli.quoteC(value), cli.quoteC(opt), buf[0..len], ctx.name,
+        if (amb) "ambiguous" else "invalid", cli.quoteArg(ctx, value), cli.quoteArg(ctx, opt), buf[0..len], ctx.name,
     });
     return null;
 }
@@ -52,7 +52,7 @@ const BatchReport = struct {
         const self: *BatchReport = @ptrCast(@alignCast(context.?));
         self.out.flush() catch {};
         switch (ev) {
-            .invalid_date => |line| cli.warn(self.ctx, "invalid date {f}", .{cli.quoteC(line)}),
+            .invalid_date => |line| cli.warn(self.ctx, "invalid date {f}", .{cli.quoteArg(self.ctx, line)}),
             .time_out_of_range => |sec| outOfRange(self.ctx, sec),
         }
     }
@@ -169,7 +169,7 @@ pub fn main(ctx: cli.Context) u8 {
     var operand_date: ?[]const u8 = null;
     if (operands.len > 0) {
         if (operands.len > 1) {
-            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(operands[1])});
+            getopt.usageError(ctx, "extra operand {f}", .{cli.quoteArg(ctx, operands[1])});
             return 1;
         }
         if (operands[0].len > 0 and operands[0][0] == '+') {
@@ -179,7 +179,7 @@ pub fn main(ctx: cli.Context) u8 {
             }
             format = operands[0][1..];
         } else if (set_date or option_specified_date != 0) {
-            getopt.usageError(ctx, "the argument {f} lacks a leading '+';\nwhen using an option to specify date(s), any non-option\nargument must be a format string beginning with '+'", .{cli.quoteC(operands[0])});
+            getopt.usageError(ctx, "the argument {f} lacks a leading '+';\nwhen using an option to specify date(s), any non-option\nargument must be a format string beginning with '+'", .{cli.quoteArg(ctx, operands[0])});
             return 1;
         } else operand_date = operands[0];
     }
@@ -214,7 +214,7 @@ pub fn main(ctx: cli.Context) u8 {
         const file = cli.openInput(ctx.io, bf) catch |e| {
             // GNU opens a directory and fails to read it.
             const what = if (e == error.IsDir) "read error: " else "";
-            cli.warn(ctx, "{f}: {s}{s}", .{ cli.quote(bf), what, cli.errText(e) });
+            cli.warn(ctx, "{f}: {s}{s}", .{ cli.quoteName(ctx, bf), what, cli.errText(e) });
             return 1;
         };
         defer cli.closeInput(ctx.io, file);
@@ -227,7 +227,7 @@ pub fn main(ctx: cli.Context) u8 {
         var at_end = false;
         while (!at_end) {
             const n = cli.readChunk(ctx.io, file, &chunk) catch {
-                cli.warn(ctx, "{f}: read error", .{cli.quote(bf)});
+                cli.warn(ctx, "{f}: read error", .{cli.quoteName(ctx, bf)});
                 return 1;
             };
             at_end = n == 0;
@@ -255,7 +255,7 @@ pub fn main(ctx: cli.Context) u8 {
     } else if (reference) |r| {
         var err: std.os.linux.E = .SUCCESS;
         when = date.fileMtime(r, &err) orelse {
-            cli.warn(ctx, "{f}: {s}", .{ cli.quote(r), sys.errnoText(err) });
+            cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, r), sys.errnoText(err) });
             return 1;
         };
     } else if (get_resolution) {
@@ -266,7 +266,7 @@ pub fn main(ctx: cli.Context) u8 {
         if (d.parse(ds)) |t| when = t else valid_date = false;
     }
     if (!valid_date) {
-        cli.warn(ctx, "invalid date {f}", .{cli.quoteC(shown_str)});
+        cli.warn(ctx, "invalid date {f}", .{cli.quoteArg(ctx, shown_str)});
         return 1;
     }
     if (set_date) {

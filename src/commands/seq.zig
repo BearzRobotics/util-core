@@ -117,21 +117,21 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: seq.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .invalid_argument => |t| cli.warn(ctx.*, "invalid floating point argument: '{s}'\nTry '{s} --help' for more information.", .{ t, ctx.name }),
-        .not_a_number => |t| cli.warn(ctx.*, "invalid 'not-a-number' argument: '{s}'\nTry '{s} --help' for more information.", .{ t, ctx.name }),
-        .zero_increment => |t| cli.warn(ctx.*, "invalid Zero increment value: '{s}'\nTry '{s} --help' for more information.", .{ t, ctx.name }),
+        .invalid_argument => |t| cli.warn(ctx.*, "invalid floating point argument: {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx.*, t), ctx.name }),
+        .not_a_number => |t| cli.warn(ctx.*, "invalid 'not-a-number' argument: {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx.*, t), ctx.name }),
+        .zero_increment => |t| cli.warn(ctx.*, "invalid Zero increment value: {f}\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx.*, t), ctx.name }),
         .format_too_wide => cli.warn(ctx.*, "write error: Value too large for defined data type", .{}),
-        .format_ends_in_percent => |f| cli.warn(ctx.*, "format '{s}' ends in %", .{f}),
-        .format_too_many_directives => |f| cli.warn(ctx.*, "format '{s}' has too many % directives", .{f}),
-        .format_no_directive => |f| cli.warn(ctx.*, "format '{s}' has no % directive", .{f}),
-        .format_unknown_directive => |d| cli.warn(ctx.*, "format '{s}' has unknown %{c} directive", .{ d.format, d.conv }),
-        .format_unsupported_directive => |d| cli.warn(ctx.*, "format '{s}': %{c} is not supported yet", .{ d.format, d.conv }),
+        .format_ends_in_percent => |f| cli.warn(ctx.*, "format {f} ends in %", .{cli.quoteArg(ctx.*, f)}),
+        .format_too_many_directives => |f| cli.warn(ctx.*, "format {f} has too many % directives", .{cli.quoteArg(ctx.*, f)}),
+        .format_no_directive => |f| cli.warn(ctx.*, "format {f} has no % directive", .{cli.quoteArg(ctx.*, f)}),
+        .format_unknown_directive => |d| cli.warn(ctx.*, "format {f} has unknown %{c} directive", .{ cli.quoteArg(ctx.*, d.format), d.conv }),
+        .format_unsupported_directive => |d| cli.warn(ctx.*, "format {f}: %{c} is not supported yet", .{ cli.quoteArg(ctx.*, d.format), d.conv }),
     }
 }
 
 fn usage(ctx: cli.Context, what: []const u8, operand: ?[]const u8) u8 {
     if (operand) |o| {
-        cli.warn(ctx, "{s} '{s}'\nTry '{s} --help' for more information.", .{ what, o, ctx.name });
+        cli.warn(ctx, "{s} {f}\nTry '{s} --help' for more information.", .{ what, cli.quoteArg(ctx, o), ctx.name });
     } else cli.warn(ctx, "{s}\nTry '{s} --help' for more information.", .{ what, ctx.name });
     return 1;
 }

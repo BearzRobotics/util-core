@@ -49,7 +49,7 @@ fn readEnvironment(ctx: cli.Context, a: std.mem.Allocator, env: *Map, file: []co
         var reader = Io.File.stdin().readerStreaming(ctx.io, &.{});
         break :blk reader.interface.allocRemaining(a, .unlimited);
     } else Io.Dir.cwd().readFileAlloc(ctx.io, file, a, .unlimited)) catch |e| {
-        cli.warn(ctx, "cannot read {f}: {s}", .{ cli.quoteA(file), cli.errText(e) });
+        cli.warn(ctx, "cannot read {f}: {s}", .{ cli.quoteNameA(ctx, file), cli.errText(e) });
         return false;
     };
     if (bytes.len == 0) return true;
@@ -61,10 +61,10 @@ fn readEnvironment(ctx: cli.Context, a: std.mem.Allocator, env: *Map, file: []co
     while (entries.next()) |entry| {
         const eq = std.mem.indexOfScalar(u8, entry, '=') orelse 0;
         if (eq == 0) {
-            cli.warn(ctx, "invalid variable specification {f} in {f}", .{ cli.quoteA(entry), cli.quoteA(file) });
+            cli.warn(ctx, "invalid variable specification {f} in {f}", .{ cli.quoteNameA(ctx, entry), cli.quoteNameA(ctx, file) });
             return false;
         }
-        if (debug) say(ctx, "setting:  {f}", .{cli.quoteC(entry)});
+        if (debug) say(ctx, "setting:  {f}", .{cli.quoteArg(ctx, entry)});
         env.put(entry[0..eq], entry[eq + 1 ..]) catch return false;
     }
     return true;
@@ -103,7 +103,7 @@ pub fn main(ctx: cli.Context) u8 {
             'u' => {
                 const name = o.arg.?;
                 if (!envlib.validUnsetName(name)) {
-                    cli.warn(ctx, "cannot unset {f}: Invalid argument", .{cli.quoteC(name)});
+                    cli.warn(ctx, "cannot unset {f}: Invalid argument", .{cli.quoteArg(ctx, name)});
                     return bad_status;
                 }
                 unsets.append(a, name) catch return bad_status;
@@ -124,8 +124,8 @@ pub fn main(ctx: cli.Context) u8 {
                     },
                 };
                 if (debug) {
-                    say(ctx, "split -S:  {f}", .{cli.quoteC(text)});
-                    for (pieces, 0..) |pc, i| say(ctx, "{s}{f}", .{ if (i == 0) " into:    " else "     &    ", cli.quoteC(pc) });
+                    say(ctx, "split -S:  {f}", .{cli.quoteArg(ctx, text)});
+                    for (pieces, 0..) |pc, i| say(ctx, "{s}{f}", .{ if (i == 0) " into:    " else "     &    ", cli.quoteArg(ctx, pc) });
                 }
                 const rest = cur.args[parser.index..];
                 const joined = a.alloc([:0]const u8, pieces.len + rest.len) catch return bad_status;
@@ -189,9 +189,9 @@ pub fn main(ctx: cli.Context) u8 {
         }
     }
     if (chdir) |dir| {
-        if (debug) say(ctx, "chdir:    {f}", .{cli.quoteC(dir)});
+        if (debug) say(ctx, "chdir:    {f}", .{cli.quoteNameA(ctx, dir)});
         std.process.setCurrentPath(ctx.io, dir) catch |e| {
-            cli.warn(ctx, "cannot change directory to {f}: {s}", .{ cli.quoteC(dir), cli.errText(e) });
+            cli.warn(ctx, "cannot change directory to {f}: {s}", .{ cli.quoteNameA(ctx, dir), cli.errText(e) });
             return bad_status;
         };
     }
@@ -212,11 +212,11 @@ pub fn main(ctx: cli.Context) u8 {
         return if (cli.flushWriter(&stdout)) 0 else bad_status;
     }
 
-    if (argv0) |z| if (debug) say(ctx, "argv0:     {f}", .{cli.quoteC(z)});
+    if (argv0) |z| if (debug) say(ctx, "argv0:     {f}", .{cli.quoteArg(ctx, z)});
     const argv = envlib.commandArgv(a, command, argv0) catch return bad_status;
     if (debug) {
         say(ctx, "executing: {s}", .{command[0]});
-        for (argv, 0..) |c, i| say(ctx, "   arg[{d}]= {f}", .{ i, cli.quoteC(c) });
+        for (argv, 0..) |c, i| say(ctx, "   arg[{d}]= {f}", .{ i, cli.quoteArg(ctx, c) });
     }
     const rc = exec.exec(ctx, command[0], argv, &env);
     // GNU hints at -S when a name with blanks was not found.
@@ -249,7 +249,7 @@ fn signalOption(ctx: cli.Context, arg: ?[]const u8, d: sys.Disposition, list: *b
         // 0 names a signal to kill and timeout, but it has no action.
         const num = sys.signalNumber(tok);
         const n = if (num != null and num.? != 0) num.? else {
-            cli.warn(ctx, "{f}: invalid signal\nTry '{s} --help' for more information.", .{ cli.quoteC(tok), ctx.name });
+            cli.warn(ctx, "{f}: invalid signal\nTry '{s} --help' for more information.", .{ cli.quoteArg(ctx, tok), ctx.name });
             return false;
         };
         // The C library keeps two for itself, and GNU env cannot touch them.
