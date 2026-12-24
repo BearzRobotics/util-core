@@ -36,7 +36,7 @@ None. Behaviour that is not GNU's is listed under "Known deviations and gaps".
 
 ## Known deviations and gaps
 
-- `--help` is shorter than GNU's.
+- `--help` omits the "GNU coreutils online help" footer.
 
 ## Tests
 

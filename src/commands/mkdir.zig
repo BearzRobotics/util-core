@@ -134,7 +134,7 @@ fn help(ctx: cli.Context) u8 {
     return if (cli.writeStdout(ctx.io, "Usage: mkdir [OPTION]... DIRECTORY...\n" ++
         "Create the DIRECTORY(ies), if they do not already exist.\n\n" ++
         "  -m, --mode=MODE   set file mode (as in chmod), not a=rwx - umask\n" ++
-        "  -p, --parents     no error if existing, make parent directories as needed\n" ++
+        "  -p, --parents     no error if existing, make parent directories as needed;\n                      their modes are not affected by -m\n" ++
         "  -v, --verbose     print a message for each created directory\n" ++
         "  -Z                   set SELinux security context (ignored)\n" ++
         "      --context[=CTX]  like -Z; a CTX is ignored with a warning\n" ++
