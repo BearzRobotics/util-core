@@ -130,4 +130,40 @@ run_expect "--no-partial"       'abc\n'      'ab\n'     0 --no-partial -b1-2
 run_cmp "two -f lists" -d: -f1 -f2
 run_cmp "two -b lists" -b1 -b2
 
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'cut -f1 "no such"' 'cut -f1 "no such"'
+run_shell_cmp 'cut -f1 "a'\''b"' 'cut -f1 "a'\''b"'
+run_shell_cmp 'cut -f1 "$(printf '\''x\ny'\'')"' 'cut -f1 "$(printf '\''x\ny'\'')"'
+run_shell_cmp 'cut -c1 <&-' 'cut -c1 <&-'
+run_shell_cmp 'cut -d '\''\n'\'' -f2 f' 'cut -d '\''
+'\'' -f2 f'
+run_shell_cmp 'cut -c 99999999999999999999 f' 'cut -c 99999999999999999999 f'
+run_shell_cmp 'cut -c 1-99999999999999999999 f' 'cut -c 1-99999999999999999999 f'
+run_shell_cmp 'cut -f '\''a b'\'' f' 'cut -f '\''a b'\'' f'
+run_shell_cmp 'printf '\''a:'\'' | cut -z -d: -f2 | od -c' 'printf '\''a:'\'' | cut -z -d: -f2 | od -c'
+run_shell_cmp 'printf '\''a\0b:'\'' | cut -z -d: -f2 | od -c' 'printf '\''a\0b:'\'' | cut -z -d: -f2 | od -c'
+run_shell_cmp 'printf '\''a:b:'\'' | cut -z -d: -f3 | od -c' 'printf '\''a:b:'\'' | cut -z -d: -f3 | od -c'
+run_shell_cmp 'cut -c1 sub' 'cut -c1 sub'
+
 print_summary

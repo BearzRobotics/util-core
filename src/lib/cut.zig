@@ -76,13 +76,14 @@ pub fn parseList(gpa: std.mem.Allocator, text: []const u8, problem: *ListProblem
         }
         var lo: usize = 1;
         var hi: usize = max_pos;
+        const start = @intFromPtr(tok.ptr) - @intFromPtr(text.ptr);
         if (tok[0] == '-') {
             if (tok.len == 1) {
                 problem.* = .no_endpoint;
                 return error.InvalidList;
             }
             hi = parseNum(tok[1..]) orelse {
-                problem.* = .{ .bad_value = tok[1..] };
+                problem.* = .{ .bad_value = fromBad(text, start + 1) };
                 return error.InvalidList;
             };
             if (hi == 0) {
@@ -91,7 +92,7 @@ pub fn parseList(gpa: std.mem.Allocator, text: []const u8, problem: *ListProblem
             }
         } else if (std.mem.indexOfScalar(u8, tok, '-')) |d| {
             lo = parseNum(tok[0..d]) orelse {
-                problem.* = .{ .bad_value = tok[0..d] };
+                problem.* = .{ .bad_value = fromBad(text, start) };
                 return error.InvalidList;
             };
             if (lo == 0) {
@@ -100,7 +101,7 @@ pub fn parseList(gpa: std.mem.Allocator, text: []const u8, problem: *ListProblem
             }
             if (d + 1 < tok.len) {
                 hi = parseNum(tok[d + 1 ..]) orelse {
-                    problem.* = .{ .bad_value = tok[d + 1 ..] };
+                    problem.* = .{ .bad_value = fromBad(text, start + d + 1) };
                     return error.InvalidList;
                 };
                 if (hi < lo) {
@@ -110,7 +111,7 @@ pub fn parseList(gpa: std.mem.Allocator, text: []const u8, problem: *ListProblem
             }
         } else {
             lo = parseNum(tok) orelse {
-                problem.* = .{ .bad_value = tok };
+                problem.* = .{ .bad_value = fromBad(text, start) };
                 return error.InvalidList;
             };
             if (lo == 0) {
@@ -138,6 +139,13 @@ pub fn parseList(gpa: std.mem.Allocator, text: []const u8, problem: *ListProblem
     }
     list.shrinkRetainingCapacity(w);
     return list.toOwnedSlice(gpa);
+}
+
+/// The list from the first character that is not a digit, at or after `from`:
+/// what GNU names in the message.
+fn fromBad(text: []const u8, from: usize) []const u8 {
+    const at = std.mem.indexOfNonePos(u8, text, from, "0123456789") orelse from;
+    return text[at..];
 }
 
 /// Digits only; overflow saturates (GNU treats huge values as "to the end").
@@ -232,6 +240,8 @@ const Cutter = struct {
 
     /// The current line has had some bytes.
     started: bool = false,
+    /// The input so far ends with a delimiter that may be its last byte.
+    last_delimiter: bool = false,
     /// Bytes mode: bytes of the line seen so far.
     pos: usize = 0,
     /// The first range that may still select something in this line.
@@ -259,6 +269,7 @@ const Cutter = struct {
     fn feed(c: *Cutter, gpa: std.mem.Allocator, chunk: []const u8) error{OutOfMemory}!void {
         var rest = chunk;
         while (rest.len > 0) {
+            if (c.linesAreFields()) return c.lineFields(gpa, rest);
             const nl = std.mem.indexOfScalar(u8, rest, c.options.line_delimiter);
             const piece = rest[0 .. nl orelse rest.len];
             c.started = true;
@@ -275,9 +286,32 @@ const Cutter = struct {
         }
     }
 
+    /// -d naming the line delimiter: an input is one record, and its lines
+    /// are the fields.
+    fn linesAreFields(c: *const Cutter) bool {
+        return c.options.mode == .fields and c.options.whitespace == .none and c.options.delimiter == c.options.line_delimiter;
+    }
+
+    fn lineFields(c: *Cutter, gpa: std.mem.Allocator, chunk: []const u8) error{OutOfMemory}!void {
+        c.started = true;
+        // The delimiter that ends the input separates nothing, so the last
+        // one seen waits for what follows it.
+        if (c.last_delimiter) c.separator();
+        c.last_delimiter = chunk[chunk.len - 1] == c.options.delimiter;
+        try c.fields(gpa, chunk[0 .. chunk.len - @intFromBool(c.last_delimiter)]);
+    }
+
     /// An input that does not end with the line delimiter still has a last line.
     fn endInput(c: *Cutter) void {
-        if (c.started) c.endLine();
+        if (!c.started) return;
+        if (c.last_delimiter and c.field == 1) {
+            // One line, but a delimited record all the same.
+            if (c.selected()) c.out.write(c.held.items);
+            // GNU omits a NUL terminator here when nothing was selected.
+            if (c.selected() or c.options.line_delimiter != 0) c.out.writeByte(c.options.line_delimiter);
+            c.startLine();
+        } else c.endLine();
+        c.last_delimiter = false;
     }
 
     fn endLine(c: *Cutter) void {
