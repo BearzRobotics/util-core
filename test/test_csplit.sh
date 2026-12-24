@@ -169,5 +169,29 @@ else
 fi
 rm -rf "$CW"
 
+printf "\n[ Seen while rewriting ]\n"
+S9='printf "a\nb\nc\nb\n" > f'
+run_tree "-b %#.3o"   "$S9" -b '%#.3o' f 2
+run_tree "-b %#.1o"   "$S9" -b '%#.1o' f 2
+run_tree "-b %#.0o"   "$S9" -b '%#.0o' f 2
+if [ -w /dev/full ]; then
+    for a in '/b/ {*}' '2 {1}'; do
+        d=$(mktemp -d); printf 'a\nb\nc\nb\n' > "$d/f"
+        err=$(cd "$d" && LC_ALL=C "$BIN_DIR/csplit" f $a 2>&1 >/dev/full); rc=$?
+        if [ "$rc:$err" = "1:csplit: write error: No space left on device" ]; then
+            PASS=$((PASS + 1)); echo "PASS lost stdout is reported ($a)"
+        else
+            FAIL=$((FAIL + 1)); echo "FAIL lost stdout is reported ($a): $rc $err"
+        fi
+        rm -rf "$d"
+    done
+fi
+err=$(cd /tmp && ulimit -v 200000 && LC_ALL=C timeout 20 "$BIN_DIR/csplit" /dev/zero 2 2>&1); rc=$?
+if [ "$rc:$err" = "1:csplit: memory exhausted" ]; then
+    PASS=$((PASS + 1)); echo "PASS running out of memory is said"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL running out of memory is said: $rc $err"
+fi
+
 print_summary
 [ "$FAIL" -eq 0 ]

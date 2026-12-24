@@ -180,8 +180,8 @@ const Naming = struct {
         if (number == 0 and n.precision == 0) digits = "";
         const zeros = (n.precision orelse 0) -| digits.len;
         const mark: []const u8 = if (!n.alternate) "" else switch (n.conversion) {
-            // "#o" adds a zero unless the result is a lone "0" already.
-            'o' => if (zeros == 0 and std.mem.eql(u8, digits, "0")) "" else "0",
+            // "#o" adds a zero unless the result starts with one already.
+            'o' => if (zeros > 0 or std.mem.eql(u8, digits, "0")) "" else "0",
             'x' => if (number == 0) "" else "0x",
             'X' => if (number == 0) "" else "0X",
             else => "",
@@ -247,9 +247,6 @@ const Splitter = struct {
     files: u64 = 0,
     piece: ?Piece = null,
     stdout_failed: bool = false,
-    /// A "{*}" that ran out of matches ends the run successfully, whatever
-    /// became of the byte counts.
-    ran_out: bool = false,
 
     fn lineStart(s: *const Splitter, line: usize) usize {
         return if (line == 0) 0 else s.ends[line - 1];
@@ -443,7 +440,6 @@ const Splitter = struct {
             while (true) : (repetition +|= 1) {
                 if (searcher) |*sr| {
                     if (!try s.splitAtMatch(sr, c.*, text, repetition)) {
-                        s.ran_out = true;
                         return;
                     }
                 } else {
@@ -474,7 +470,10 @@ pub fn run(env: Env, opts: Options, input: ?Io.File, out_w: *Io.Writer, obs: Obs
 
     if (input) |file| {
         while (true) {
-            data.ensureUnusedCapacity(env.gpa, portion) catch return .{ .status = 1 };
+            data.ensureUnusedCapacity(env.gpa, portion) catch {
+                obs.emit(.memory_exhausted);
+                return .{ .status = 1 };
+            };
             const n = common.readChunk(env.io, file, data.unusedCapacitySlice()) catch {
                 obs.emit(.read_error);
                 return .{ .status = 1 };
@@ -485,7 +484,10 @@ pub fn run(env: Env, opts: Options, input: ?Io.File, out_w: *Io.Writer, obs: Obs
         var at: usize = 0;
         while (at < data.items.len) {
             at = if (std.mem.findScalarPos(u8, data.items, at, '\n')) |nl| nl + 1 else data.items.len;
-            ends.append(env.gpa, at) catch return .{ .status = 1 };
+            ends.append(env.gpa, at) catch {
+                obs.emit(.memory_exhausted);
+                return .{ .status = 1 };
+            };
         }
     }
 
@@ -501,5 +503,5 @@ pub fn run(env: Env, opts: Options, input: ?Io.File, out_w: *Io.Writer, obs: Obs
     };
     const status: u8 = if (s.split()) 0 else |_| 1;
     s.flushCounts();
-    return .{ .status = status, .stdout_failed = status == 0 and !s.ran_out and s.stdout_failed };
+    return .{ .status = status, .stdout_failed = status == 0 and s.stdout_failed };
 }
