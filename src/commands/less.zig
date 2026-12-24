@@ -75,7 +75,7 @@ const longs = [_]getopt.Long{
     .{ .name = "mouse", .id = 1100 },
     .{ .name = "MOUSE", .id = 1100 },
     .{ .name = "wheel-lines", .arg = .required, .id = 1101 },
-    .{ .name = "use-color", .id = 1102 },
+    .{ .name = "use-color", .id = 1107 },
     .{ .name = "incsearch", .id = 1103 },
     .{ .name = "follow-name", .id = 1104 },
     .{ .name = "header", .arg = .required, .id = 1105 },
@@ -87,6 +87,29 @@ const longs = [_]getopt.Long{
     .{ .name = "exit-follow-on-close", .id = 1102 },
     .{ .name = "show-preproc-errors", .id = 1102 },
     .{ .name = "no-search-headers", .id = 1102 },
+    .{ .name = "no-search-header-lines", .id = 1102 },
+    .{ .name = "no-search-header-columns", .id = 1102 },
+    .{ .name = "no-number-headers", .id = 1102 },
+    .{ .name = "file-size", .id = 1102 },
+    .{ .name = "status-line", .id = 1102 },
+    .{ .name = "proc-backspace", .id = 1102 },
+    .{ .name = "PROC-BACKSPACE", .id = 1102 },
+    .{ .name = "proc-return", .id = 1102 },
+    .{ .name = "PROC-RETURN", .id = 1102 },
+    .{ .name = "proc-tab", .id = 1102 },
+    .{ .name = "PROC-TAB", .id = 1102 },
+    .{ .name = "no-vbell", .id = 1102 },
+    .{ .name = "old-bot", .id = 1102 },
+    .{ .name = "use-backslash", .id = 1102 },
+    .{ .name = "intr", .arg = .required, .id = 1102 },
+    .{ .name = "modelines", .arg = .required, .id = 1102 },
+    .{ .name = "rscroll", .arg = .required, .id = 1102 },
+    .{ .name = "line-num-width", .arg = .required, .id = 1102 },
+    .{ .name = "match-shift", .arg = .required, .id = 1102 },
+    .{ .name = "search-options", .arg = .required, .id = 1102 },
+    .{ .name = "status-col-width", .arg = .required, .id = 1102 },
+    .{ .name = "lesskey-content", .arg = .required, .id = 1102 },
+    .{ .name = "lesskey-src", .arg = .required, .id = 'k' },
 };
 
 const Input = struct { name: []const u8, file: Io.File, owned: bool };
@@ -97,6 +120,9 @@ const Settings = struct {
     follow_name: bool = false,
     log: ?[]const u8 = null,
     overwrite_log: bool = false,
+    /// -f: read directories and special files too.
+    force: bool = false,
+    use_color: bool = false,
     /// Rows to leave when -z is negative.
     window_short: usize = 0,
 };
@@ -109,6 +135,18 @@ fn option(ctx: cli.Context, set: *Settings, commands: *std.ArrayList([]const u8)
         'e' => o.quit_at_end = .second,
         'E' => o.quit_at_end = .first,
         'F' => set.quit_if_one = true,
+        'f' => set.force = true,
+        // Key files are not read; one that cannot be is still reported.
+        'k' => if (Io.Dir.cwd().openFile(ctx.io, value.?, .{})) |f| {
+            f.close(ctx.io);
+        } else |_| cli.writeStderr(ctx, "Cannot use lesskey file \"{f}\"", .{cli.Visible{ .name = value.? }}),
+        1107 => set.use_color = true,
+        // Colours cannot be chosen; a choice less would refuse still is.
+        'D' => if (value.?.len > 0) switch (value.?[0]) {
+            'd', 'k', 's', 'u', 'n' => {},
+            'B', 'C', 'E', 'H', 'M', 'N', 'P', 'R', 'S', 'W', 'A', '1'...'5' => if (!set.use_color) cli.writeStderr(ctx, "Set --use-color before changing colors", .{}),
+            else => |c| cli.writeStderr(ctx, "Invalid color specifier '{c}'", .{c}),
+        },
         'g' => o.highlight = .last,
         'G' => o.highlight = .none,
         'i' => o.case = .smart,
@@ -232,6 +270,7 @@ pub fn main(ctx: cli.Context) u8 {
         }
         names = @constCast(&stdin_only);
     }
+    if (!tty_out) return passThrough(ctx, names, set.force);
 
     // Open every input first, so a missing file is reported before the screen
     // is taken over.
@@ -277,7 +316,7 @@ pub fn main(ctx: cli.Context) u8 {
     }
 
     const ui = if (tty_out) pager_ui.Ui.start(ctx.gpa, ctx.io, opts, inputs.items[0].name, quit_if_one) else null;
-    if (ui == null) return copyAll(ctx, inputs.items, status, tty_out and !opts.raw, log);
+    if (ui == null) return copyAll(ctx, inputs.items, status, !opts.raw, log);
     defer ui.?.deinit();
     if (follow) ui.?.run("F");
 
@@ -307,9 +346,60 @@ pub fn main(ctx: cli.Context) u8 {
     return status;
 }
 
-/// No terminal to page on: behave like cat. With `visible` (the output is a
-/// terminal all the same, and -R was not given) control characters are shown
-/// as the pager shows them.
+/// Standard output is not a terminal: copy the inputs as GNU less does. What
+/// cannot be shown is said in the output, in its place, and the status stays
+/// 0, also when the output cannot be written. No log file is kept.
+fn passThrough(ctx: cli.Context, names: []const []const u8, force: bool) u8 {
+    var obuf: [8192]u8 = undefined;
+    var out = Io.File.stdout().writerStreaming(ctx.io, &obuf);
+    const w = &out.interface;
+    var status: u8 = 0;
+    var buf: [65536]u8 = undefined;
+    for (names, 0..) |name, at| {
+        // A name given again is the same entry of less's list.
+        const again = for (names[0..at]) |earlier| {
+            if (std.mem.eql(u8, earlier, name)) break true;
+        } else false;
+        if (again) continue;
+        const stdin = std.mem.eql(u8, name, "-");
+        const f = if (stdin) Io.File.stdin() else open: {
+            const st = Io.Dir.cwd().statFile(ctx.io, name, .{}) catch |e| {
+                w.print("{s}: {s}\n", .{ name, cli.errText(e) }) catch return status;
+                continue;
+            };
+            if (st.kind == .directory) {
+                w.print("{s}{s}\n", if (force) .{ "", "read error" } else .{ name, " is a directory" }) catch return status;
+                continue;
+            }
+            if (st.kind != .file and !force) {
+                w.print("{s} is not a regular file (use -f to see it)\n", .{name}) catch return status;
+                continue;
+            }
+            break :open Io.Dir.cwd().openFile(ctx.io, name, .{}) catch |e| {
+                w.print("{s}: {s}\n", .{ name, cli.errText(e) }) catch return status;
+                continue;
+            };
+        };
+        defer if (!stdin) f.close(ctx.io);
+        while (true) {
+            const n = cli.readChunk(ctx.io, f, &buf) catch |e| {
+                cli.warn(ctx, "{f}: {s}", .{ cli.Visible{ .name = name }, cli.errText(e) });
+                status = 1;
+                break;
+            };
+            if (n == 0) break;
+            w.writeAll(buf[0..n]) catch return status;
+            // What has arrived is passed on: a pipe may stay open for long.
+            w.flush() catch return status;
+        }
+    }
+    w.flush() catch {};
+    return status;
+}
+
+/// No terminal to page on, though the output is one: behave like cat. With
+/// `visible` (-R was not given) control characters are shown as the pager
+/// shows them.
 fn copyAll(ctx: cli.Context, inputs: []const Input, status_in: u8, visible: bool, log: ?Io.File) u8 {
     var status = status_in;
     var obuf: [8192]u8 = undefined;

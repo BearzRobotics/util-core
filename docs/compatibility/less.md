@@ -22,7 +22,7 @@ Scrolling, searching and quitting work while following; GNU less has to be inter
 
 ## Known deviations and gaps
 
-- A file that cannot be read is reported, with status 1, where GNU less names a directory and exits 0.
+- With a terminal on standard output, a file that cannot be opened is reported on standard error with status 1. Off a terminal the behaviour is GNU less's (messages in the output, status 0).
 - Not implemented: tags, `v`, `&`, `!`, `|`, lesskey, `LESSOPEN`, `-P` prompts (accepted), `--use-color`/`-D` (accepted).
 - A file shorter than the screen is shown at the top; GNU less puts it at the bottom without the alternate screen.
 - A negative `-j` counts from the bottom as documented; 668 did not when tried.

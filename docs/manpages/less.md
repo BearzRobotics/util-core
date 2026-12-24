@@ -79,8 +79,9 @@ A `+COMMAND` argument, and the `LESS` variable (options with or without their da
 * **-i** (smart case) is overridden by **-I**; the same letters toggle interactively.
 * **-S** chops long lines; sideways keys (Left, Right) then show the rest.
 * **-R** shows ANSI colours; without it escape sequences are displayed as `^[`.
-* **-o/-O** apply only when the first input is a pipe, not a regular file.
-* Options accepted for compatibility with no effect: `-b -B -c -C -d -D -f -h -k -K -L -n -P -q -Q -u -y --use-color`.
+* **-o/-O** apply only when the first input is a pipe, not a regular file, and only when paging on a terminal.
+* Options accepted for compatibility with no effect: `-b -B -c -C -d -h -K -L -n -P -q -Q -u -y --use-color` and the long options of GNU less 668 that have no short form and are not listed above (such as `--file-size`, `--rscroll`, `--line-num-width`, `--intr`, `--proc-backspace`). **-k**/`--lesskey-file`/`--lesskey-src` read nothing, but a file that cannot be opened is reported. **-D** colours nothing; a colour selector that GNU less would refuse is reported.
+* **-f** matters only off a terminal (see OUTPUT).
 
 # OPERANDS
 
@@ -97,7 +98,7 @@ Bytes, interpreted as UTF-8 for width; invalid bytes are shown as `<9B>`, contro
 # OUTPUT
 
 Standard output
-: With a terminal on standard output: nothing (the screen is drawn on the terminal's alternate screen and restored on exit, unless **-X**). With output redirected: the input text, concatenated, unchanged.
+: With a terminal on standard output: nothing (the screen is drawn on the terminal's alternate screen and restored on exit, unless **-X**). With output redirected, as GNU less: the input text, concatenated, unchanged, a name given twice once. What cannot be shown is named in the output, in its place (`nosuch: No such file or directory`, `DIR is a directory`, `X is not a regular file (use -f to see it)`; with **-f** a directory prints `read error`), the status stays 0, a failure to write is not reported, and no **-o/-O** log is made.
 
 Standard error
 : `less:` diagnostics. A read error on an input is reported after the pager has left the screen.
@@ -145,7 +146,7 @@ Unlike less(1), where no other command works until following is interrupted, scr
 | Status | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | A file could not be opened or read, an option was invalid, or tags (`-t`) were requested. |
+| 1 | On a terminal, a file could not be opened; a file could not be read, an option was invalid, or tags (`-t`) were requested. |
 
 # ENVIRONMENT
 
@@ -213,7 +214,7 @@ Common keys while paging: `space` next screen, `b` previous, `/word` search, `n`
 # DIAGNOSTICS
 
 less: nosuch: No such file or directory
-: A named file is missing or unreadable. Other files are still shown; exit status 1.
+: A named file is missing or unreadable (on a terminal; off one the message is part of the output). Other files are still shown; exit status 1.
 
 less: DIR: Is a directory
 : Directories cannot be paged.
@@ -263,7 +264,7 @@ Weird `<9B>` characters
 
 # DIFFERENCES FROM GNU
 
-- A file that cannot be read is reported, with status 1, where GNU less names a directory and exits 0.
+- With a terminal on standard output, a file that cannot be opened is reported on standard error, with status 1.
 - A file shorter than the screen is shown at the top.
 - A negative `-j` counts from the bottom, as documented; GNU less 668 left such results at the top when tried.
 - `-r` is the same as `-R`. `-P` prompts are ignored, and the prompts are worded differently.

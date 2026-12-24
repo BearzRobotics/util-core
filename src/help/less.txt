@@ -40,7 +40,8 @@ standard output is not a terminal, less copies its input like cat.
       --wordwrap              wrap at blanks
   -V, --version               output version information and exit
   -?, --help                  display this help and exit
-  -b -B -c -C -d -D -f -h -k -K -L -n -P -q -Q -u -y --use-color
+  -f, --force                 off a terminal, open what is not a regular file
+  -b -B -c -C -d -D -h -k -K -L -n -P -q -Q -u -y --use-color
                               accepted for compatibility, no effect
 
 The LESS variable holds options and +commands to apply first. A +COMMAND is
