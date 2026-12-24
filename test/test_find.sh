@@ -785,6 +785,7 @@ for a in "-L lp" "lp -follow -name 'l?'" "-L lp/l1" "-H lp/l1" "lp -printf '%p %
     "f -mtime +1.5" "f -mtime -0.5" "f -mtime +-1" "f -mtime ' 1.5'" "f -mmin +0.5" "f -atime -1e3" "f -mtime +inf" "f -mtime nan" "f -mtime 1x" \
     "f -used 0.5" "f -used 1" "f -used 0" \
     "f -size 9999999999999999999" "f -size 99999999999999999999" "f -mtime -99999999999999999999" "f -links 99999999999999999999" "f -maxdepth 99999999999999999999" \
+    ". -maxdepth 0 -exec '' ';'" \
     "-maxdepth 0 -printf '%{\n'" "-maxdepth 0 -printf '%[\n'" "-maxdepth 0 -printf '%-(x'" "-maxdepth 0 -printf 'a%A'" "-maxdepth 0 -printf '%T'" \
     ". -path ./sub/" ". -iwholename x/" "sub/ -path sub/" \
     "f -exec sh -c 'kill -9 \$\$' ';'" "f -exec sh -c 'kill -TERM \$\$' '{}' +" \

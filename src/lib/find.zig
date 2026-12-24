@@ -2036,6 +2036,8 @@ const State = struct {
         st.flush(&st.stdout);
         for (st.files.items) |out| st.flush(out);
         const gpa = st.env.gpa;
+        // An empty name is no file, whatever a PATH search would make of it.
+        if (argv[0].len == 0) return st.execFailed(argv[0], error.FileNotFound);
         const program = programpath.resolve(st.env, gpa, argv[0]) catch |e| return st.execFailed(argv[0], e);
         defer if (program.ptr != argv[0].ptr) gpa.free(program);
         const full = gpa.dupe([]const u8, argv) catch |e| return st.execFailed(argv[0], e);

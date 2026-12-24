@@ -139,8 +139,8 @@ devices. factor: no elliptic-curve method
 fallback. printf/seq: f80
 approximations of `long double` beyond x87 range. Locale: C everywhere except sed, grep, find, tree and locate (UTF-8 vs C only).
 tree lacks -H/--fromfile/--gitignore/--info/--hyperlink/--compress/--condense/-R;
-find lacks -D tracing, -O, -files0-from, -context; locate lacks the old bigram
-database format; updatedb ignores --localuser/--netuser.
+find lacks -D tracing, -O, -context; locate lacks the old bigram
+database format.
 
 ## Owner preferences
 Cite GNU manual + POSIX for every command (see memory
