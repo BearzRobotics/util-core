@@ -227,8 +227,12 @@ fn isObsolete(ctx: cli.Context, args: []const [:0]const u8) bool {
         else => return false,
     }
     const a: []const u8 = args[0];
+    if (a.len > 0 and a[0] == '+' and !cli.plusNumberAllowed(ctx)) return false;
+    return obsoleteForm(a);
+}
+
+fn obsoleteForm(a: []const u8) bool {
     if (a.len == 0 or (a[0] != '+' and a[0] != '-')) return false;
-    if (a[0] == '+' and !cli.plusNumberAllowed(ctx)) return false;
     var i: usize = 1;
     while (i < a.len and std.ascii.isDigit(a[i])) i += 1;
     if (a[0] == '-' and i == 1 and (a.len < 2 or (a[1] != 'b' and a[1] != 'l'))) return false;
@@ -321,12 +325,7 @@ fn help(ctx: cli.Context) u8 {
         "      --version            output version information and exit\n")) 0 else 1;
 }
 
-test "isObsolete" {
-    try std.testing.expect(isObsolete("-5"));
-    try std.testing.expect(isObsolete("-5f"));
-    try std.testing.expect(isObsolete("-5cf"));
-    try std.testing.expect(!isObsolete("-5q"));
-    try std.testing.expect(!isObsolete("-5k"));
-    try std.testing.expect(!isObsolete("-f"));
-    try std.testing.expect(!isObsolete("-5x"));
+test "obsoleteForm" {
+    for ([_][]const u8{ "-5", "-5f", "-5cf", "+2", "+", "-l" }) |a| try std.testing.expect(obsoleteForm(a));
+    for ([_][]const u8{ "-5q", "-5k", "-f", "-c", "-5x", "5" }) |a| try std.testing.expect(!obsoleteForm(a));
 }
