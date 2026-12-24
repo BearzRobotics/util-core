@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const sys = @import("sys.zig");
 const Io = std.Io;
 
 pub const version = "0.6.3";
@@ -49,6 +50,14 @@ pub fn tempDirectory(ctx: Context) ?[]const u8 {
 pub fn getenv(ctx: Context, key: []const u8) ?[]const u8 {
     const map = ctx.environ orelse return null;
     return map.get(key);
+}
+
+/// Whether the obsolete `+N` operand of tail and uniq is read as an option:
+/// GNU's rule, which only _POSIX2_VERSION from 200112 to 200808 turns off.
+pub fn plusNumberAllowed(ctx: Context) bool {
+    const text = getenv(ctx, "_POSIX2_VERSION") orelse return true;
+    const v = std.fmt.parseInt(i32, text, 10) catch return true;
+    return v < 200112 or v >= 200809;
 }
 
 /// The usual auto / always / never choice for --color and similar options.
@@ -191,7 +200,7 @@ pub var warned: bool = false; // a diagnostic mentioning a write failure was pri
 
 /// Commands whose GNU counterpart prints a bare "write error" (no strerror text).
 fn bareWriteError(name: []const u8) bool {
-    const bare = [_][]const u8{ "sum", "tac", "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "wc", "du" };
+    const bare = [_][]const u8{ "sum", "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "wc", "du" };
     for (bare) |b| if (std.mem.eql(u8, name, b)) return true;
     return false;
 }
@@ -205,15 +214,43 @@ pub fn writeErrorWarn(ctx: Context) void {
             return warn(ctx, "write error", .{});
         }
         if (std.mem.eql(u8, ctx.name, "yes")) return warn(ctx, "standard output: {s}", .{e});
-        if (!bareWriteError(ctx.name)) return warn(ctx, "write error: {s}", .{e});
+        // GNU gives the reason when its final close fails, as on a closed
+        // standard output.
+        if (!bareWriteError(ctx.name) or std.mem.eql(u8, e, "Bad file descriptor")) return warn(ctx, "write error: {s}", .{e});
     }
     warn(ctx, "write error", .{});
 }
 
+/// A diagnostic was about reading a standard input that is closed.
+var stdin_closed = false;
+
+/// Whether standard input was closed before the command opened anything: the
+/// next file opened would take its place.
+pub fn stdinClosed() bool {
+    var e: sys.E = .SUCCESS;
+    return sys.fstatFd(Io.File.stdin().handle, &e) == null and e == .BADF;
+}
+
+/// The commands whose GNU counterpart, having failed to read a closed
+/// standard input, fails to close it too and says so on a second line.
+fn closedStdinName(name: []const u8) ?[]const u8 {
+    const table = [_]struct { []const u8, []const []const u8 }{
+        .{ "closing standard input", &.{ "cat", "fmt" } },
+        .{ "-", &.{ "tac", "head", "tail", "nl", "cut", "paste", "expand", "unexpand", "fold", "wc" } },
+        .{ "standard input", &.{ "od", "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "sum" } },
+    };
+    for (table) |row| for (row[1]) |n| if (std.mem.eql(u8, name, n)) return row[0];
+    return null;
+}
+
 /// Called by the entry points after a command returns.
 pub fn finish(ctx: Context, rc: u8) u8 {
+    if (stdin_closed) {
+        if (closedStdinName(ctx.name)) |what| warn(ctx, "{s}: Bad file descriptor", .{what});
+    }
     // For a program that runs more than one command: the next starts afresh.
     defer {
+        stdin_closed = false;
         stdout_err = null;
         warned = false;
     }
@@ -277,6 +314,12 @@ pub fn warn(ctx: Context, comptime fmt: []const u8, args: anytype) void {
     // Judged by our own wording, never by what was put into it: a file may be
     // called "rewrite".
     if (comptime std.mem.indexOf(u8, fmt, "writ") != null and std.mem.indexOf(u8, fmt, "write-protected") == null) warned = true;
+    // fmt's own message gives no reason.
+    if (std.mem.indexOf(u8, msg, "Bad file descriptor") != null or
+        (std.mem.eql(u8, ctx.name, "fmt") and std.mem.eql(u8, msg, "fmt: read error\n")))
+    {
+        if (stdinClosed()) stdin_closed = true;
+    }
     Io.File.stderr().writeStreamingAll(ctx.io, msg) catch {};
 }
 
@@ -333,6 +376,17 @@ pub const Visible = quote_impl.Visible;
 pub const quote = quote_impl.quote;
 pub const quoteA = quote_impl.quoteA;
 pub const quoteC = quote_impl.quoteC;
+
+/// `quote`, knowing the locale: in a UTF-8 one, printable characters beyond
+/// ASCII stay as they are.
+pub fn quoteName(ctx: Context, name: []const u8) Quoted {
+    return .{ .name = name, .utf8 = utf8Locale(ctx.environ, false) };
+}
+
+/// `quoteName` for GNU's quoteaf: quoted even when nothing needs it.
+pub fn quoteNameA(ctx: Context, name: []const u8) Quoted {
+    return .{ .name = name, .always = true, .utf8 = utf8Locale(ctx.environ, false) };
+}
 
 /// Human-readable text for common file errors, matching strerror() wording
 /// that GNU tools print. Falls back to the Zig error name.

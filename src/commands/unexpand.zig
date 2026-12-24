@@ -139,7 +139,7 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: lib.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err) });
 }
 
 fn addTabs(ctx: cli.Context, list: *std.ArrayList(u8), text: []const u8, all: *bool) !void {
@@ -149,7 +149,7 @@ fn addTabs(ctx: cli.Context, list: *std.ArrayList(u8), text: []const u8, all: *b
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

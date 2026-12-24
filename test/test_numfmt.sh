@@ -197,5 +197,31 @@ run_expect "--unit-separator, a blank also accepted" '' '2000\n' 0 --from=si -d,
 run_expect "--unit-separator without a unit" '' '500\n' 0 --to=si --unit-separator=_ 500
 run_expect "empty --unit-separator refuses blanks" '' '' 2 --from=si -d, --unit-separator= '2 K'
 
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'numfmt <&-' 'numfmt <&-'
+run_shell_cmp 'printf '\''1\0\n2\n'\'' | numfmt' 'printf '\''1\0\n2\n'\'' | numfmt'
+run_shell_cmp 'numfmt --to=si < sub' 'numfmt --to=si < sub'
+
 print_summary
 [ "$FAIL" -eq 0 ]

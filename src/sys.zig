@@ -1719,6 +1719,14 @@ pub fn waitReaderGone(fd: Handle, timeout_ms: i32) ?bool {
     return n > 0 and fds[0].revents & (std.posix.POLL.ERR | std.posix.POLL.HUP) != 0;
 }
 
+/// Whether a read of `fd` would return at once (data, or end of input). False
+/// where the system cannot be asked. std.Io has no poll.
+pub fn readReady(fd: Handle) bool {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return false;
+    var fds = [1]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+    return (std.posix.poll(&fds, 0) catch return false) > 0;
+}
+
 /// The offset at which the next streaming read or write of `fd` happens, or
 /// null when it has none or the system cannot say. (seekFd's result cannot be
 /// used for this everywhere: on Windows it does not report a position.)

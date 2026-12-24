@@ -14,7 +14,7 @@ GNU coreutils 9.7 (`/usr/bin/uniq --version` on the development machine, install
 - `--group[=METHOD]`: Print all lines, delimiting groups: separate (default), prepend, append or both.
 - `-u, --unique`: Print only lines that are not repeated.
 - `-i, --ignore-case`: Ignore ASCII case when comparing.
-- `-f, --skip-fields=N`: Skip N blank-delimited fields before comparing; `-N` is the traditional spelling.
+- `-f, --skip-fields=N`: Skip N blank-delimited fields before comparing; `-N` is the traditional spelling, and `+N` that of `-s N` (not when `_POSIX2_VERSION` is from 200112 to 200808).
 - `-s, --skip-chars=N`: Skip N characters (bytes) after the skipped fields.
 - `-w, --check-chars=N`: Compare at most N characters.
 - `-z, --zero-terminated`: Lines end with NUL instead of newline.
@@ -36,7 +36,6 @@ None.
 ## Known deviations and gaps
 
 - Comparison is bytewise (C locale); LC_COLLATE and multibyte characters are not used; -i folds ASCII only.
-- The traditional `+N` option is not recognised (it is a file name, GNU's default).
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 
 ## Tests

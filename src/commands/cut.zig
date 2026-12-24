@@ -223,6 +223,17 @@ fn setDelim(ctx: cli.Context, delim: *?u8, val: []const u8) bool {
 /// Parse the position list, wording GNU cut's diagnostics for a bad one.
 fn parseList(ctx: cli.Context, text: []const u8, fields: bool) ?[]cut.Range {
     var problem: cut.ListProblem = undefined;
+    // The library treats a number beyond the positions there are as "to the
+    // end"; GNU refuses it.
+    var numbers = std.mem.tokenizeAny(u8, text, ", \t-");
+    while (numbers.next()) |n| {
+        if (std.mem.indexOfNone(u8, n, "0123456789") != null) break;
+        const v = std.fmt.parseInt(usize, n, 10) catch std.math.maxInt(usize);
+        if (v == std.math.maxInt(usize)) {
+            cli.warn(ctx, "{s} '{s}' is too large\nTry '{s} --help' for more information.", .{ if (fields) "field number" else "byte/character offset", n, ctx.name });
+            return null;
+        }
+    }
     return cut.parseList(ctx.gpa, text, &problem) catch |e| {
         if (e == error.OutOfMemory) return null;
         switch (problem) {
@@ -239,11 +250,11 @@ fn parseList(ctx: cli.Context, text: []const u8, fields: bool) ?[]cut.Range {
 
 fn report(context: ?*anyopaque, ev: cut.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err) });
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

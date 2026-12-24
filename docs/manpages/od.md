@@ -35,7 +35,7 @@ BYTES is a number: decimal, `0x` hexadecimal, or a leading `0` for octal, option
 : Skip BYTES of input before dumping (across all files, treated as one stream). Skipping past the end: `od: cannot skip past end of combined input`, exit 1. Output offsets start at the skipped position.
 
 -N, --read-bytes=BYTES
-: Dump at most BYTES bytes. `-N0` prints only the final offset line.
+: Dump at most BYTES bytes, reading no further, so a following command sharing standard input sees the rest. `-N0` prints only the final offset line. BYTES for **-j**, **-N** and **-S** may be decimal, octal or hexadecimal and take the suffixes `b` (512), `k`/`K`, `M`, `G`, ... (powers of 1024, also `KiB`) and `kB`, `MB`, ... (powers of 1000).
 
 ## Output format
 
@@ -86,6 +86,9 @@ BYTES is a number: decimal, `0x` hexadecimal, or a leading `0` for octal, option
 
 -x
 : Same as `-t x2` (hexadecimal 2-byte words).
+
+-B, -D, -e, -F, -h, -H, -I, -L, -O, -X
+: Traditional spellings of `-t o2`, `u4`, `f8`, `f8`, `x2`, `x4`, `dL`, `dL`, `o4` and `x4`.
 
 -w[BYTES], --width[=BYTES]
 : Bytes per output line: default 16. With **-w** and no number, 32. A multiple of the element size should be used; an invalid width gives `warning: invalid width N; using M instead`. `-w0` is an error (`invalid -w argument '0'`; GNU aborts).

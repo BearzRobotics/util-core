@@ -5,7 +5,7 @@
 //! Comparison key of a line: skip -f fields (each field is blanks followed by
 //! non-blanks), then -s characters, then keep at most -w characters; -i folds
 //! ASCII case. Characters are bytes (C locale). The traditional `-N` form
-//! means -f N; `+N` is not accepted (it is a file name, as in GNU's default).
+//! means -f N and `+N` means -s N.
 //! The last line is always written with a terminator.
 
 const std = @import("std");
@@ -26,6 +26,11 @@ pub fn main(ctx: cli.Context) u8 {
     var pending_digits: ?usize = null; // traditional -N
     while (i < args.len) : (i += 1) {
         const a: []const u8 = args[i];
+        // Obsolete +N: skip N characters.
+        if (!only_operands and a.len > 1 and a[0] == '+' and cli.plusNumberAllowed(ctx) and std.mem.indexOfNone(u8, a[1..], "0123456789") == null) {
+            _ = setNum(ctx, &cfg, 7, a[1..]);
+            continue;
+        }
         if (only_operands or a.len < 2 or a[0] != '-') {
             operands.append(ctx.gpa, a) catch return oom(ctx);
             continue;
@@ -153,7 +158,11 @@ pub fn main(ctx: cli.Context) u8 {
 
     const in_path: []const u8 = if (operands.items.len > 0) operands.items[0] else "-";
     const input = cli.openInput(ctx.io, in_path) catch |e| {
-        cli.warn(ctx, "{s}: {s}", .{ in_path, cli.errText(e) });
+        // GNU opens a directory and fails at its first read.
+        if (e == error.IsDir)
+            cli.warn(ctx, "error reading {f}: {s}", .{ cli.quoteNameA(ctx, in_path), cli.errText(e) })
+        else
+            cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, in_path), cli.errText(e) });
         return 1;
     };
     defer cli.closeInput(ctx.io, input);
@@ -161,7 +170,7 @@ pub fn main(ctx: cli.Context) u8 {
     var out_file: ?Io.File = null;
     if (operands.items.len > 1 and !std.mem.eql(u8, operands.items[1], "-")) {
         out_file = Io.Dir.cwd().createFile(ctx.io, operands.items[1], .{}) catch |e| {
-            cli.warn(ctx, "{s}: {s}", .{ operands.items[1], cli.errText(e) });
+            cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, operands.items[1]), cli.errText(e) });
             return 1;
         };
     }
@@ -170,8 +179,9 @@ pub fn main(ctx: cli.Context) u8 {
     var dest = (out_file orelse Io.File.stdout()).writerStreaming(ctx.io, &buf);
 
     const env: uniq.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
+    const reading: Reading = .{ .ctx = ctx, .name = in_path };
     const result = uniq.run(env, cfg, .{ .name = in_path, .source = .{ .file = input } }, &dest.interface, .{
-        .context = @constCast(&ctx),
+        .context = @constCast(&reading),
         .func = report,
     }) catch |e| switch (e) {
         error.OutOfMemory => return oom(ctx),
@@ -182,16 +192,19 @@ pub fn main(ctx: cli.Context) u8 {
             return 1;
         },
         else => {
-            cli.warn(ctx, "{s}: {s}", .{ in_path, cli.errText(e) });
+            cli.warn(ctx, "{f}: {s}", .{ cli.quoteName(ctx, in_path), cli.errText(e) });
             return 1;
         },
     };
     return if (result.failed) 1 else 0;
 }
 
+const Reading = struct { ctx: cli.Context, name: []const u8 };
+
 fn report(context: ?*anyopaque, ev: uniq.Event) void {
-    const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "read error: {s}", .{cli.errText(ev.err)});
+    const r: *const Reading = @ptrCast(@alignCast(context.?));
+    if (ev.err == error.OutOfMemory) return cli.warn(r.ctx, "memory exhausted", .{});
+    cli.warn(r.ctx, "error reading {f}: {s}", .{ cli.quoteNameA(r.ctx, r.name), cli.errText(ev.err) });
 }
 
 fn parseMethod(ctx: cli.Context, text: []const u8, option: []const u8, comptime allowed: []const uniq.Delimit) ?uniq.Delimit {
@@ -247,7 +260,7 @@ fn setNum(ctx: cli.Context, cfg: *uniq.Options, which: usize, val: []const u8) b
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

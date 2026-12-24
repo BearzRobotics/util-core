@@ -357,13 +357,14 @@ pub const Report = struct {
         };
 
         const opened = in.open(io) catch |e| {
-            try r.fail(in, e);
-            // A directory still gets its line of zeros.
+            // A directory still gets its line of zeros, ahead of the message.
             if (e == error.IsDir) try r.line(.{}, in.name, false);
+            try r.fail(in, e);
             return;
         };
         defer opened.close(io);
 
+        var read_error: ?anyerror = null;
         const known: ?u64 = if (show.bytes and !show.lines and s.lines_only) sizeLeft(io, opened.file) else null;
         if (known) |n| {
             s.c.bytes = n;
@@ -371,8 +372,9 @@ pub const Report = struct {
             var buf: [64 * 1024]u8 = undefined;
             while (true) {
                 const n = common.readChunk(io, opened.file, &buf) catch |e| {
-                    // What was counted before the error is still printed.
-                    try r.fail(in, e);
+                    // What was counted before the error is still printed,
+                    // ahead of the message.
+                    read_error = e;
                     break;
                 };
                 if (n == 0) break;
@@ -382,6 +384,7 @@ pub const Report = struct {
         const counts = s.finish();
         r.sum.add(counts);
         try r.line(counts, in.name, false);
+        if (read_error) |e| try r.fail(in, e);
     }
 
     /// Note a name the caller refused: it still counts towards `Total.auto`.

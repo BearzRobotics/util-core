@@ -518,4 +518,36 @@ else
 fi
 rm -rf "$CW"
 
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'sort "no such"' 'sort "no such"'
+run_shell_cmp 'sort "a'\''b"' 'sort "a'\''b"'
+run_shell_cmp 'sort "$(printf '\''x\ny'\'')"' 'sort "$(printf '\''x\ny'\'')"'
+run_shell_cmp 'sort <&-' 'sort <&-'
+run_shell_cmp 'sort -y f' 'sort -y f'
+run_shell_cmp 'sort -c -o out f f' 'sort -c -o out f f'
+run_shell_cmp 'sort --compress-program=false -S 32b f' 'sort --compress-program=false -S 32b f'
+run_shell_cmp 'printf '\''1e-400\n0\n1.00000000000000000001\n1\n'\'' | sort -g' 'printf '\''1e-400\n0\n1.00000000000000000001\n1\n'\'' | sort -g'
+run_shell_cmp 'sort --s f' 'sort --s f'
+
 print_summary

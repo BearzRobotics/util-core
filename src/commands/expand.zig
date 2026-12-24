@@ -128,7 +128,7 @@ pub fn main(ctx: cli.Context) u8 {
 
 fn report(context: ?*anyopaque, ev: lib.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err) });
 }
 
 fn addTabText(ctx: cli.Context, list: *std.ArrayList(u8), text: []const u8) !void {
@@ -149,7 +149,7 @@ pub fn parseTabs(ctx: cli.Context, arena: std.mem.Allocator, text: []const u8) ?
             .slash_not_at_start => |s| cli.warn(ctx, "'/' specifier not at start of number: {f}", .{quote(s)}),
             .plus_not_at_start => |s| cli.warn(ctx, "'+' specifier not at start of number: {f}", .{quote(s)}),
             .too_large => |s| cli.warn(ctx, "tab stop is too large {f}", .{quote(s)}),
-            .oom => cli.warn(ctx, "out of memory", .{}),
+            .oom => cli.warn(ctx, "memory exhausted", .{}),
         }
         return null;
     };
@@ -170,7 +170,7 @@ const Quoted = struct {
 };
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

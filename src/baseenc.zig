@@ -161,7 +161,9 @@ pub fn main(ctx: cli.Context, fixed: ?Kind) u8 {
 }
 
 fn parseWrap(ctx: cli.Context, text: []const u8) ?usize {
-    return numparse.parseInt(usize, text, 10) catch {
+    return numparse.parseInt(usize, text, 10) catch |e| {
+        // As in GNU, a width too large to count is no wrapping at all.
+        if (e == error.Overflow and text[0] != '-') return 0;
         cli.warn(ctx, "invalid wrap size: '{s}'", .{text});
         return null;
     };

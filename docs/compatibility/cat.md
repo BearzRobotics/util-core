@@ -36,8 +36,6 @@ Terminal view (decision 0005, presentation on a terminal): when standard output 
 - Git change markers: with the `changes` style (on by default) a file that differs from the git index gets a marker column: `+` added, `~` modified, `‾`/`_` lines removed above/below. The index copy is read with `git cat-file blob` and compared by our own diff engine, so it needs `git` in an absolute PATH directory (and a host environment in the library); `git diff` is not used because repository configuration can make it run programs (cat(1)). No marker column for files outside a repository, untracked, unmodified or staged-only (as bat), nor for files with a `filter`, `ident` or `working-tree-encoding` attribute, symbolic links, binary files or files over 64 MiB. Where a diff is ambiguous, the marked lines are those GNU diff would pick, which can differ from git's.
 - Paging: `--paging`, `-P`, `--pager`; the built-in pager is shared with `less` (docs/compatibility/less.md). As in bat, a pager that is just `cat` turns paging off; a `cat` reached through the pager cat started does not page again. Unlike bat, an input that is a terminal turns the view and paging off. Not implemented yet: -r/-H, UTF-8 aware column counting (tab stops and the grid count bytes).
 - Lines over 1 MiB are printed without highlighting.
-- Does not detect 'input file is output file'.
-- Short options must be separate or clustered; abbreviated long options are not accepted.
 
 ## Tests
 

@@ -139,13 +139,20 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: tac.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev.stage) {
-        .open => cli.warn(ctx.*, "failed to open '{s}' for reading: {s}", .{ ev.name, cli.errText(ev.err) }),
-        .read => cli.warn(ctx.*, "{s}: read error: {s}", .{ ev.name, cli.errText(ev.err) }),
+        // GNU opens a directory and fails when it reads it.
+        .open => if (ev.err == error.IsDir)
+            cli.warn(ctx.*, "{f}: read error: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err) })
+        else
+            cli.warn(ctx.*, "failed to open {f} for reading: {s}", .{ cli.quoteNameA(ctx.*, ev.name), cli.errText(ev.err) }),
+        .read => if (std.mem.eql(u8, ev.name, "-"))
+            cli.warn(ctx.*, "'standard input': read error: {s}", .{cli.errText(ev.err)})
+        else
+            cli.warn(ctx.*, "{f}: read error: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err) }),
     }
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

@@ -128,6 +128,9 @@ pub fn run(env: Env, options: Options, operands: []const []const u8, w: *Io.Writ
     const width: usize = if (options.equal_width and places != null) equalWidth(texts[0], texts[2], places.?) else 0;
     const ok = if (options.format == null and decs[0] != null and decs[1] != null and decs[2] != null)
         decimalPath(env, observer, &out, decs[0].?, decs[1].?, decs[2].?, sep, width)
+    else if (options.format == null and !options.equal_width and sep.len == 1 and places == 0 and
+        vals[0] >= 0 and std.math.isFinite(vals[0]) and vals[1] > 0 and vals[1] <= 200 and @trunc(vals[1]) == vals[1] and vals[2] >= 0)
+        integerStrings(env, &out, texts, vals, sep[0])
     else
         floatPath(env, observer, &out, vals, options.format, places, sep, width);
     const done = try ok;
@@ -143,13 +146,59 @@ fn isHex(t: []const u8) bool {
 /// The digits after the point an operand asks for; null if it does not say.
 fn placesOf(t: []const u8) ?usize {
     if (parseDecimal(t)) |d| return d.precision();
-    if (std.mem.indexOfScalar(u8, t, '.')) |dot| {
-        if (isHex(t)) return null;
-        var end = dot + 1;
-        while (end < t.len and std.ascii.isDigit(t[end])) end += 1;
-        return end - dot - 1;
+    if (isHex(t)) return if (std.mem.indexOfScalar(u8, t, '.') != null or std.mem.indexOfScalar(u8, t, 'p') != null) null else 0;
+    // Too many digits or too large an exponent for the exact form.
+    const e = std.mem.indexOfAny(u8, t, "eE");
+    var places: i64 = 0;
+    if (std.mem.indexOfScalar(u8, t, '.')) |dot| places = @intCast((e orelse t.len) - dot - 1);
+    if (e) |at| places -|= std.fmt.parseInt(i32, t[at + 1 ..], 10) catch 0;
+    return @intCast(std.math.clamp(places, 0, std.math.maxInt(i32) - 1));
+}
+
+fn isDigits(t: []const u8) bool {
+    return t.len > 0 and std.mem.indexOfNone(u8, t, "0123456789") == null;
+}
+
+/// Non-negative integers with a small step, beyond what `decimalPath` holds:
+/// counted in decimal text, as GNU does. Operands written as plain digits are
+/// used as they are; others as long double prints them.
+fn integerStrings(env: Env, out: *Sink, texts: [3][]const u8, vals: [3]f80, sep: u8) Error!bool {
+    var arena = std.heap.ArenaAllocator.init(env.gpa);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const plain = isDigits(texts[0]) and isDigits(texts[2]);
+    var ends: [2][]const u8 = undefined;
+    for (&ends, [2]usize{ 0, 2 }) |*end, k| {
+        const text = if (plain) texts[k] else ff.formatAllocLong(gpa, .{ .conv = 'f', .precision = 0 }, vals[k]) catch return error.OutOfMemory;
+        end.* = std.mem.trimStart(u8, text, "0");
+        if (end.len == 0) end.* = "0";
     }
-    return if (std.mem.indexOfScalar(u8, t, 'p') != null) null else 0;
+    const last: ?[]const u8 = if (std.math.isInf(vals[2])) null else ends[1];
+    var number: std.ArrayList(u8) = .empty;
+    try number.appendSlice(gpa, ends[0]);
+    const step: u32 = @intFromFloat(vals[1]);
+    var first = true;
+    while (true) {
+        if (last) |l| {
+            const n = number.items;
+            if (n.len > l.len or (n.len == l.len and std.mem.order(u8, n, l) == .gt)) break;
+        }
+        if (!first) out.writeByte(sep);
+        first = false;
+        out.write(number.items);
+        if (out.failed) return true;
+        var carry = step;
+        var i = number.items.len;
+        while (i > 0 and carry > 0) {
+            i -= 1;
+            carry += number.items[i] - '0';
+            number.items[i] = @intCast('0' + carry % 10);
+            carry /= 10;
+        }
+        while (carry > 0) : (carry /= 10) try number.insert(gpa, 0, @intCast('0' + carry % 10));
+    }
+    if (!first) out.writeByte('\n');
+    return true;
 }
 
 /// The width -w takes from an operand as written (GNU's scan_arg): leading
@@ -201,7 +250,9 @@ fn equalWidth(first: []const u8, last: []const u8, places: usize) usize {
 
 /// Any floating-point spelling C's strtod accepts (decimal, exponent, hex,
 /// inf/infinity/nan with a sign), or null.
-fn parseFloatArg(t: []const u8) ?f80 {
+fn parseFloatArg(text: []const u8) ?f80 {
+    // strtold skips leading white space.
+    const t = std.mem.trimStart(u8, text, " \t\n\x0b\x0c\r");
     if (t.len == 0) return null;
     return numparse.parseFloat(f80, t) catch null;
 }
@@ -209,7 +260,7 @@ fn parseFloatArg(t: []const u8) ?f80 {
 /// Parse `[+-]digits[.digits][e[+-]digits]` (at least one mantissa digit) or
 /// an infinity into exact form; null for anything else (hex, nan, overflow).
 fn parseDecimal(t: []const u8) ?Dec {
-    var s = t;
+    var s = std.mem.trimStart(u8, t, " \t\n\x0b\x0c\r");
     var neg = false;
     if (s.len > 0 and (s[0] == '+' or s[0] == '-')) {
         neg = s[0] == '-';
@@ -280,7 +331,8 @@ fn decimalPath(env: Env, observer: Observer, out: *Sink, first: Dec, step: Dec, 
     defer env.gpa.free(bufs);
     const b1 = bufs;
 
-    if (!first.negative_zero and prec == 0 and width == 0 and last.inf == 0 and st != 0 and fitsI64(f) and fitsI64(l) and fitsI64(st)) {
+    // (A LAST with decimals leaves `f` and `st` scaled: not for this path.)
+    if (!first.negative_zero and shown_scale == 0 and width == 0 and last.inf == 0 and st != 0 and fitsI64(f) and fitsI64(l) and fitsI64(st)) {
         integerPath(out, @intCast(f), @intCast(l), @intCast(st), sep);
         return true;
     }
@@ -520,7 +572,6 @@ fn floatPath(env: Env, observer: Observer, out: *Sink, v: [3]f80, format: ?[]con
         out.write(s);
         writeLiteral(out, parsed.suffix);
         if (out.failed) return true;
-        if (std.math.isInf(x)) break;
     }
     if (!first_item) out.writeByte('\n');
     return true;

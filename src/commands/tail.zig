@@ -3,7 +3,7 @@
 //! References: GNU coreutils manual "tail invocation" (9.7); POSIX.1-2024 tail.
 //!
 //! Implemented: -n/-c with [+]NUM[suffix], -q, -v, -z, long options, the
-//! obsolete `-NUM[bcl][f]` first-argument form, and -f/--follow=descriptor|name,
+//! obsolete `[+-][NUM][bcl][f]` first-argument form, and -f/--follow=descriptor|name,
 //! -F, --retry, -s, --pid for regular files (by polling). Every poll looks at the
 //! name again when following by name, so --max-unchanged-stats has nothing to
 //! do beyond checking its number. --debug (coreutils 9.12) says that polling
@@ -30,7 +30,7 @@ pub fn main(ctx: cli.Context) u8 {
     const args = ctx.args;
     var i: usize = 0;
 
-    if (args.len > 0 and isObsolete(args[0])) {
+    if (isObsolete(ctx, args)) {
         if (!parseObsolete(ctx, args[0], &cfg)) return 1;
         i = 1;
     }
@@ -200,24 +200,42 @@ fn report(context: ?*anyopaque, ev: tail.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     const err_text = if (ev.err) |e| cli.errText(e) else "";
     switch (ev.kind) {
-        .is_dir => cli.warn(ctx.*, "error reading '{s}': Is a directory", .{ev.name}),
-        .open_failed => cli.warn(ctx.*, "cannot open '{s}' for reading: {s}", .{ ev.name, err_text }),
-        .read_failed => cli.warn(ctx.*, "error reading '{s}': {s}", .{ ev.name, err_text }),
+        .is_dir => cli.warn(ctx.*, "error reading {f}: Is a directory", .{cli.quoteNameA(ctx.*, ev.name)}),
+        .open_failed => cli.warn(ctx.*, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx.*, ev.name), err_text }),
+        // GNU finds a closed standard input at its fstat, before any reading.
+        .read_failed => if (std.mem.eql(u8, ev.name, "-") and ev.err != null and ev.err.? == error.NotOpenForReading)
+            cli.warn(ctx.*, "cannot fstat 'standard input': {s}", .{err_text})
+        else
+            cli.warn(ctx.*, "error reading {f}: {s}", .{ cli.quoteNameA(ctx.*, if (std.mem.eql(u8, ev.name, "-")) "standard input" else ev.name), err_text }),
         .no_files_remaining => cli.warn(ctx.*, "no files remaining", .{}),
-        .inaccessible_retry => cli.warn(ctx.*, "'{s}' has become inaccessible: {s}", .{ ev.name, ev.detail }),
-        .inaccessible => cli.warn(ctx.*, "{s}: {s}", .{ ev.name, ev.detail }),
-        .appeared => cli.warn(ctx.*, "'{s}' has appeared;  following new file", .{ev.name}),
-        .replaced => cli.warn(ctx.*, "'{s}' has been replaced;  following new file", .{ev.name}),
-        .truncated => cli.warn(ctx.*, "{s}: file truncated", .{ev.name}),
+        .inaccessible_retry => cli.warn(ctx.*, "{f} has become inaccessible: {s}", .{ cli.quoteNameA(ctx.*, ev.name), ev.detail }),
+        .inaccessible => cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), ev.detail }),
+        .appeared => cli.warn(ctx.*, "{f} has appeared;  following new file", .{cli.quoteNameA(ctx.*, ev.name)}),
+        .replaced => cli.warn(ctx.*, "{f} has been replaced;  following new file", .{cli.quoteNameA(ctx.*, ev.name)}),
+        .truncated => cli.warn(ctx.*, "{f}: file truncated", .{cli.quoteName(ctx.*, ev.name)}),
     }
 }
 
-/// Obsolete `-NUM[bcl][f]` as the first argument (GNU rejects other letters,
-/// unlike head). `b` means 512-byte blocks and implies bytes.
-fn isObsolete(a: []const u8) bool {
-    if (a.len < 2 or a[0] != '-' or !std.ascii.isDigit(a[1])) return false;
+/// The obsolete `[+-][NUM][bcl][f]`, as GNU reads it: only as the first
+/// argument, followed by at most one file (perhaps after `--`). Without a
+/// number `-c` and `-f` are the ordinary options.
+fn isObsolete(ctx: cli.Context, args: []const [:0]const u8) bool {
+    switch (args.len) {
+        1 => {},
+        2 => if (args[1].len > 1 and args[1][0] == '-' and !std.mem.eql(u8, args[1], "--")) return false,
+        3 => if (!std.mem.eql(u8, args[1], "--")) return false,
+        else => return false,
+    }
+    const a: []const u8 = args[0];
+    if (a.len > 0 and a[0] == '+' and !cli.plusNumberAllowed(ctx)) return false;
+    return obsoleteForm(a);
+}
+
+fn obsoleteForm(a: []const u8) bool {
+    if (a.len == 0 or (a[0] != '+' and a[0] != '-')) return false;
     var i: usize = 1;
     while (i < a.len and std.ascii.isDigit(a[i])) i += 1;
+    if (a[0] == '-' and i == 1 and (a.len < 2 or (a[1] != 'b' and a[1] != 'l'))) return false;
     if (i < a.len and std.mem.indexOfScalar(u8, "bcl", a[i]) != null) i += 1;
     if (i < a.len and a[i] == 'f') i += 1;
     return i == a.len;
@@ -226,22 +244,22 @@ fn isObsolete(a: []const u8) bool {
 fn parseObsolete(ctx: cli.Context, a: []const u8, cfg: *tail.Options) bool {
     var i: usize = 1;
     while (i < a.len and std.ascii.isDigit(a[i])) i += 1;
-    var num = count_arg.parse(a[1..i]) orelse {
-        cli.warn(ctx, "invalid number of lines: '{s}'", .{a[1..i]});
+    var count: u64 = 10;
+    if (i > 1) count = numparse.parseInt(u64, a[1..i], 10) catch {
+        cli.warn(ctx, "invalid number: '{s}': Numerical result out of range", .{a});
         return false;
     };
-    cfg.from_start = false;
-    if (i < a.len and a[i] != 'f') {
-        switch (a[i]) {
-            'b' => {
-                num.value *|= 512;
-                cfg.bytes = true;
-            },
-            'c' => cfg.bytes = true,
-            else => cfg.bytes = false,
-        }
-    }
-    cfg.count = num.value;
+    cfg.from_start = a[0] == '+';
+    cfg.bytes = false;
+    if (i < a.len and a[i] != 'f') switch (a[i]) {
+        'b' => {
+            count *|= 512;
+            cfg.bytes = true;
+        },
+        'c' => cfg.bytes = true,
+        else => {},
+    };
+    cfg.count = count;
     if (a[a.len - 1] == 'f') cfg.follow = true;
     return true;
 }
@@ -278,7 +296,7 @@ fn setPid(ctx: cli.Context, cfg: *tail.Options, text: []const u8) bool {
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 
@@ -307,12 +325,7 @@ fn help(ctx: cli.Context) u8 {
         "      --version            output version information and exit\n")) 0 else 1;
 }
 
-test "isObsolete" {
-    try std.testing.expect(isObsolete("-5"));
-    try std.testing.expect(isObsolete("-5f"));
-    try std.testing.expect(isObsolete("-5cf"));
-    try std.testing.expect(!isObsolete("-5q"));
-    try std.testing.expect(!isObsolete("-5k"));
-    try std.testing.expect(!isObsolete("-f"));
-    try std.testing.expect(!isObsolete("-5x"));
+test "obsoleteForm" {
+    for ([_][]const u8{ "-5", "-5f", "-5cf", "+2", "+", "-l" }) |a| try std.testing.expect(obsoleteForm(a));
+    for ([_][]const u8{ "-5q", "-5k", "-f", "-c", "-5x", "5" }) |a| try std.testing.expect(!obsoleteForm(a));
 }

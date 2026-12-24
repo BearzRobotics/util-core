@@ -19,6 +19,7 @@
 const std = @import("std");
 const quote = @import("../quote.zig");
 const Io = std.Io;
+const sys = @import("../sys.zig");
 const common = @import("common.zig");
 const stickyout = @import("stickyout.zig");
 const syntax = @import("../syntax/root.zig");
@@ -36,6 +37,10 @@ pub const Options = struct {
     squeeze_blank: bool = false, // -s
     /// Terminal view (an extension, decision 0005); null: GNU output.
     view: ?View = null,
+    /// The file the writer ends in, when it is one: an input that is the same
+    /// file with data still ahead of where it is written is not copied (the
+    /// event's `err` is `error.OutputIsInput`).
+    output: ?Io.File = null,
 
     /// Any GNU formatting option forces the GNU path, even on a terminal.
     pub fn gnuFormatting(o: Options) bool {
@@ -645,6 +650,12 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
         };
         defer opened.close(env.io);
         const file = opened.file;
+        if (options.output) |output| if (copiesOntoItself(file, output)) {
+            out.flush();
+            observer.emit(.{ .name = path, .err = error.OutputIsInput });
+            result.failed = true;
+            continue;
+        };
 
         const marks: ?gitchanges.Changes = if (bat_view and view.style.changes and in.source == .path) gitchanges.load(env, path) else null;
         if (bat_view) view.begin(path, fileSize(env, file), marks);
@@ -680,6 +691,21 @@ pub fn run(env: Env, options: Options, inputs: []const Input, writer: *Io.Writer
     fmt.finish();
     try out.finish();
     return result;
+}
+
+/// Whether `input` is the regular file `output` writes to, with data still to
+/// be read before the place written: copying would never catch up (GNU's test).
+fn copiesOntoItself(input: Io.File, output: Io.File) bool {
+    var e: sys.E = .SUCCESS;
+    const in = sys.fstatFd(input.handle, &e) orelse return false;
+    const to = sys.fstatFd(output.handle, &e) orelse return false;
+    if (in.ino != to.ino or in.dev_major != to.dev_major or in.dev_minor != to.dev_minor) return false;
+    // (No file numbers on Windows: nothing can be told apart there.)
+    if (in.ino == 0 or in.mode & 0o170000 != 0o100000) return false;
+    const read_at = sys.filePosition(input.handle) orelse return false;
+    const flags = sys.getStatusFlags(output.handle, &e) orelse return false;
+    const write_at = if (flags & sys.O.APPEND != 0) to.size else sys.filePosition(output.handle) orelse return false;
+    return read_at < write_at;
 }
 
 /// Size of a regular file, or null (pipes, terminals, errors).

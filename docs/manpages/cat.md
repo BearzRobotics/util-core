@@ -119,7 +119,7 @@ Option interactions and precedence
                           bat view (+ pager)   plain copy
 ```
 
--b beats -n. -A = -v -E -T; -e = -v -E; -t = -v -T. Short options may be clustered (`-sn`) and a repeated option is harmless. Abbreviated long options are not accepted. `--decorations=never` or redirecting output gives the plain copy even without a GNU option. NO_COLOR and `--color` only affect the bat view.
+-b beats -n. -A = -v -E -T; -e = -v -E; -t = -v -T. Short options may be clustered (`-sn`) and a repeated option is harmless. Long options may be abbreviated while unambiguous. An input file that is also the output, with data still to be read (`cat f >> f`), is refused. `--decorations=never` or redirecting output gives the plain copy even without a GNU option. NO_COLOR and `--color` only affect the bat view.
 
 # OPERANDS
 
@@ -253,7 +253,7 @@ cat: FILE: Is a directory
 : A directory was named. Use `ls`, or `cat DIR/*` (directories inside are reported again). Status 1.
 
 cat: invalid option -- 'x' / cat: unrecognized option '--bogus'
-: A mistyped option; followed by `Try 'cat --help' for more information.` on standard error. Abbreviated long options are not accepted. Status 1.
+: A mistyped option; followed by `Try 'cat --help' for more information.` on standard error. Status 1.
 
 cat: invalid argument 'X' for '--color' (or '--paging', '--decorations')
 : The value must be auto, always or never.
@@ -292,8 +292,6 @@ See docs/compatibility/cat.md for details.
 
 - The built-in grammars are our own, basic ones (no embedding, e.g. no JavaScript inside HTML; some heuristics are documented in docs/compatibility/builtin-grammars.md); no tmTheme files. Column counting for wrapping and tabs counts bytes, not UTF-8 characters.
 - Windows: the console is switched to ANSI escape processing and UTF-8 output before the view is drawn; if that fails, color and style escapes are left off. Verified only under wine and by compiling.
-- Does not detect 'input file is output file'.
-- Short options must be separate or clustered; abbreviated long options are not accepted.
 
 # VERSION
 

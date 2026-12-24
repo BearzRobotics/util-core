@@ -773,10 +773,12 @@ const Converter = struct {
             r.toss(chunk.len);
             var rest = batch orelse continue;
             while (std.mem.findScalar(u8, rest, c.o.line_delim)) |at| {
+                // As GNU, which reads lines as C strings: a NUL ends one.
+                const text = std.mem.sliceTo(rest[0..at], 0);
                 if (header > 0) {
                     header -= 1;
-                    if (c.real == null) try c.w.writeAll(rest[0 .. at + 1]);
-                } else try c.line(rest[0..at], true);
+                    if (c.real == null) try c.w.writeAll(if (text.len < at) text else rest[0 .. at + 1]);
+                } else try c.line(text, true);
                 if (c.result.aborted) return;
                 rest = rest[at + 1 ..];
             }
@@ -785,10 +787,10 @@ const Converter = struct {
         const tail = batcher.rest();
         if (tail.len == 0) return;
         if (header > 0) {
-            if (c.real == null) try c.w.writeAll(tail);
+            if (c.real == null) try c.w.writeAll(std.mem.sliceTo(tail, 0));
             return;
         }
-        try c.line(tail, false);
+        try c.line(std.mem.sliceTo(tail, 0), false);
     }
 };
 

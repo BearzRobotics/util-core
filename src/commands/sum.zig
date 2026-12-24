@@ -92,7 +92,7 @@ const Sink = struct { ctx: *const cli.Context, fw: *Io.File.Writer };
 fn report(context: ?*anyopaque, ev: lib.Event) void {
     const sink: *Sink = @ptrCast(@alignCast(context.?));
     sink.fw.interface.flush() catch {};
-    cli.warn(sink.ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err) });
+    cli.warn(sink.ctx.*, "{f}: {s}", .{ cli.quoteName(sink.ctx.*, ev.name), cli.errText(ev.err) });
 }
 
 fn oom(ctx: cli.Context) u8 {

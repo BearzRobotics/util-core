@@ -42,6 +42,9 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
     var i: usize = 0;
     var only_operands = false;
     var json_in = false;
+    // -b, -t and (for cksum) --tag say how files are read, which means nothing
+    // when verifying.
+    var mode_given = false;
     while (i < ctx.args.len) : (i += 1) {
         const a: []const u8 = ctx.args[i];
         if (only_operands or a.len < 2 or a[0] != '-') {
@@ -66,7 +69,6 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
             const allowed = switch (k) {
                 0, 1, 4, 9, 14 => cks, // algorithm base64 debug raw untagged
                 7 => cks or b2, // length
-                2, 13 => !cks, // binary text
                 else => true,
             };
             if (!allowed) {
@@ -90,6 +92,7 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
                 0 => if (!setAlgo(ctx, &cfg, value.?)) return 1,
                 1 => cfg.base64 = true,
                 2 => {
+                    mode_given = true;
                     cfg.binary = true;
                     cfg.text = false;
                 },
@@ -103,10 +106,15 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
                 10 => cfg.status = true,
                 11 => cfg.strict = true,
                 12 => {
+                    if (cks) {
+                        mode_given = true;
+                        cfg.text = false;
+                    }
                     cfg.tag = true;
                     cfg.untagged = false;
                 },
                 13 => {
+                    mode_given = true;
                     cfg.text = true;
                     cfg.binary = false;
                 },
@@ -146,10 +154,12 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
                     j = a.len;
                 },
                 'b' => {
+                    mode_given = true;
                     cfg.binary = true;
                     cfg.text = false;
                 },
                 't' => {
+                    mode_given = true;
                     cfg.text = true;
                     cfg.binary = false;
                 },
@@ -199,6 +209,10 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
         cli.warn(ctx, "the --tag option is meaningless when verifying checksums\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
+    if (cfg.check and mode_given) {
+        cli.warn(ctx, "the --binary and --text options are meaningless when verifying checksums\nTry '{s} --help' for more information.", .{ctx.name});
+        return 1;
+    }
     if (cfg.check and cfg.raw) {
         cli.warn(ctx, "the --raw option is not supported when verifying checksums\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
@@ -246,12 +260,12 @@ pub fn main(ctx: cli.Context, tool: Tool) u8 {
         error.OutOfMemory => return oom(ctx),
         error.WriteFailed => {
             cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
-            cli.warn(ctx, "write error", .{});
+            cli.writeErrorWarn(ctx);
             return 1;
         },
     };
     if (!cli.flushWriter(&stdout)) {
-        cli.warn(ctx, "write error", .{});
+        cli.writeErrorWarn(ctx);
         return 1;
     }
     return if (result.failed) 1 else 0;

@@ -70,55 +70,72 @@ pub fn main(ctx: cli.Context) u8 {
     while (i < ctx.args.len) : (i += 1) {
         const a: []const u8 = ctx.args[i];
         if (only_operands or a.len < 2 or a[0] != '-') {
-            files.append(ctx.gpa, a) catch return fail(ctx, "out of memory");
+            files.append(ctx.gpa, a) catch return fail(ctx, "memory exhausted");
         } else if (std.mem.eql(u8, a, "--")) {
             only_operands = true;
         } else if (std.mem.startsWith(u8, a, "--")) {
-            if (std.mem.eql(u8, a, "--help")) return help(ctx);
-            if (std.mem.eql(u8, a, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
-            if (std.mem.eql(u8, a, "--show-all")) {
+            // Long options may be abbreviated while they stay unambiguous.
+            const eq = std.mem.indexOfScalar(u8, a, '=');
+            const m = cli.matchLong(a[2 .. eq orelse a.len], &long_names);
+            const k = switch (m) {
+                .found => |k| k,
+                else => {
+                    cli.badLong(ctx, a, m);
+                    return 1;
+                },
+            };
+            const value: ?[]const u8 = if (eq) |e| a[e + 1 ..] else null;
+            if (value != null and k < flag_count) {
+                cli.warn(ctx, "option '--{s}' doesn't allow an argument\nTry '{s} --help' for more information.", .{ long_names[k], ctx.name });
+                return 1;
+            }
+            var name_buf: [32]u8 = undefined;
+            const name = std.fmt.bufPrint(&name_buf, "--{s}", .{long_names[k]}) catch unreachable;
+            if (std.mem.eql(u8, name, "--help")) return help(ctx);
+            if (std.mem.eql(u8, name, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
+            if (std.mem.eql(u8, name, "--show-all")) {
                 opts.show_nonprinting = true;
                 opts.show_ends = true;
                 opts.show_tabs = true;
-            } else if (std.mem.eql(u8, a, "--number-nonblank")) {
+            } else if (std.mem.eql(u8, name, "--number-nonblank")) {
                 opts.number_nonblank = true;
-            } else if (std.mem.eql(u8, a, "--show-ends")) {
+            } else if (std.mem.eql(u8, name, "--show-ends")) {
                 opts.show_ends = true;
-            } else if (std.mem.eql(u8, a, "--number")) {
+            } else if (std.mem.eql(u8, name, "--number")) {
                 opts.number = true;
-            } else if (std.mem.eql(u8, a, "--squeeze-blank")) {
+            } else if (std.mem.eql(u8, name, "--squeeze-blank")) {
                 opts.squeeze_blank = true;
-            } else if (std.mem.eql(u8, a, "--show-tabs")) {
+            } else if (std.mem.eql(u8, name, "--show-tabs")) {
                 opts.show_tabs = true;
-            } else if (std.mem.eql(u8, a, "--show-nonprinting")) {
+            } else if (std.mem.eql(u8, name, "--show-nonprinting")) {
                 opts.show_nonprinting = true;
-            } else if (std.mem.eql(u8, a, "--plain")) {
+            } else if (std.mem.eql(u8, name, "--plain")) {
                 style = Style.plain;
-            } else if (valueOf(ctx.args, &i, "--style")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--style")) |v| {
                 style = Style.parse(v) orelse return badValue(ctx, "--style", v);
-            } else if (valueOf(ctx.args, &i, "--color")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--color")) |v| {
                 color = parseWhen(v) orelse return badValue(ctx, "--color", v);
-            } else if (std.mem.eql(u8, a, "--no-paging")) {
+            } else if (std.mem.eql(u8, name, "--no-paging")) {
                 paging = .never;
-            } else if (valueOf(ctx.args, &i, "--paging")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--paging")) |v| {
                 paging = parseWhen(v) orelse return badValue(ctx, "--paging", v);
-            } else if (valueOf(ctx.args, &i, "--pager")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--pager")) |v| {
                 pager_cmd = v;
-            } else if (valueOf(ctx.args, &i, "--decorations")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--decorations")) |v| {
                 decorations = parseWhen(v) orelse return badValue(ctx, "--decorations", v);
-            } else if (valueOf(ctx.args, &i, "--language")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--language")) |v| {
                 language = v;
-            } else if (valueOf(ctx.args, &i, "--syntax-dir")) |v| {
-                syntax_dirs.append(ctx.gpa, v) catch return fail(ctx, "out of memory");
-            } else if (valueOf(ctx.args, &i, "--theme")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--syntax-dir")) |v| {
+                syntax_dirs.append(ctx.gpa, v) catch return fail(ctx, "memory exhausted");
+            } else if (valueOf(ctx.args, &i, name, value, "--theme")) |v| {
                 theme_name = v;
-            } else if (valueOf(ctx.args, &i, "--theme-dark")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--theme-dark")) |v| {
                 theme_dark = v;
-            } else if (valueOf(ctx.args, &i, "--theme-light")) |v| {
+            } else if (valueOf(ctx.args, &i, name, value, "--theme-light")) |v| {
                 theme_light = v;
-            } else if (std.mem.eql(u8, a, "--list-themes")) {
+            } else if (std.mem.eql(u8, name, "--list-themes")) {
                 list_themes = true;
-            } else if (std.mem.eql(u8, a, "--list-languages")) {
+            } else if (std.mem.eql(u8, name, "--list-languages")) {
                 list_languages = true;
             } else return badOption(ctx, a);
         } else {
@@ -226,6 +243,12 @@ pub fn main(ctx: cli.Context) u8 {
         .forced = forced,
     };
 
+    // GNU looks at standard output before reading anything.
+    var stat_error: sys.E = .SUCCESS;
+    if (sys.fstatFd(Io.File.stdout().handle, &stat_error) == null and stat_error == .BADF) {
+        cli.warn(ctx, "standard output: Bad file descriptor", .{});
+        return 1;
+    }
     var lib_inputs: std.ArrayList(cat.Input) = .empty;
     defer lib_inputs.deinit(ctx.gpa);
     for (inputs) |path| {
@@ -233,7 +256,7 @@ pub fn main(ctx: cli.Context) u8 {
             .{ .name = path, .source = .{ .file = Io.File.stdin() } }
         else
             .{ .name = path, .source = .{ .path = path } };
-        lib_inputs.append(ctx.gpa, in) catch return fail(ctx, "out of memory");
+        lib_inputs.append(ctx.gpa, in) catch return fail(ctx, "memory exhausted");
     }
 
     var buf: [8192]u8 = undefined;
@@ -261,11 +284,13 @@ pub fn main(ctx: cli.Context) u8 {
     var stdout = (if (pager) |p| p.stdin else Io.File.stdout()).writerStreaming(ctx.io, &buf);
     const sink: *Io.Writer = if (ui) |u| u.sink(&sink_buf) else &stdout.interface;
     const env: cat.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
+    // A file copied onto itself would grow until the disk is full.
+    if (pager == null and ui == null) lib_opts.output = Io.File.stdout();
     const result = cat.run(env, lib_opts, lib_inputs.items, sink, .{
         .context = @constCast(&ctx),
         .func = report,
     }) catch |e| switch (e) {
-        error.OutOfMemory => return fail(ctx, "out of memory"),
+        error.OutOfMemory => return fail(ctx, "memory exhausted"),
         error.WriteFailed => {
             // The user left the pager before the end: not an error, unless
             // it is the pager that failed.
@@ -393,6 +418,7 @@ fn report(context: ?*anyopaque, ev: cat.Event) void {
     var name = cli.quote(ev.name);
     const env: cat.Env = .{ .io = ctx.io, .gpa = ctx.gpa, .environ = ctx.environ };
     name.utf8 = fu.localeIsUtf8(env);
+    if (ev.err == error.OutputIsInput) return cli.warn(ctx.*, "{f}: input file is output file", .{name});
     cli.warn(ctx.*, "{f}: {s}", .{ name, cli.errText(ev.err) });
 }
 
@@ -526,7 +552,9 @@ fn help(ctx: cli.Context) u8 {
         "  -t                       equivalent to -vT\n" ++
         "  -T, --show-tabs          display TAB characters as ^I\n" ++
         "  -u                       (ignored)\n" ++
-        "  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB\n\n" ++
+        "  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB\n" ++
+        "      --help               display this help and exit\n" ++
+        "      --version            output version information and exit\n\n" ++
         "bat-style view (default on a terminal unless a GNU option above is used):\n" ++
         "  -p, --plain              no header, grid or line numbers\n" ++
         "      --style=LIST         comma list of: full, plain, header, grid, numbers, changes\n" ++
@@ -556,12 +584,16 @@ fn fail(ctx: cli.Context, msg: []const u8) u8 {
     return 1;
 }
 
-/// If args[i.*] is `--name=VALUE`, or `--name` followed by a value argument,
-/// return the value (advancing `i` past a separate value).
-fn valueOf(args: []const [:0]const u8, i: *usize, name: []const u8) ?[]const u8 {
-    const a: []const u8 = args[i.*];
-    if (std.mem.startsWith(u8, a, name) and a.len > name.len and a[name.len] == '=') return a[name.len + 1 ..];
-    if (std.mem.eql(u8, a, name) and i.* + 1 < args.len) {
+/// The long options; the first `flag_count` take no argument.
+const long_names = [_][]const u8{ "show-all", "number-nonblank", "show-ends", "number", "squeeze-blank", "show-tabs", "show-nonprinting", "help", "version", "plain", "no-paging", "list-themes", "list-languages", "style", "color", "paging", "pager", "decorations", "language", "syntax-dir", "theme", "theme-dark", "theme-light" };
+const flag_count = 13;
+
+/// The value of option `name` when it is `wanted`: the `=VALUE` part, or else
+/// the next argument (advancing `i` past it).
+fn valueOf(args: []const [:0]const u8, i: *usize, name: []const u8, value: ?[]const u8, wanted: []const u8) ?[]const u8 {
+    if (!std.mem.eql(u8, name, wanted)) return null;
+    if (value) |v| return v;
+    if (i.* + 1 < args.len) {
         i.* += 1;
         return args[i.*];
     }

@@ -129,4 +129,35 @@ for p in '\(' '[' '[a' '\' 'a\{'; do
 done
 rm -rf "$P"
 
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'nl "no such"' 'nl "no such"'
+run_shell_cmp 'nl "a'\''b"' 'nl "a'\''b"'
+run_shell_cmp 'nl "$(printf '\''x\ny'\'')"' 'nl "$(printf '\''x\ny'\'')"'
+run_shell_cmp 'nl <&-' 'nl <&-'
+run_shell_cmp 'nl -v 9223372036854775807 f' 'nl -v 9223372036854775807 f'
+run_shell_cmp 'nl -w 99999999999 f | head -c 100' 'nl -w 99999999999 f | head -c 100'
+run_shell_cmp 'nl -l 99999999999999999999 f' 'nl -l 99999999999999999999 f'
+run_shell_cmp 'nl -i 99999999999999999999 f' 'nl -i 99999999999999999999 f'
+
 print_summary

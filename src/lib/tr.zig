@@ -213,14 +213,14 @@ fn validateTranslate(ob: Observer, items1: []const Item, items2: []const Item, l
                     ob.emit(.string2_classes);
                     return false;
                 }
-                // The opposite class must start at the same position in string1.
+                // A case class must start at the same position in string1.
                 var off1: usize = 0;
                 var aligned = false;
                 if (complement) {
                     aligned = true;
                 } else for (items1) |it1| {
                     if (off1 == off2) switch (it1) {
-                        .class => |c1| aligned = (c1 == .lower and c == .upper) or (c1 == .upper and c == .lower),
+                        .class => |c1| aligned = c1 == .lower or c1 == .upper,
                         else => {},
                     };
                     off1 +|= itemLen(it1);
@@ -433,15 +433,16 @@ fn parseBracket(ob: Observer, toks: []const Token, i: usize) ?BracketResult {
     }
     // [c*n]
     if (i + 3 < toks.len + 0 and toks[i + 2].b == '*' and !toks[i + 2].esc) {
+        // Whatever stands before the ']' has to be the count.
         var j = i + 3;
-        while (j < toks.len and !toks[j].esc and std.ascii.isDigit(toks[j].b)) j += 1;
-        if (j < toks.len and toks[j].b == ']' and !toks[j].esc) {
+        while (j < toks.len and (toks[j].esc or toks[j].b != ']')) j += 1;
+        if (j < toks.len) {
             var n: u64 = 0;
             const digits = toks[i + 3 .. j];
             if (digits.len > 0) {
                 const octal = digits[0].b == '0';
                 for (digits) |d| {
-                    if (octal and d.b > '7') {
+                    if (d.esc or !std.ascii.isDigit(d.b) or (octal and d.b > '7')) {
                         var buf: [32]u8 = undefined;
                         for (digits, 0..) |dd, k| buf[@min(k, buf.len - 1)] = dd.b;
                         ob.emit(.{ .invalid_repeat = buf[0..@min(digits.len, buf.len)] });

@@ -93,6 +93,11 @@ pub fn main(ctx: cli.Context) u8 {
                 break;
             },
             '0'...'9' => {
+                // A bad letter in the obsolete form is the one to name.
+                if (i == 0) if (std.mem.indexOfNone(u8, a[1..], "0123456789bkmclqv")) |bad| {
+                    cli.warn(ctx, "invalid trailing option -- {c}\nTry '{s} --help' for more information.", .{ a[1 + bad], ctx.name });
+                    return 1;
+                };
                 // GNU: digits are only valid in the obsolete first-argument form.
                 cli.warn(ctx, "invalid trailing option -- {c}\nTry '{s} --help' for more information.", .{ a[j], ctx.name });
                 return 1;
@@ -139,10 +144,15 @@ fn report(context: ?*anyopaque, ev: head.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     if (ev.stage == .open and ev.err == error.IsDir) {
         // GNU opens directories fine and fails on read.
-        cli.warn(ctx.*, "error reading '{s}': Is a directory", .{ev.name});
+        cli.warn(ctx.*, "error reading {f}: Is a directory", .{cli.quoteNameA(ctx.*, ev.name)});
     } else if (ev.stage == .open) {
-        cli.warn(ctx.*, "cannot open '{s}' for reading: {s}", .{ ev.name, cli.errText(ev.err) });
-    } else cli.warn(ctx.*, "error reading '{s}': {s}", .{ ev.name, cli.errText(ev.err) });
+        cli.warn(ctx.*, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx.*, ev.name), cli.errText(ev.err) });
+    } else cli.warn(ctx.*, "error reading {f}: {s}", .{ cli.quoteNameA(ctx.*, readName(ev.name)), cli.errText(ev.err) });
+}
+
+/// The name a read error gives standard input.
+fn readName(name: []const u8) []const u8 {
+    return if (std.mem.eql(u8, name, "-")) "standard input" else name;
 }
 
 /// Obsolete `-NUM[bkm][cqv]`: '-' then at least one digit, then only letters
@@ -190,7 +200,7 @@ fn setCount(ctx: cli.Context, cfg: *head.Options, bytes: bool, text: []const u8)
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

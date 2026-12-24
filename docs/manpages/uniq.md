@@ -40,7 +40,7 @@ N is a non-negative decimal integer. INPUT `-` or absent means standard input; O
 : Compare ASCII letters without regard to case. The first line of the group is the one printed (`A` in `A a b`).
 
 -f, --skip-fields=N
-: Ignore the first N fields when comparing. A field is a run of blanks (space, TAB) followed by a run of non-blanks, so the blanks before field 2 are part of field 2. The traditional `-N` spelling (for example `-1`) is accepted. A line with fewer fields has an empty key.
+: Ignore the first N fields when comparing. A field is a run of blanks (space, TAB) followed by a run of non-blanks, so the blanks before field 2 are part of field 2. The traditional `-N` spelling (for example `-1`) is accepted, and `+N` for `-s N`. A line with fewer fields has an empty key.
 
 -s, --skip-chars=N
 : After skipping fields, skip N more bytes. The traditional `+N` form is not recognised (it is taken as a file name).
@@ -194,7 +194,7 @@ Duplicates remain in the output
 : They are not adjacent, or differ in case, trailing blanks or CR characters (Windows line endings). Use `sort`, **-i**, or `tr -d '\r'` first. `cat -A` shows hidden characters.
 
 `+3` treated as a file
-: The old `+N` syntax is not supported; use **-s 3**.
+: The old `+N` syntax (the same as **-s** N) is read only when **_POSIX2_VERSION** allows it (not from 200112 to 200808); **-s** always works.
 
 Count prefix breaks a script
 : Strip it with `sed 's/^ *[0-9]* //'`.
@@ -208,7 +208,6 @@ See docs/compatibility/uniq.md for details.
 # LIMITATIONS
 
 - Comparison is bytewise (C locale); LC_COLLATE and multibyte characters are not used; -i folds ASCII only.
-- The traditional `+N` option is not recognised (it is a file name, GNU's default).
 - `--help` text is shorter than GNU's; ASCII quotes in diagnostics.
 
 # SEE ALSO

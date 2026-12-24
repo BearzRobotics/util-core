@@ -92,17 +92,17 @@ fn report(context: ?*anyopaque, ev: tsort.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev.kind) {
         .open_failed => if (ev.err.? == error.IsDir) {
-            cli.warn(ctx.*, "{s}: read error: Is a directory", .{ev.name});
-        } else cli.warn(ctx.*, "{s}: {s}", .{ ev.name, cli.errText(ev.err.?) }),
-        .read_failed => cli.warn(ctx.*, "{s}: read error: {s}", .{ ev.name, cli.errText(ev.err.?) }),
-        .odd_tokens => cli.warn(ctx.*, "{s}: input contains an odd number of tokens", .{ev.name}),
-        .loop => cli.warn(ctx.*, "{s}: input contains a loop:", .{ev.name}),
+            cli.warn(ctx.*, "{f}: read error: Is a directory", .{cli.quoteName(ctx.*, ev.name)});
+        } else cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err.?) }),
+        .read_failed => cli.warn(ctx.*, "{f}: read error: {s}", .{ cli.quoteName(ctx.*, ev.name), cli.errText(ev.err.?) }),
+        .odd_tokens => cli.warn(ctx.*, "{f}: input contains an odd number of tokens", .{cli.quoteName(ctx.*, ev.name)}),
+        .loop => cli.warn(ctx.*, "{f}: input contains a loop:", .{cli.quoteName(ctx.*, ev.name)}),
         .loop_node => cli.warn(ctx.*, "{s}", .{ev.name}),
     }
 }
 
 fn oom(ctx: cli.Context) u8 {
-    cli.warn(ctx, "out of memory", .{});
+    cli.warn(ctx, "memory exhausted", .{});
     return 1;
 }
 

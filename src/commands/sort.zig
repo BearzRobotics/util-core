@@ -228,6 +228,12 @@ pub fn main(ctx: cli.Context) u8 {
         var j: usize = 1;
         while (j < a.len) : (j += 1) {
             const c = a[j];
+            // Obsolete and ignored: -y [KBYTES].
+            if (c == 'y') {
+                if (j + 1 == a.len and i + 1 < args.len and args[i + 1].len > 0 and
+                    std.mem.indexOfNone(u8, args[i + 1], "0123456789") == null) i += 1;
+                break;
+            }
             if (takesArg(c)) {
                 var value: []const u8 = a[j + 1 ..];
                 if (value.len == 0) {
@@ -267,6 +273,10 @@ pub fn main(ctx: cli.Context) u8 {
     }
 
     if (!finishKeys(ctx, &cfg)) return fail_status;
+    if (cfg.check != .none and cfg.files0_from == null and operands.items.len > 1) {
+        cli.warn(ctx, "extra operand '{s}' not allowed with -{c}", .{ operands.items[1], @as(u8, if (cfg.check == .quiet) 'C' else 'c') });
+        return fail_status;
+    }
     // A check writes no output (--debug has messages of its own).
     if (cfg.check != .none and cfg.output != null and !cfg.debug) {
         cli.warn(ctx, "options '-{c}o' are incompatible", .{@as(u8, if (cfg.check == .quiet) 'C' else 'c')});
@@ -369,17 +379,18 @@ fn report(context: ?*anyopaque, ev: sort.Event) void {
         else
             cli.warn(ctx, "options '-{s}' are ignored", .{letters}),
         .note_r_last_resort => cli.warn(ctx, "option '-r' only applies to last-resort comparison", .{}),
-        .random_open_failed => |e| cli.warn(ctx, "open failed: {s}: {s}", .{ e.path, cli.errText(e.err) }),
+        .random_open_failed => |e| cli.warn(ctx, "open failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
         .random_eof => |path| cli.warn(ctx, "{f}: end of file", .{cli.quoteA(path)}),
-        .random_read_failed => |e| cli.warn(ctx, "read failed: {s}: {s}", .{ e.path, cli.errText(e.err) }),
+        .random_read_failed => |e| cli.warn(ctx, "read failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
         .open_failed => |e| {
             if (e.err == error.IsDir) {
-                cli.warn(ctx, "read failed: {s}: Is a directory", .{e.name});
+                cli.warn(ctx, "read failed: {f}: Is a directory", .{cli.quoteName(ctx, e.name)});
             } else {
-                cli.warn(ctx, "{s}: {s}: {s}", .{ if (e.checking) "open failed" else "cannot read", e.name, cli.errText(e.err) });
+                cli.warn(ctx, "{s}: {f}: {s}", .{ if (e.checking) "open failed" else "cannot read", cli.quoteName(ctx, e.name), cli.errText(e.err) });
             }
         },
-        .read_failed => |e| cli.warn(ctx, "read failed: {s}: {s}", .{ e.name, cli.errText(e.err) }),
+        // GNU meets a closed standard input at its first fstat.
+        .read_failed => |e| cli.warn(ctx, "{s} failed: {f}: {s}", .{ if (e.err == error.NotOpenForReading) "stat" else "read", cli.quoteName(ctx, e.name), cli.errText(e.err) }),
         .disorder => |e| {
             var out = cli.Out.initFile(ctx.io, Io.File.stderr());
             out.print("{s}: {s}:{d}: disorder: ", .{ ctx.name, e.name, e.line });
@@ -387,21 +398,20 @@ fn report(context: ?*anyopaque, ev: sort.Event) void {
             out.writeByte(e.term);
             out.flush();
         },
-        .output_open_failed => |e| cli.warn(ctx, "open failed: {s}: {s}", .{ e.path, cli.errText(e.err) }),
+        .output_open_failed => |e| cli.warn(ctx, "open failed: {f}: {s}", .{ cli.quoteName(ctx, e.path), cli.errText(e.err) }),
         .write_failed => |e| {
             if (e.output == null) cli.noteStdoutFailure(cli.errText(r.stdout.err orelse error.WriteFailed));
-            if (e.streaming) {
-                cli.warn(ctx, "write failed: 'standard output': {s}", .{cli.stdout_err orelse "write error"});
-                cli.warn(ctx, "write error", .{});
-            } else {
-                cli.warn(ctx, "write failed: '{s}'", .{e.output orelse "standard output"});
-            }
+            if (e.output) |path| {
+                cli.warn(ctx, "write failed: {f}: {s}", .{ cli.quoteName(ctx, path), if (e.err) |err| cli.errText(err) else "write error" });
+            } else cli.warn(ctx, "write failed: 'standard output': {s}", .{cli.stdout_err orelse "write error"});
+            cli.warn(ctx, "write error", .{});
         },
         .out_of_memory => cli.warn(ctx, "memory exhausted", .{}),
         .temporary_failed => |e| cli.warn(ctx, "cannot create temporary file in {f}: {s}", .{ cli.quoteA(e.directory), cli.errText(e.err) }),
         .temporary_write_failed => |dir| cli.warn(ctx, "write failed: temporary file in {f}", .{cli.quoteA(dir)}),
         .compress_failed => |e| if (e.err == error.ProgramFailed)
-            cli.warn(ctx, "{f} terminated abnormally", .{cli.quoteA(e.program)})
+            // GNU words it so whether compressing or decompressing failed.
+            cli.warn(ctx, "{f} [-d] terminated abnormally", .{cli.quoteA(e.program)})
         else
             cli.warn(ctx, "couldn't execute {f}: {s}", .{ cli.quoteA(e.program), cli.errText(e.err) }),
     }
@@ -619,7 +629,7 @@ fn parseObsolete(ctx: cli.Context, cfg: *Config, a: []const u8, args: []const []
         if (t.len > 0) return badSpec(ctx, "stray character in field spec", a2);
     }
     cfg.keys.append(ctx.gpa, key) catch {
-        cli.warn(ctx, "out of memory", .{});
+        cli.warn(ctx, "memory exhausted", .{});
         return false;
     };
     return true;
@@ -651,7 +661,7 @@ fn addKey(ctx: cli.Context, cfg: *Config, spec: []const u8) bool {
     }
     if (s.len > 0) return badSpec(ctx, "stray character in field spec", spec);
     cfg.keys.append(ctx.gpa, key) catch {
-        cli.warn(ctx, "out of memory", .{});
+        cli.warn(ctx, "memory exhausted", .{});
         return false;
     };
     return true;
@@ -665,7 +675,7 @@ fn finishKeys(ctx: cli.Context, cfg: *Config) bool {
     }
     if (cfg.keys.items.len == 0 and !cfg.gkey.isPlainExceptReverse()) {
         cfg.keys.append(ctx.gpa, .{ .ord = cfg.gkey, .synthetic = true }) catch {
-            cli.warn(ctx, "out of memory", .{});
+            cli.warn(ctx, "memory exhausted", .{});
             return false;
         };
     }
@@ -705,7 +715,7 @@ fn compatible(ctx: cli.Context, o: Ordering) bool {
 fn readAll(ctx: cli.Context, name: []const u8) ?[]u8 {
     var buf: std.ArrayList(u8) = .empty;
     const file = cli.openInput(ctx.io, name) catch |e| {
-        cli.warn(ctx, "open failed: {s}: {s}", .{ name, cli.errText(e) });
+        cli.warn(ctx, "open failed: {f}: {s}", .{ cli.quoteName(ctx, name), cli.errText(e) });
         return null;
     };
     defer cli.closeInput(ctx.io, file);
@@ -716,7 +726,7 @@ fn readAll(ctx: cli.Context, name: []const u8) ?[]u8 {
             return null;
         };
         const n = cli.readChunk(ctx.io, file, buf.unusedCapacitySlice()) catch |e| {
-            cli.warn(ctx, "{s}: read error: {s}", .{ name, cli.errText(e) });
+            cli.warn(ctx, "{f}: read error: {s}", .{ cli.quoteName(ctx, name), cli.errText(e) });
             buf.deinit(ctx.gpa);
             return null;
         };
