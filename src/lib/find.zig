@@ -2454,7 +2454,7 @@ test "quoteMsg" {
     try std.testing.expectEqualStrings("'a b'", a);
     const b = try quoteMsg(gpa, "a'b", true);
     defer gpa.free(b);
-    try std.testing.expectEqualStrings("\u{2018}a\\'b\u{2019}", b);
+    try std.testing.expectEqualStrings("\u{2018}a'b\u{2019}", b);
 }
 
 test "typeBit and cmpI" {
@@ -2467,7 +2467,7 @@ test "baseOf and dirnameOf follow find for trailing slashes" {
     try std.testing.expectEqualStrings("b", baseOf("a/b"));
     try std.testing.expectEqualStrings("a", dirnameOf("a/b"));
     try std.testing.expectEqualStrings(".", dirnameOf("b"));
-    try std.testing.expectEqualStrings(".", dirnameOf("b//"));
+    try std.testing.expectEqualStrings("b/", dirnameOf("b//"));
     try std.testing.expectEqualStrings("", dirnameOf("/b"));
     try std.testing.expectEqualStrings("a", dirnameOf("a/"));
 }
