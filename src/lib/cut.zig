@@ -242,6 +242,8 @@ const Cutter = struct {
     started: bool = false,
     /// The input so far ends with a delimiter that may be its last byte.
     last_delimiter: bool = false,
+    /// Fields mode: the line so far ends with a field delimiter.
+    ends_in_delimiter: bool = false,
     /// Bytes mode: bytes of the line seen so far.
     pos: usize = 0,
     /// The first range that may still select something in this line.
@@ -307,8 +309,11 @@ const Cutter = struct {
         if (c.last_delimiter and c.field == 1) {
             // One line, but a delimited record all the same.
             if (c.selected()) c.out.write(c.held.items);
-            // GNU omits a NUL terminator here when nothing was selected.
-            if (c.selected() or c.options.line_delimiter != 0) c.out.writeByte(c.options.line_delimiter);
+            c.out.writeByte(c.options.line_delimiter);
+            c.startLine();
+        } else if (c.options.line_delimiter == 0 and c.field == 2 and c.ends_in_delimiter and c.ranges[0].lo != 1) {
+            // GNU writes no NUL when the input stops right after the first
+            // delimiter of its last line and the first field was not wanted.
             c.startLine();
         } else c.endLine();
         c.last_delimiter = false;
@@ -388,6 +393,7 @@ const Cutter = struct {
 
     /// Part of the current field.
     fn text(c: *Cutter, gpa: std.mem.Allocator, part: []const u8) error{OutOfMemory}!void {
+        if (part.len > 0) c.ends_in_delimiter = false;
         if (c.field == 1) {
             // Printed whatever follows, when it is selected and
             // undelimited lines are not suppressed.
@@ -397,6 +403,7 @@ const Cutter = struct {
 
     /// The current field has ended at a delimiter.
     fn separator(c: *Cutter) void {
+        c.ends_in_delimiter = true;
         if (c.field == 1) {
             if (c.selected()) {
                 c.out.write(c.held.items); // empty unless it had to wait
