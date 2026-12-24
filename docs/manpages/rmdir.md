@@ -27,7 +27,7 @@ DIRECTORY operands are paths; **--** ends options. Trailing slashes are accepted
 : Before each removal attempt print `rmdir: removing directory, 'PATH'` on standard output (also for the attempts that then fail, and for each parent with **-p**). The prefix `rmdir: ` is part of the message. Failures still go to standard error.
 
 --ignore-fail-on-non-empty
-: Do not report, and do not count as a failure, a directory that cannot be removed because it is not empty. With **-p** the walk up still stops there, silently, with status 0. Other errors (permission denied, missing) are still errors.
+: Do not report, and do not count as a failure, a directory that cannot be removed because it is not empty (including one that has entries and is refused for another reason, such as a read-only parent). With **-p** the walk up still stops there, silently, with status 0. Other errors (permission denied, missing) are still errors.
 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU. A `path` containing U+FFFD with no `path_bytes` is refused.

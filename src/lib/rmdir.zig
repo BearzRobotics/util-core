@@ -12,6 +12,7 @@ const std = @import("std");
 const winpath = @import("../winpath.zig");
 const Io = std.Io;
 const common = @import("common.zig");
+const sys = @import("../sys.zig");
 
 pub const Env = common.Env;
 
@@ -26,6 +27,8 @@ pub const Event = union(enum) {
     /// About to remove `path` (the -v message; emitted for every attempt).
     removing: []const u8,
     /// Removal failed. `is_parent` is true for an ancestor reached via -p.
+    /// `err` is error.SymbolicLinkNotFollowed for a link to a directory (or to
+    /// nothing) named with a trailing slash.
     failed: struct { path: []const u8, is_parent: bool, err: anyerror },
 };
 pub const Observer = common.Observer(Event);
@@ -60,12 +63,40 @@ pub fn run(env: Env, options: Options, dirs: []const []const u8, observer: Obser
 pub fn removeOne(env: Env, path: []const u8, is_parent: bool, options: Options, observer: Observer) Outcome {
     observer.emit(.{ .removing = path });
     const result: anyerror!void = if (endsWithDot(path)) error.BadPathName else Io.Dir.cwd().deleteDir(env.io, path);
-    result catch |e| {
-        if (options.ignore_fail_on_non_empty and e == error.DirNotEmpty) return .ignored;
+    result catch |found| {
+        var e = found;
+        if (options.ignore_fail_on_non_empty) switch (e) {
+            error.DirNotEmpty => return .ignored,
+            // A directory that could not be removed anyway is non-empty too.
+            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileBusy => if (hasEntries(env, path)) return .ignored,
+            else => {},
+        };
+        if (e == error.NotDir and unfollowedLink(path)) e = error.SymbolicLinkNotFollowed;
         observer.emit(.{ .failed = .{ .path = path, .is_parent = is_parent, .err = e } });
         return .failed;
     };
     return .removed;
+}
+
+fn hasEntries(env: Env, path: []const u8) bool {
+    var err: sys.E = .SUCCESS;
+    const fd = sys.openFd(path, sys.O.RDONLY | sys.O.DIRECTORY | sys.O.NONBLOCK, 0, &err) orelse return false;
+    defer _ = sys.closeFd(fd);
+    const names = sys.readDirNamesFd(env.gpa, fd, &err) orelse return false;
+    defer sys.freeDirEntries(env.gpa, names);
+    return names.len != 0;
+}
+
+/// Whether `path` is a symbolic link followed by a slash that rmdir(2) did not
+/// follow, where the link leads to a directory or to nothing.
+fn unfollowedLink(path: []const u8) bool {
+    const bare = std.mem.trimEnd(u8, path, "/");
+    if (bare.len == path.len or bare.len == 0) return false;
+    var err: sys.E = .SUCCESS;
+    const own = sys.fileStat(bare, false, &err) orelse return false;
+    if (!own.isLink()) return false;
+    const reached = sys.fileStat(bare, true, &err) orelse return err == .NOENT;
+    return reached.isDir();
 }
 
 /// rmdir(".") is EINVAL; the standard library treats that as a programmer

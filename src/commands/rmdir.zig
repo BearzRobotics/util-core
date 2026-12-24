@@ -69,18 +69,19 @@ fn report(context: ?*anyopaque, ev: rmdir.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
         .removing => {},
-        .failed => |f| cli.warn(ctx.*, "failed to remove {s}'{s}': {s}", .{ if (f.is_parent) "directory " else "", f.path, errMessage(f.err) }),
+        .failed => |f| cli.warn(ctx.*, "failed to remove {s}{f}: {s}", .{ if (f.is_parent) "directory " else "", cli.quoteA(f.path), errMessage(f.err) }),
     }
 }
 
 fn reportVerbose(context: ?*anyopaque, ev: rmdir.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
-    if (ev == .removing) cli.say(ctx.*, "removing directory, '{s}'", .{ev.removing});
+    if (ev == .removing) cli.say(ctx.*, "removing directory, {f}", .{cli.quoteA(ev.removing)});
     report(context, ev);
 }
 
 fn errMessage(e: anyerror) []const u8 {
     return switch (e) {
+        error.SymbolicLinkNotFollowed => "Symbolic link not followed",
         error.BadPathName, error.InvalidUtf8, error.InvalidWtf8 => "Invalid argument",
         else => cli.errText(e),
     };

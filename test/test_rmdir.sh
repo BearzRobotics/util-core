@@ -43,4 +43,11 @@ run_tree "ignore with -pv"         'mkdir -p a/b; touch a/f' --ignore-fail-on-no
 run_tree "ignore does not hide missing" : --ignore-fail-on-non-empty nope
 run_tree "abbreviated --ignore"    'mkdir a; touch a/f' --ignore a
 
+printf "\n[ Issue #8: quoting, links with a slash, read-only parent ]\n"
+S8=': > f; ln -s f lf; mkdir s; ln -s s ls; ln -s ls lls; ln -s nowhere dl; mkdir -p p/q p/e; : > p/q/x; chmod 500 p'
+for a in lf/ lf ls ls/ lls/ dl/ dl "é/x" "a'b"; do run_tree "rmdir $a" "$S8" "$a"; done
+run_tree "-v a'b"                              "mkdir \"a'b\"" -v "a'b"
+run_tree "--ignore-fail, non-empty, read-only" "$S8" --ignore-fail-on-non-empty p/q
+run_tree "--ignore-fail, empty, read-only"     "$S8" --ignore-fail-on-non-empty p/e
+
 print_summary
