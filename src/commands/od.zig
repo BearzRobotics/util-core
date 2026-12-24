@@ -7,6 +7,7 @@ const std = @import("std");
 const numparse = @import("../numparse.zig");
 const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
+const count_arg = @import("../count_arg.zig");
 const od = @import("../lib/od.zig");
 const Io = std.Io;
 
@@ -14,35 +15,41 @@ const help_text = @embedFile("../help/od.txt");
 
 const Fmt = od.Fmt;
 
-/// BYTES arguments: decimal, 0x hex or 0-prefixed octal, with b/KB/K/MB/M...
-fn parseBytes(text: []const u8, allow_suffix: bool) ?u64 {
-    if (text.len == 0) return null;
+const ByteError = error{ Invalid, Suffix, TooLarge };
+
+/// BYTES arguments, read as strtoull would: decimal, 0x hex or 0-prefixed
+/// octal, with a multiplier suffix (b, K, KB, KiB, ...) where one is allowed.
+fn parseBytes(text: []const u8, allow_suffix: bool) ByteError!u64 {
     var i: usize = 0;
+    while (i < text.len and std.ascii.isWhitespace(text[i])) i += 1;
+    if (i < text.len and text[i] == '+') i += 1;
     var base: u8 = 10;
-    if (text.len > 2 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) {
+    if (i + 2 < text.len and text[i] == '0' and (text[i + 1] == 'x' or text[i + 1] == 'X')) {
         base = 16;
-        i = 2;
-    } else if (text[0] == '0' and text.len > 1 and std.ascii.isDigit(text[1])) {
+        i += 2;
+    } else if (i + 1 < text.len and text[i] == '0' and std.ascii.isDigit(text[i + 1])) {
         base = 8;
-        i = 1;
+        i += 1;
     }
     var j = i;
     while (j < text.len and std.fmt.charToDigit(text[j], base) catch null != null) j += 1;
-    if (j == i and base == 10) return null;
-    const v = numparse.parseInt(u64, text[i..j], base) catch if (j == i) @as(u64, 0) else return null;
     const suffix = text[j..];
+    // A suffix on its own counts one of it.
+    if (j == i and (suffix.len == 0 or base != 10 or count_arg.suffixMultiplier(suffix) == null)) return error.Invalid;
+    const v: u64 = if (j == i) 1 else numparse.parseInt(u64, text[i..j], base) catch return error.TooLarge;
     if (suffix.len == 0) return v;
-    if (!allow_suffix) return null;
-    const mult: u64 = if (std.mem.eql(u8, suffix, "b")) 512 else blk: {
-        const letters = "KMGTPEZY";
-        const idx = std.mem.indexOfScalar(u8, letters, suffix[0]) orelse return null;
-        var decimal = false;
-        if (suffix.len == 2 and suffix[1] == 'B') decimal = true else if (suffix.len != 1) return null;
-        var m: u64 = 1;
-        for (0..idx + 1) |_| m *|= if (decimal) 1000 else 1024;
-        break :blk m;
-    };
-    return v *| mult;
+    const mult = count_arg.suffixMultiplier(suffix) orelse return error.Suffix;
+    if (!allow_suffix) return error.Suffix;
+    return std.math.cast(u64, v *| mult) orelse error.TooLarge;
+}
+
+fn badBytes(ctx: cli.Context, option: u8, text: []const u8, e: ByteError) u8 {
+    switch (e) {
+        error.Invalid => cli.warn(ctx, "invalid -{c} argument {f}", .{ option, cli.quoteC(text) }),
+        error.Suffix => cli.warn(ctx, "invalid suffix in -{c} argument {f}", .{ option, cli.quoteC(text) }),
+        error.TooLarge => cli.warn(ctx, "-{c} argument {f} too large", .{ option, cli.quoteC(text) }),
+    }
+    return 1;
 }
 
 pub fn main(ctx: cli.Context) u8 {
@@ -58,7 +65,7 @@ pub fn main(ctx: cli.Context) u8 {
     var traditional = false;
     var modern = false; // -A -j -N -S -t -v -w disable the old OFFSET operand
 
-    var p = getopt.Parser.init(ctx, "A:abcdfij:lN:osS:t:vw::x", &.{
+    var p = getopt.Parser.init(ctx, "A:aBbcDdeFfHhIij:LlN:OosS:t:vw::Xx", &.{
         .{ .name = "address-radix", .arg = .required, .id = 'A' },
         .{ .name = "skip-bytes", .arg = .required, .id = 'j' },
         .{ .name = "read-bytes", .arg = .required, .id = 'N' },
@@ -83,42 +90,23 @@ pub fn main(ctx: cli.Context) u8 {
                 }
                 radix = a[0];
             },
-            'j' => skip = parseBytesM(&modern, o.arg.?) orelse {
-                cli.warn(ctx, "invalid -j argument {f}", .{cli.quoteC(o.arg.?)});
-                return 1;
+            'j' => {
+                modern = true;
+                skip = parseBytes(o.arg.?, true) catch |e| return badBytes(ctx, 'j', o.arg.?, e);
             },
-            1299 => skip = parseBytes(o.arg.?, true) orelse {
-                cli.warn(ctx, "invalid -j argument {f}", .{cli.quoteC(o.arg.?)});
-                return 1;
-            },
-            'N' => limit = parseBytesM(&modern, o.arg.?) orelse {
-                cli.warn(ctx, "invalid -N argument {f}", .{cli.quoteC(o.arg.?)});
-                return 1;
-            },
-            1298 => limit = parseBytes(o.arg.?, true) orelse {
-                cli.warn(ctx, "invalid -N argument {f}", .{cli.quoteC(o.arg.?)});
-                return 1;
+            'N' => {
+                modern = true;
+                limit = parseBytes(o.arg.?, true) catch |e| return badBytes(ctx, 'N', o.arg.?, e);
             },
             'S', 1200 => {
                 modern = true;
-                if (o.arg) |a| {
-                    strings = parseBytes(a, true) orelse {
-                        cli.warn(ctx, "invalid -S argument {f}", .{cli.quoteC(a)});
-                        return 1;
-                    };
-                } else strings = 3;
+                strings = if (o.arg) |a| parseBytes(a, true) catch |e| return badBytes(ctx, 'S', a, e) else 3;
             },
             'w' => {
                 modern = true;
                 if (o.arg) |a| {
-                    width_opt = parseBytes(a, false) orelse {
-                        cli.warn(ctx, "invalid -w argument {f}", .{cli.quoteC(a)});
-                        return 1;
-                    };
-                    if (width_opt.? == 0) {
-                        cli.warn(ctx, "invalid -w argument {f}", .{cli.quoteC(a)});
-                        return 1;
-                    }
+                    width_opt = parseBytes(a, false) catch |e| return badBytes(ctx, 'w', a, e);
+                    if (width_opt.? == 0) return badBytes(ctx, 'w', a, error.Invalid);
                 } else width_opt = 32;
             },
             'v' => {
@@ -138,7 +126,14 @@ pub fn main(ctx: cli.Context) u8 {
             'l' => fmts.append(ctx.gpa, .{ .kind = .d, .size = 8 }) catch return 1,
             'o' => fmts.append(ctx.gpa, .{ .kind = .o, .size = 2 }) catch return 1,
             's' => fmts.append(ctx.gpa, .{ .kind = .d, .size = 2 }) catch return 1,
-            'x' => fmts.append(ctx.gpa, .{ .kind = .x, .size = 2 }) catch return 1,
+            'x', 'h' => fmts.append(ctx.gpa, .{ .kind = .x, .size = 2 }) catch return 1,
+            // The other traditional options the manual lists.
+            'B' => fmts.append(ctx.gpa, .{ .kind = .o, .size = 2 }) catch return 1,
+            'D' => fmts.append(ctx.gpa, .{ .kind = .u, .size = 4 }) catch return 1,
+            'e', 'F' => fmts.append(ctx.gpa, .{ .kind = .f, .size = 8 }) catch return 1,
+            'H', 'X' => fmts.append(ctx.gpa, .{ .kind = .x, .size = 4 }) catch return 1,
+            'I', 'L' => fmts.append(ctx.gpa, .{ .kind = .d, .size = 8 }) catch return 1,
+            'O' => fmts.append(ctx.gpa, .{ .kind = .o, .size = 4 }) catch return 1,
             1201 => {
                 const v = o.arg.?;
                 if (std.mem.eql(u8, v, "big")) big_endian = true else if (std.mem.eql(u8, v, "little")) big_endian = false else {
@@ -242,15 +237,13 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: od.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .open_failed, .read_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
+        .open_failed, .read_failed => |e| if (std.mem.eql(u8, e.name, "-"))
+            cli.warn(ctx.*, "'standard input': {s}", .{cli.errText(e.err)})
+        else
+            cli.warn(ctx.*, "{f}: {s}", .{ cli.quoteName(ctx.*, e.name), cli.errText(e.err) }),
         .invalid_width => |e| cli.warn(ctx.*, "warning: invalid width {d}; using {d} instead", .{ e.width, e.using }),
         .skip_past_end => cli.warn(ctx.*, "cannot skip past end of combined input", .{}),
     }
-}
-
-fn parseBytesM(modern: *bool, text: []const u8) ?u64 {
-    modern.* = true;
-    return parseBytes(text, true);
 }
 
 /// Traditional OFFSET: [+]octal-digits with an optional b/B (x512), or [+]0xHEX.

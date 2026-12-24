@@ -94,6 +94,7 @@ pub fn run(env: Env, opts: Options, inputs: []const Input, out_w: *Io.Writer, ob
 
     var src = Source.init(env, obs, inputs, opts.limit);
     defer src.deinit();
+    if (opts.limit) |l| src.budget = l +| opts.skip;
     const skip = opts.skip;
     if (skip > 0 and !src.skipBytes(skip)) {
         if (!src.had_error) obs.emit(.skip_past_end);
@@ -204,6 +205,9 @@ const Source = struct {
     next_file: usize = 0,
     cur: ?Input.Opened = null,
     left: ?u64,
+    /// Bytes still to be read from the inputs, skipped ones included. With -N
+    /// nothing is read beyond them: a shared standard input is left there.
+    budget: ?u64 = null,
     had_error: bool = false,
     opened_any: bool = false,
     /// Kind of the most recently opened input (a character device such as
@@ -240,7 +244,10 @@ const Source = struct {
                     s.last_char_dev = st.kind == .character_device;
                 } else |_| {}
             }
-            const n = common.readChunk(s.env.io, s.cur.?.file, &s.buf) catch |e| {
+            var want: usize = s.buf.len;
+            if (s.budget) |b| want = @intCast(@min(b, want));
+            if (want == 0) return false;
+            const n = common.readChunk(s.env.io, s.cur.?.file, s.buf[0..want]) catch |e| {
                 s.had_error = true;
                 const name = s.files[s.next_file - 1].name orelse "-";
                 s.obs.emit(.{ .read_failed = .{ .name = name, .err = e } });
@@ -253,6 +260,7 @@ const Source = struct {
                 s.cur = null;
                 continue;
             }
+            if (s.budget) |*b| b.* -= n;
             s.pos = 0;
             s.len = n;
             return true;
@@ -593,6 +601,7 @@ fn dumpStrings(src: *Source, out: *wsink.Sink, min: u64, radix: u8, start: u64) 
         if (src.read(&one) == 0) break;
         const c = one[0];
         if (c == 0) {
+            if (cur.items.len == 0) str_start = addr;
             if (cur.items.len >= min) {
                 if (radix != 'n') {
                     printAddr(out, str_start, radix);

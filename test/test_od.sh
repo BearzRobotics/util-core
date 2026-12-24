@@ -225,5 +225,50 @@ done
 printf 'ab\n' > typed
 for t in x2147483647 x2147483648 x99999999999999999999 f2147483648 f99999999999999999999 d99999999999999999999z; do run_cmp "-t $t" -t $t typed; done
 
+# Run a shell snippet with GNU and with ours first in PATH, each in a fresh
+# directory holding a file `f` and a directory `sub`; compare all output and
+# the status. Endless cases are stopped by the memory cap and the timeout.
+run_shell_cmp() {
+    _d=$1
+    for _w in gnu ours; do
+        _dir=$(mktemp -d)
+        if [ "$_w" = gnu ]; then _p=${GNU_BIN:-/usr/bin}; else _p=$(cd "$BIN_DIR" && pwd); fi
+        _r=$(cd "$_dir" && printf 'apple\nbanana\nApple pie\n\n\ncherry\n' > f && mkdir sub &&
+            { (ulimit -v 1000000; PATH="$_p:$PATH" LC_ALL=C timeout 20 sh -c "$2" 2>&1); echo "rc=$?"; } | /usr/bin/od -c)
+        eval "_r_$_w=\$_r"
+        rm -rf "$_dir"
+    done
+    if [ "$_r_gnu" = "$_r_ours" ]; then
+        PASS=$((PASS + 1)); echo "PASS $_d"
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL $_d"
+        printf '     GNU : %s\n     OURS: %s\n' "$_r_gnu" "$_r_ours"
+    fi
+}
+
+printf "\n[ Issue #9: behaviour matched to GNU ]\n"
+run_shell_cmp 'od "no such"' 'od "no such"'
+run_shell_cmp 'od "a'\''b"' 'od "a'\''b"'
+run_shell_cmp 'od "$(printf '\''x\ny'\'')"' 'od "$(printf '\''x\ny'\'')"'
+run_shell_cmp 'od <&-' 'od <&-'
+run_shell_cmp '(od -N 4 -c; cat) < f' '(od -N 4 -c; cat) < f'
+run_shell_cmp '(od -j 2 -N 4 -c; cat) < f' '(od -j 2 -N 4 -c; cat) < f'
+run_shell_cmp 'od -B f' 'od -B f'
+run_shell_cmp 'od -D f' 'od -D f'
+run_shell_cmp 'od -e f' 'od -e f'
+run_shell_cmp 'od -F f' 'od -F f'
+run_shell_cmp 'od -h f' 'od -h f'
+run_shell_cmp 'od -H f' 'od -H f'
+run_shell_cmp 'od -I f' 'od -I f'
+run_shell_cmp 'od -L f' 'od -L f'
+run_shell_cmp 'od -O f' 'od -O f'
+run_shell_cmp 'od -X f' 'od -X f'
+run_shell_cmp 'od -N 1k -c f' 'od -N 1k -c f'
+run_shell_cmp 'od -N 1kB -c f' 'od -N 1kB -c f'
+run_shell_cmp 'od -N 1KiB -c f' 'od -N 1KiB -c f'
+run_shell_cmp 'od -j 1k f' 'od -j 1k f'
+run_shell_cmp 'od -N 99999999999999999999 f' 'od -N 99999999999999999999 f'
+run_shell_cmp 'printf '\''ab\0\0cd\0'\'' | od -S 0' 'printf '\''ab\0\0cd\0'\'' | od -S 0'
+
 print_summary
 [ "$FAIL" -eq 0 ]
