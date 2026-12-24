@@ -33,6 +33,9 @@ contexts:
     - include: operators
     - match: '\{'
       push: braces
+    # By convention a capitalised name with lower-case letters is a type.
+    - match: '\b[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*\b'
+      scope: entity.name.type.js
 
   braces:
     - match: '\}'
@@ -66,13 +69,13 @@ contexts:
   strings:
     - match: '"'
       scope: punctuation.definition.string.begin.js
-      push: dq-string
+      push: [dq-string, sql-check-dq]
     - match: '\x27'
       scope: punctuation.definition.string.begin.js
-      push: sq-string
+      push: [sq-string, sql-check-sq]
     - match: '`'
       scope: string.template.js punctuation.definition.string.begin.js
-      push: template
+      push: [template, sql-check-bq]
 
   dq-string:
     - meta_scope: string.quoted.double.js
@@ -258,3 +261,32 @@ contexts:
       scope: storage.type.function.arrow.js
     - match: '\.\.\.|\?\?=?|\?\.(?!\d)|\*\*=?|&&=?|\|\|=?|>>>=?|>>=?|<<=?|[-+*/%&|^!<>=]=?=?|~|\?|:'
       scope: keyword.operator.js
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-dq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-sq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?='')'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-bq:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?=`)'
+    - match: '(?=\S)'
+      pop: true

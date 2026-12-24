@@ -60,6 +60,10 @@ contexts:
       scope: constant.numeric.groovy
     - match: '\?\.|\*\.|\.&|\.@|\?:|<=>|==~|=~|->|\.\.<?|\*\*|&&|\|\||\+\+|--|[-+*/%<>!=&|^~?:]=?'
       scope: keyword.operator.groovy
+    # By convention a capitalised name with lower-case letters is a type.
+    - match: '\b[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*\b'
+      scope: entity.name.type.groovy
+
   block-comment:
     - meta_scope: comment.block.groovy
     - match: '\*/'

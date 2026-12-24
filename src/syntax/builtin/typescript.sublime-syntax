@@ -5,7 +5,6 @@ name: JavaScript
 scope: source.ts
 file_extensions:
   - ts
-  - tsx
   - mts
   - cts
 first_line_match: '^#!.*\b(?:ts-node|tsx|deno|bun)\b|-\*-\s*(?:ts|typescript)\s*-\*-'
@@ -66,13 +65,13 @@ contexts:
   strings:
     - match: '"'
       scope: punctuation.definition.string.begin.ts
-      push: dq-string
+      push: [dq-string, sql-check-dq]
     - match: '\x27'
       scope: punctuation.definition.string.begin.ts
-      push: sq-string
+      push: [sq-string, sql-check-sq]
     - match: '`'
       scope: string.template.ts punctuation.definition.string.begin.ts
-      push: template
+      push: [template, sql-check-bq]
 
   dq-string:
     - meta_scope: string.quoted.double.ts
@@ -148,40 +147,8 @@ contexts:
     - match: '\n'
       pop: true
 
-  jsx:
-    - match: '^(\s*)(<)(/?)([a-z][\w.:-]*|[A-Z][\w.:-]+)(?=[\s/>])'
-      captures:
-        2: punctuation.definition.tag.begin.ts
-        3: punctuation.definition.tag.begin.ts
-        4: entity.name.tag.ts
-      push: jsx-tag
-    - match: '(?:[=(,:?&|\[]|=>|\breturn)(\s*)(<)(/?)([a-z][\w.:-]*|[A-Z][\w.:-]+)(?=[\s/>])'
-      captures:
-        2: punctuation.definition.tag.begin.ts
-        3: punctuation.definition.tag.begin.ts
-        4: entity.name.tag.ts
-      push: jsx-tag
-    - match: '(</)([a-z][\w.:-]*|[A-Z][\w.:-]+)(>)'
-      captures:
-        1: punctuation.definition.tag.begin.ts
-        2: entity.name.tag.ts
-        3: punctuation.definition.tag.end.ts
-
-  jsx-tag:
-    - match: '/?>'
-      scope: punctuation.definition.tag.end.ts
-      pop: true
-    - match: '[A-Za-z_][\w:.-]*'
-      scope: entity.other.attribute-name.ts
-    - match: '"[^"]*"'
-      scope: string.quoted.double.ts
-    - match: '\x27[^\x27]*\x27'
-      scope: string.quoted.single.ts
-    - match: '\{'
-      push: braces
-    - include: comments
-    - match: '='
-      scope: keyword.operator.assignment.ts
+  # .ts has no JSX (`<T>x` is a type there): see tsx.sublime-syntax.
+  jsx: []
 
   numbers:
     - match: '(?<![\w$.])0[xX][\h_]+n?(?![\w$])'
@@ -293,3 +260,32 @@ contexts:
       scope: storage.type.function.arrow.ts
     - match: '\.\.\.|\?\?=?|\?\.(?!\d)|\*\*=?|&&=?|\|\|=?|>>>=?|>>=?|<<=?|[-+*/%&|^!<>=]=?=?|~|\?|:'
       scope: keyword.operator.ts
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-dq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-sq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?='')'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-bq:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?=`)'
+    - match: '(?=\S)'
+      pop: true

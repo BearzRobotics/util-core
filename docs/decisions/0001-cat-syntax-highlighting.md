@@ -112,3 +112,24 @@ accepted invalid YAML: it dropped the rest of a line after a stray quote, which
 had silently broken two rules in the built-in Elixir grammar. The cost is parse
 time: loading the 73 built-in grammars took about 13 ms against 2.5 ms
 (ReleaseSafe, parsing only, best of 15 on a busy machine).
+
+## Engine completed (2026-12-24)
+
+The maintainer asked for the highlighting gaps to be closed. The engine now
+follows https://www.sublimetext.com/docs/syntax.html for backreferences into
+pushed contexts, embed/escape, with_prototype, clear_scopes, extends and
+meta_prepend/meta_append (docs/compatibility/sublime-syntax.md). Choices:
+
+- UTF-8 matching only for lines that are valid UTF-8 and not ASCII, each
+  pattern compiled per mode on first use: ASCII input runs as before, and bytes
+  that are not UTF-8 are still read.
+- A pattern with captured text is compiled once per distinct text and kept in
+  a cache of 256, so a file cannot make the cache grow.
+- branch_point/fail is not implemented: it rewinds up to 128 lines of output,
+  against the one-line-at-a-time design. Alternative if a wanted grammar needs
+  it: hold a window of lines in the view and re-run them.
+- Built-in TSX is a grammar that `extends` TypeScript, so `.ts` has no JSX.
+
+The "Open:" note above that UTF-8 matching is not implemented and that the
+grammar set needs a license audit is superseded (regex-zig has UTF-8 mode; the
+built-in grammars are original).

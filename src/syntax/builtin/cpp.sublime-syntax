@@ -114,24 +114,16 @@ contexts:
       scope: punctuation.definition.string.begin.cpp
       push: char
 
+  # The closer repeats the delimiter between the quote and the parenthesis.
   raw-string-delim:
     - meta_scope: string.quoted.other.raw.cpp
-    - match: '\('
+    - match: '([^()\\\s"]{0,16})\('
       scope: punctuation.definition.string.begin.cpp
-      set: raw-string-plain
-    - match: '[^()\\\s"]{1,16}\('
-      scope: punctuation.definition.string.begin.cpp
-      set: raw-string-delimited
+      set: raw-string-body
 
-  raw-string-plain:
+  raw-string-body:
     - meta_scope: string.quoted.other.raw.cpp
-    - match: '\)"'
-      scope: punctuation.definition.string.end.cpp
-      pop: true
-
-  raw-string-delimited:
-    - meta_scope: string.quoted.other.raw.cpp
-    - match: '\)[^()\\\s"]{1,16}"'
+    - match: '\)\1"'
       scope: punctuation.definition.string.end.cpp
       pop: true
 

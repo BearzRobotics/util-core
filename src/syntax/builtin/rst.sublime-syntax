@@ -95,9 +95,9 @@ contexts:
     - match: '``[^`\n]+``'
       scope: string.other.literal.rst
     - match: '(?<![\w*])\*\*[^\s*][^*\n]*\*\*(?![\w*])'
-      scope: keyword.other.strong.rst
+      scope: markup.bold.rst
     - match: '(?<![\w*])\*[^\s*][^*\n]*\*(?![\w*])'
-      scope: variable.parameter.emphasis.rst
+      scope: markup.italic.rst
     - match: '`[^`\n]+`__?(?![\w])'
       scope: entity.name.function.link.rst
     - match: '`[^`\n]+`(?:\\.)?'

@@ -20,12 +20,24 @@ contexts:
       scope: comment.line.number-sign.r
 
   strings:
-    - match: '[rR]"(-*)[\(\[\{]'
+    - match: '[rR]"(-*)\('
       scope: punctuation.definition.string.begin.r
-      push: raw-dq
-    - match: "[rR]'(-*)[\\(\\[\\{]"
+      push: raw-dq-paren
+    - match: '[rR]"(-*)\['
       scope: punctuation.definition.string.begin.r
-      push: raw-sq
+      push: raw-dq-bracket
+    - match: '[rR]"(-*)\{'
+      scope: punctuation.definition.string.begin.r
+      push: raw-dq-brace
+    - match: '[rR]''(-*)\('
+      scope: punctuation.definition.string.begin.r
+      push: raw-sq-paren
+    - match: '[rR]''(-*)\['
+      scope: punctuation.definition.string.begin.r
+      push: raw-sq-bracket
+    - match: '[rR]''(-*)\{'
+      scope: punctuation.definition.string.begin.r
+      push: raw-sq-brace
     - match: '"'
       scope: punctuation.definition.string.begin.r
       push: dq
@@ -35,14 +47,34 @@ contexts:
     - match: '`[^`\n]*`'
       scope: variable.parameter.r
 
-  raw-dq:
+  raw-dq-paren:
     - meta_scope: string.quoted.raw.r
-    - match: '[\)\]\}]-*"'
+    - match: '\)\1"'
       scope: punctuation.definition.string.end.r
       pop: true
-  raw-sq:
+  raw-dq-bracket:
     - meta_scope: string.quoted.raw.r
-    - match: "[\\)\\]\\}]-*'"
+    - match: '\]\1"'
+      scope: punctuation.definition.string.end.r
+      pop: true
+  raw-dq-brace:
+    - meta_scope: string.quoted.raw.r
+    - match: '\}\1"'
+      scope: punctuation.definition.string.end.r
+      pop: true
+  raw-sq-paren:
+    - meta_scope: string.quoted.raw.r
+    - match: '\)\1'''
+      scope: punctuation.definition.string.end.r
+      pop: true
+  raw-sq-bracket:
+    - meta_scope: string.quoted.raw.r
+    - match: '\]\1'''
+      scope: punctuation.definition.string.end.r
+      pop: true
+  raw-sq-brace:
+    - meta_scope: string.quoted.raw.r
+    - match: '\}\1'''
       scope: punctuation.definition.string.end.r
       pop: true
 

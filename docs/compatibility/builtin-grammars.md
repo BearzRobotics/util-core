@@ -1,10 +1,10 @@
 # Built-in syntax grammars for cat
 
-Status: 73 grammars, original work; unverified against any reference highlighter. Date: 2026-11-21
+Status: 74 grammars, original work; unverified against any reference highlighter. Date: 2026-12-24
 
 ## Provenance
 
-Every file in `src/syntax/builtin/` was written for util-core from knowledge of each language's syntax. No text was copied or adapted from bat, Sublime Text packages, TextMate bundles, syntect, GitHub linguist or any other grammar, so no license audit is needed (decision 0001). Each file carries the header `# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).` The files use the Sublime syntax format only; they run on our own engine (`src/syntax/`, sublime-syntax.md), so features the engine lacks (embedding, backreferences into pushed contexts, `extends`) are not used. The grammars are embedded at build time (`src/syntax/builtin.zig`) and loaded after the user's grammars.
+Every file in `src/syntax/builtin/` was written for util-core from knowledge of each language's syntax. No text was copied or adapted from bat, Sublime Text packages, TextMate bundles, syntect, GitHub linguist or any other grammar, so no license audit is needed (decision 0001). Each file carries the header `# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).` The files use the Sublime syntax format only and run on our own engine (`src/syntax/`, sublime-syntax.md). The grammars are embedded at build time (`src/syntax/builtin.zig`) and loaded after the user's grammars.
 
 ## Languages and detection
 
@@ -33,7 +33,8 @@ Every file in `src/syntax/builtin/` was written for util-core from knowledge of 
 | shell | sh bash zsh ksh dash ash bashrc bash_profile profile zshrc zshenv ... PKGBUILD APKBUILD ebuild | `sh`/`bash`/`zsh`/... shebang |
 | sql | sql ddl dml psql pgsql mysql sqlite hql | |
 | toml | toml Cargo.lock Pipfile poetry.lock | |
-| typescript | ts tsx mts cts | ts-node/deno/bun shebang |
+| tsx | tsx (TypeScript with JSX, by `extends`) | |
+| typescript | ts mts cts | ts-node/deno/bun shebang |
 | yaml | yaml yml clang-format clang-tidy yamllint | `%YAML` |
 | zig | zig zon | `zig` shebang |
 | conf | conf cfg sshd_config ssh_config sysctl fstab crontab hosts resolv exports limits nanorc htaccess wgetrc curlrc inputrc gemrc npmrc netrc pam rc rules motd | |
@@ -86,10 +87,25 @@ Every file in `src/syntax/builtin/` was written for util-core from knowledge of 
 
 `cat --list-languages` prints what is loaded.
 
+## Embedding and closers
+
+- HTML: `<script>` is JavaScript and `<style>` is CSS, up to the closing tag. Attribute values (`style=`, `on...=`) are strings.
+- Markdown: a fence naming a language we have (sh, c, c++, python, js, ts, tsx, json, yaml, toml, html, xml, css, rust, go, zig, java, ruby, sql, diff, lua, php, ini, dockerfile, make, cmake, c#, kotlin, swift, perl, powershell, nim, haskell, markdown and their common aliases) is highlighted as it; other fences are one code block. A fence closes only with the characters that opened it.
+- Closers must match their opener: shell, Ruby, Perl, PHP and HCL heredocs; C++, Rust, Swift, C#, Lua and R raw and long strings; YAML block scalars (by indentation).
+- SQL: a string in Python, JavaScript, TypeScript, Java, Go, Rust, PHP, Ruby or C# that begins like a statement (`SELECT ... FROM`, `INSERT INTO`, `UPDATE x SET`, `DELETE FROM`, `CREATE TABLE`, ...) is highlighted as SQL; a multi-line string may start it on a later line. Interpolation inside such a string (`${x}`) is not highlighted, and Python f-strings are left alone.
+
 ## Known limitations (all grammars)
 
-- No embedding: no JavaScript or CSS inside HTML, no code inside Markdown fences, no SQL in strings.
-- The engine cannot refer back to what opened a context, so closers that must match their opener are approximated: shell heredocs recognise about 25 common delimiter words (EOF, END, EOT, SQL, USAGE, ...) by name and otherwise end at any bare word line; Ruby heredocs end at an upper-case word line; C++ raw strings end at the first `)delim"`; YAML block scalars use one context per indent level (generated, 0 to 17 spaces).
-- Highlighting is a heuristic: JavaScript/TypeScript regex literals are recognised after operators, `(`, `,`, `[` and keywords only; TypeScript generics and JSX can be confused in rare cases; user type names are not told from variables in several languages.
-- Theme: the 16-colour theme has no bold or italic, so Markdown bold and italic use colours (`storage.modifier`, `variable.parameter`).
-- Speed (debug-free ReleaseSafe estimates by the grammar authors, probe tool): most grammars 0.2 to 0.7 s for 400 KB; SQL, CSS, Markdown, JSON and the C++ headers are the slowest (1 to 2 s for 1 to 2 MB). Lines over 1 MiB are not highlighted. Startup parses all grammars of a highlighted run; see the measurement in cat.md.
+Highlighting reads one line at a time and knows no types, so these stay approximations:
+
+- A JavaScript or TypeScript regex literal is recognised after operators, `(`, `,`, `[` and keywords only; `if (a) /x/.test(s)` reads as division.
+- In `.tsx`, `<T>(` opens an element (as TypeScript itself reads it); write `<T,>(`. `.ts` has no JSX.
+- User type names are told from variables by capitalisation where the language's convention allows it; in Go, C and others it does not.
+- A heredoc body starts on the line after the one that opens it; two on one line are read last first.
+- An SQL guess can be wrong for prose that begins like a statement.
+
+## Themes and speed
+
+Markdown, AsciiDoc and reStructuredText bold and italic, and headings, use the terminal's bold and italic (`markup.*` rules of every built-in theme).
+
+Measured 2026-12-24 (ReleaseSafe, one thread, a loaded 12-thread machine): files of 0.4 to 1 MB in Zig, Python, shell, C++, HTML, YAML and Markdown take 0.05 to 0.4 s with 13 to 16 MB max RSS; a one-line file takes 0.02 to 0.05 s, which is mostly parsing the 74 grammars (done in every highlighted run; there is no cache). Lines over 1 MiB are not highlighted.

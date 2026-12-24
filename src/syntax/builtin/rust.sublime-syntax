@@ -78,21 +78,12 @@ contexts:
   strings:
     - match: '\br#(?!["#])(?={{ident}})'
       scope: keyword.other.raw-identifier.rust
-    - match: '\b(?:b|c)?r"'
+    - match: '\b(?:b|c)?r(#*)"'
       scope: punctuation.definition.string.begin.rust
-      push: raw-string-0
-    - match: '\b(?:b|c)?r#"'
-      scope: punctuation.definition.string.begin.rust
-      push: raw-string-1
-    - match: '\b(?:b|c)?r##"'
-      scope: punctuation.definition.string.begin.rust
-      push: raw-string-2
-    - match: '\b(?:b|c)?r###+"'
-      scope: punctuation.definition.string.begin.rust
-      push: raw-string-3
+      push: [raw-string, sql-check-any]
     - match: '\b[bc]"|"'
       scope: punctuation.definition.string.begin.rust
-      push: dq-string
+      push: [dq-string, sql-check-dq]
     - match: '\bb(\x27)(\\(?:x\h{2}|[^\n]))(\x27)'
       captures:
         1: punctuation.definition.string.begin.rust
@@ -108,27 +99,9 @@ contexts:
     - match: '\x27[^\\\n\x27]\x27'
       scope: string.quoted.single.rust
 
-  raw-string-0:
+  raw-string:
     - meta_scope: string.quoted.double.raw.rust
-    - match: '"'
-      scope: punctuation.definition.string.end.rust
-      pop: true
-
-  raw-string-1:
-    - meta_scope: string.quoted.double.raw.rust
-    - match: '"#'
-      scope: punctuation.definition.string.end.rust
-      pop: true
-
-  raw-string-2:
-    - meta_scope: string.quoted.double.raw.rust
-    - match: '"##'
-      scope: punctuation.definition.string.end.rust
-      pop: true
-
-  raw-string-3:
-    - meta_scope: string.quoted.double.raw.rust
-    - match: '"###+'
+    - match: '"\1'
       scope: punctuation.definition.string.end.rust
       pop: true
 
@@ -233,3 +206,23 @@ contexts:
       scope: punctuation.accessor.rust
     - match: '=>|->|\.\.\.|\.\.=?|&&|\|\||<<=?|>>=?|[-+*/%^&|!<>=]=?|\?|@'
       scope: keyword.operator.rust
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-dq:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S)'
+      pop: true
+  sql-check-any:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?=")'
+    - match: '(?=\S)'
+      pop: true

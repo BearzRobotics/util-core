@@ -13,8 +13,14 @@ contexts:
     - match: '^%[A-Za-z]+'
       scope: keyword.other.directive.yaml
       push: directive-line
-    - match: '^(?=.*[|>][-+0-9]*\s*(?:#.*)?$)'
-      push: block-scalar-dispatch
+    # A block scalar ends at the first line indented no more than the key (or,
+    # after "- ", the key's column) that introduced it.
+    - match: '^( *)(-)( +)(?=(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
+      captures:
+        2: punctuation.definition.block.sequence.item.yaml
+      push: [block-body-item, block-header]
+    - match: '^( *)(?=(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
+      push: [block-body, block-header]
     - include: main-rest
 
   main-rest:
@@ -95,46 +101,6 @@ contexts:
       scope: string.unquoted.plain.out.yaml
     - match: '\s+'
 
-  block-scalar-dispatch:
-    - match: '^(?= {0}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-0, block-header]
-    - match: '^(?= {1}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-1, block-header]
-    - match: '^(?= {2}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-2, block-header]
-    - match: '^(?= {3}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-3, block-header]
-    - match: '^(?= {4}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-4, block-header]
-    - match: '^(?= {5}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-5, block-header]
-    - match: '^(?= {6}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-6, block-header]
-    - match: '^(?= {7}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-7, block-header]
-    - match: '^(?= {8}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-8, block-header]
-    - match: '^(?= {9}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-9, block-header]
-    - match: '^(?= {10}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-10, block-header]
-    - match: '^(?= {11}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-11, block-header]
-    - match: '^(?= {12}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-12, block-header]
-    - match: '^(?= {13}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-13, block-header]
-    - match: '^(?= {14}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-14, block-header]
-    - match: '^(?= {15}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-15, block-header]
-    - match: '^(?= {16}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-16, block-header]
-    - match: '^(?= {17,}(?! )(?:-\s+)*(?:(?:\"[^\"]*\"|''[^'']*''|[^\s#''\"\[\]{}][^#\n]*?)\s*:\s+)?(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:#.*)?$)'
-      set: [block-body-17, block-header]
-    - match: '(?=.|$)'
-      set: plain-line
-
   block-header:
     - match: '$'
       pop: true
@@ -155,110 +121,14 @@ contexts:
         3: entity.name.tag.yaml
         5: punctuation.separator.key-value.yaml
 
-  block-body-0:
-    - match: '^(?! {1}|[ \t]*$)'
+  block-body:
+    - match: '^(?!\1 |[ \t]*$)'
       pop: true
     - match: '.+'
       scope: string.unquoted.block.yaml
 
-  block-body-1:
-    - match: '^(?! {2}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-2:
-    - match: '^(?! {3}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-3:
-    - match: '^(?! {4}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-4:
-    - match: '^(?! {5}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-5:
-    - match: '^(?! {6}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-6:
-    - match: '^(?! {7}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-7:
-    - match: '^(?! {8}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-8:
-    - match: '^(?! {9}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-9:
-    - match: '^(?! {10}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-10:
-    - match: '^(?! {11}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-11:
-    - match: '^(?! {12}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-12:
-    - match: '^(?! {13}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-13:
-    - match: '^(?! {14}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-14:
-    - match: '^(?! {15}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-15:
-    - match: '^(?! {16}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-16:
-    - match: '^(?! {17}|[ \t]*$)'
-      pop: true
-    - match: '.+'
-      scope: string.unquoted.block.yaml
-
-  block-body-17:
-    - match: '^(?! {18,}|[ \t]*$)'
+  block-body-item:
+    - match: '^(?!\1 \3 |[ \t]*$)'
       pop: true
     - match: '.+'
       scope: string.unquoted.block.yaml

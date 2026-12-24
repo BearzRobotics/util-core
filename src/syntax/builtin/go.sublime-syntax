@@ -19,10 +19,10 @@ contexts:
       push: block-comment
     - match: '"'
       scope: punctuation.definition.string.begin.go
-      push: string
+      push: [string, sql-check-dq]
     - match: '`'
       scope: punctuation.definition.string.begin.go
-      push: raw-string
+      push: [raw-string, sql-check-bq]
     - match: "'(?:[^'\\\\]|\\\\(?:[abfnrtv\\\\'\"]|[0-7]{3}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}))'"
       scope: string.quoted.single.go
     - match: '\b(package)\s+({{ident}})'
@@ -89,4 +89,24 @@ contexts:
       scope: constant.other.placeholder.go
     - match: '`'
       scope: punctuation.definition.string.end.go
+      pop: true
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-dq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-bq:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?=`)'
+    - match: '(?=\S)'
       pop: true

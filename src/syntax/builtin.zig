@@ -75,6 +75,7 @@ pub const grammars = [_]Entry{
     .{ .file = "swift.sublime-syntax", .text = @embedFile("builtin/swift.sublime-syntax") },
     .{ .file = "tcl.sublime-syntax", .text = @embedFile("builtin/tcl.sublime-syntax") },
     .{ .file = "toml.sublime-syntax", .text = @embedFile("builtin/toml.sublime-syntax") },
+    .{ .file = "tsx.sublime-syntax", .text = @embedFile("builtin/tsx.sublime-syntax") },
     .{ .file = "typescript.sublime-syntax", .text = @embedFile("builtin/typescript.sublime-syntax") },
     .{ .file = "vb.sublime-syntax", .text = @embedFile("builtin/vb.sublime-syntax") },
     .{ .file = "verilog.sublime-syntax", .text = @embedFile("builtin/verilog.sublime-syntax") },

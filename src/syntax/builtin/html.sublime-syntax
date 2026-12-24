@@ -127,7 +127,7 @@ contexts:
       pop: true
     - include: entities
 
-  # Bodies of <script> and <style> are left unhighlighted (no embedding).
+  # Bodies of <script> and <style>, up to the closing tag.
   script-body:
     - match: '(?i)(</)(script)(\s*>)'
       captures:
@@ -135,6 +135,10 @@ contexts:
         2: entity.name.tag.script.html
         3: punctuation.definition.tag.end.html
       pop: true
+    - match: '(?=[\s\S])'
+      embed: scope:source.js
+      embed_scope: meta.embedded.script.html
+      escape: '(?i)(?=</script(?:[\s/>]|$))'
 
   style-body:
     - match: '(?i)(</)(style)(\s*>)'
@@ -143,3 +147,7 @@ contexts:
         2: entity.name.tag.style.html
         3: punctuation.definition.tag.end.html
       pop: true
+    - match: '(?=[\s\S])'
+      embed: scope:source.css
+      embed_scope: meta.embedded.style.html
+      escape: '(?i)(?=</style(?:[\s/>]|$))'

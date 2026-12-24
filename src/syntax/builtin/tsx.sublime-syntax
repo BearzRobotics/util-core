@@ -1,0 +1,45 @@
+%YAML 1.2
+---
+# Original grammar written for util-core (LGPL-2.1-or-later WITH Simple-Library-Usage-exception).
+# TypeScript with JSX. As in TypeScript, `<T>(` opens an element here; a
+# generic arrow function is written `<T,>(` or `<T extends X>(`.
+name: TSX
+scope: source.tsx
+extends: Packages/TypeScript/typescript.sublime-syntax
+file_extensions: [tsx]
+
+contexts:
+  jsx:
+    - match: '^(\s*)(<)(/?)([a-z][\w.:-]*|[A-Z][\w.:-]*)(?=[\s/>])(?!\s+extends\b)'
+      captures:
+        2: punctuation.definition.tag.begin.ts
+        3: punctuation.definition.tag.begin.ts
+        4: entity.name.tag.ts
+      push: jsx-tag
+    - match: '(?:[=(,:?&|\[]|=>|\breturn)(\s*)(<)(/?)([a-z][\w.:-]*|[A-Z][\w.:-]*)(?=[\s/>])(?!\s+extends\b)'
+      captures:
+        2: punctuation.definition.tag.begin.ts
+        3: punctuation.definition.tag.begin.ts
+        4: entity.name.tag.ts
+      push: jsx-tag
+    - match: '(</)([A-Za-z][\w.:-]*)(>)'
+      captures:
+        1: punctuation.definition.tag.begin.ts
+        2: entity.name.tag.ts
+        3: punctuation.definition.tag.end.ts
+
+  jsx-tag:
+    - match: '/?>'
+      scope: punctuation.definition.tag.end.ts
+      pop: true
+    - match: '[A-Za-z_][\w:.-]*'
+      scope: entity.other.attribute-name.ts
+    - match: '"[^"]*"'
+      scope: string.quoted.double.ts
+    - match: '\x27[^\x27]*\x27'
+      scope: string.quoted.single.ts
+    - match: '\{'
+      push: braces
+    - include: comments
+    - match: '='
+      scope: keyword.operator.assignment.ts

@@ -34,9 +34,19 @@ contexts:
       pop: true
 
   triple:
+    - match: '(#+)("""|")'
+      scope: punctuation.definition.string.begin.swift
+      push: hash-body
     - match: '"""'
       scope: punctuation.definition.string.begin.swift
       push: triple-body
+
+  # #"..."#: closed by the same quotes and number of signs.
+  hash-body:
+    - meta_scope: string.quoted.other.raw.swift
+    - match: '\2\1'
+      scope: punctuation.definition.string.end.swift
+      pop: true
 
   triple-body:
     - meta_scope: string.quoted.triple.swift

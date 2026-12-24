@@ -35,13 +35,13 @@ contexts:
       pop: true
 
   triple:
-    - match: '"""'
+    - match: '\$*("{3,})'
       scope: punctuation.definition.string.begin.csharp
       push: triple-body
 
   triple-body:
     - meta_scope: string.quoted.triple.csharp
-    - match: '"""'
+    - match: '\1'
       scope: punctuation.definition.string.end.csharp
       pop: true
     - include: interp
@@ -50,7 +50,7 @@ contexts:
   verbatim:
     - match: '[$@]*@[$@]*"'
       scope: punctuation.definition.string.begin.csharp
-      push: verbatim-body
+      push: [verbatim-body, sql-check-any]
 
   verbatim-body:
     - meta_scope: string.quoted.verbatim.csharp
@@ -63,7 +63,7 @@ contexts:
   strings:
     - match: '\$?"'
       scope: punctuation.definition.string.begin.csharp
-      push: string-body
+      push: [string-body, sql-check-dq]
     - match: "'(?=(?:[^'\\\\\\n]|\\\\.[A-Za-z0-9{}]*)')"
       scope: punctuation.definition.string.begin.csharp
       push: char-body
@@ -150,3 +150,23 @@ contexts:
       scope: keyword.operator.arrow.csharp
     - match: '[-+*/%&|^~!<>=?:]+'
       scope: keyword.operator.csharp
+
+  # A string that begins like an SQL statement is highlighted as SQL.
+  sql-check-dq:
+    - match: '[ \t]+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?<!\\)(?=")'
+    - match: '(?=\S|$)'
+      pop: true
+  sql-check-any:
+    - match: '\s+'
+    - match: '(?=(?:SELECT\s+(?:[^\n]*?\bFROM\b|\*|[^\n]*,\s*$)|SELECT\s*$|select\s+[^\n]*?\bfrom\b|INSERT\s+INTO\b|insert\s+into\b|UPDATE\s+[\w.]+\s+SET\b|DELETE\s+FROM\b|delete\s+from\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER|FUNCTION)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX|VIEW)\b|WITH\s+\w+\s+AS\s*\())'
+      pop: true
+      embed: scope:source.sql
+      embed_scope: meta.embedded.sql string.quoted.other.sql
+      escape: '(?=")'
+    - match: '(?=\S)'
+      pop: true
