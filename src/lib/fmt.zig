@@ -115,8 +115,15 @@ const Fmt = struct {
     prefix_lead_space: i64 = 0,
     prefix_length: i64 = 0,
     // state
+    // The input being formatted, read as it is needed so that a stream, even
+    // an endless one, is written as it arrives.
+    io: Io = undefined,
+    file: Io.File = undefined,
+    chunk: [65536]u8 = undefined,
     data: []const u8 = "",
     pos: usize = 0,
+    at_eof: bool = false,
+    read_error: ?anyerror = null,
     in_column: i64 = 0,
     out_column: i64 = 0,
     parabuf: [max_chars]u8 = undefined,
@@ -132,7 +139,20 @@ const Fmt = struct {
     last_line_length: i64 = 0,
 
     fn getc(f: *Fmt) i32 {
-        if (f.pos >= f.data.len) return eof;
+        if (f.pos >= f.data.len) {
+            // Once the output has failed there is no point in going on.
+            if (f.at_eof or f.out.failed) return eof;
+            const n = common.readChunk(f.io, f.file, &f.chunk) catch |e| blk: {
+                f.read_error = e;
+                break :blk 0;
+            };
+            if (n == 0) {
+                f.at_eof = true;
+                return eof;
+            }
+            f.data = f.chunk[0..n];
+            f.pos = 0;
+        }
         const c = f.data[f.pos];
         f.pos += 1;
         return c;
@@ -156,9 +176,13 @@ const Fmt = struct {
         f.prefix_length = @intCast(e);
     }
 
-    fn run(f: *Fmt, data: []const u8) void {
-        f.data = data;
+    fn run(f: *Fmt, io: Io, file: Io.File) void {
+        f.io = io;
+        f.file = file;
+        f.data = "";
         f.pos = 0;
+        f.at_eof = false;
+        f.read_error = null;
         f.tabs = false;
         f.other_indent = 0;
         f.next_char = f.getPrefix();
@@ -329,10 +353,11 @@ const Fmt = struct {
         const first = text[0];
         var last_i: usize = text.len - 1;
         const fin = text[last_i];
-        w.paren = std.mem.indexOfScalar(u8, "(['`\"", first) != null;
+        // GNU looks these up with strchr, which also finds NUL.
+        w.paren = std.mem.indexOfScalar(u8, "(['`\"\x00", first) != null;
         w.punct = std.ascii.isPrint(fin) and !std.ascii.isAlphanumeric(fin) and fin != ' ';
-        while (last_i > 0 and std.mem.indexOfScalar(u8, ")]'\"", text[last_i]) != null) last_i -= 1;
-        w.period = std.mem.indexOfScalar(u8, ".?!", text[last_i]) != null;
+        while (last_i > 0 and std.mem.indexOfScalar(u8, ")]'\"\x00", text[last_i]) != null) last_i -= 1;
+        w.period = std.mem.indexOfScalar(u8, ".?!\x00", text[last_i]) != null;
     }
 
     fn flushParagraph(f: *Fmt) void {
@@ -497,24 +522,12 @@ pub fn run(env: Env, opts: Options, inputs: []const Input, out_w: *Io.Writer, ob
             continue;
         };
         defer opened.close(env.io);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(gpa);
-        var chunk: [65536]u8 = undefined;
-        var failed = false;
-        while (true) {
-            const n = common.readChunk(env.io, opened.file, &chunk) catch |e| {
-                obs.emit(.{ .read_failed = .{ .name = name, .err = e } });
-                failed = true;
-                break;
-            };
-            if (n == 0) break;
-            try buf.appendSlice(gpa, chunk[0..n]);
-        }
-        if (failed) {
+        f.run(env.io, opened.file);
+        if (f.read_error) |e| {
+            obs.emit(.{ .read_failed = .{ .name = name, .err = e } });
             result.failed = true;
-            continue;
         }
-        f.run(buf.items);
+        if (f.out.failed) break;
     }
     f.out.flush();
     if (f.out.failed) return error.WriteFailed;

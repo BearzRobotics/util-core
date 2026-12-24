@@ -111,7 +111,11 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: fmt.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .open_failed => |e| cli.warn(ctx.*, "cannot open {f} for reading: {s}", .{ cli.quoteA(e.name), cli.errText(e.err) }),
-        .read_failed => |e| cli.warn(ctx.*, "{f}: {s}", .{ cli.quote(e.name), cli.errText(e.err) }),
+        // GNU opens a directory and fails at its first read, naming no file.
+        .open_failed => |e| if (e.err == error.IsDir)
+            cli.warn(ctx.*, "read error", .{})
+        else
+            cli.warn(ctx.*, "cannot open {f} for reading: {s}", .{ cli.quoteNameA(ctx.*, e.name), cli.errText(e.err) }),
+        .read_failed => cli.warn(ctx.*, "read error", .{}),
     }
 }
