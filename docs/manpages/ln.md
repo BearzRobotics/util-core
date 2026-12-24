@@ -33,7 +33,7 @@ TARGET is the existing thing (or, for **-s**, the text stored in the link); LINK
 : Remove an existing destination before linking. Does nothing about directories, and refuses (`are the same file`) if removal would destroy the only name of the data.
 
 -i, --interactive
-: Ask `ln: replace 'DEST'? ` on standard error before removing an existing destination; first character `y` or `Y` means yes, anything else (or end of input) means no and the file is left, and the final status is 1. **-i** and **-f** together ask. With **-i** and no backup, an existing destination that is the same file as the source is refused ("same file", status 1) instead of asked about.
+: Ask `ln: replace 'DEST'? ` on standard error before removing an existing destination; first character `y` or `Y` means yes, anything else (or end of input) means no and the file is left, and the final status is 1. Of **-i** and **-f** the last one counts. With **-i** and no backup, an existing destination that is the same file as the source is refused ("same file", status 1) instead of asked about.
 
 -b, --backup[=CONTROL]
 : Rename an existing destination to a backup instead of failing (and instead of **-f** deleting it). **-b** takes no argument. CONTROL values: **none**/**off**, **simple**/**never** (`NAME~`), **existing**/**nil** (numbered if numbered backups exist, else simple), **numbered**/**t** (`NAME.~N~`, one more than the highest). Default control from `$VERSION_CONTROL`, else **existing**. Invalid words fail with "invalid argument ... for 'backup type'". A backup is enough to replace the destination: **-b** alone moves the old file to its backup name and makes the link (no **-f** needed).
@@ -60,7 +60,7 @@ TARGET is the existing thing (or, for **-s**, the text stored in the link); LINK
 : Print each link made on standard output, in GNU's wording: `'LINK' => 'TARGET'` for hard links, `'LINK' -> 'TARGET'` for symbolic links, and with a backup `'LINK~' ~ 'LINK' -> 'TARGET'`.
 
 -d, -F, --directory
-: Accepted and ignored (hard-linking directories is never attempted).
+: Try to hard link a directory instead of refusing it beforehand. Linux does not allow it, not even to the superuser.
 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. The names are the sources: give the destination with `-t DIRECTORY`. Nothing is read as JSON without this option. Not in GNU. A `path` containing U+FFFD with no `path_bytes` is refused.
@@ -70,7 +70,7 @@ TARGET is the existing thing (or, for **-s**, the text stored in the link); LINK
 
 # OPERANDS AND SPECIAL VALUES
 
-With one operand, the link is created in the current directory under the target's basename: `ln /usr/share/x/file` makes `./file`; if that is the same name already there you get `failed to create hard link './a': File exists`. A hard link to a directory fails with `d: hard link not allowed for directory`. A hard link whose target does not exist fails with `failed to access 'nope': No such file or directory`. A dangling symbolic link is fine. `ln -s '' name` fails (empty target). `-` is just a file name.
+With one operand, the link is created in the current directory under the target's basename: `ln /usr/share/x/file` makes `./file`; if that is the same name already there you get `failed to create hard link './a': File exists`. A hard link to a directory fails with `d: hard link not allowed for directory`; with **-d** it is attempted, and the system refuses it. A hard link whose target does not exist fails with `failed to access 'nope': No such file or directory`. A dangling symbolic link is fine. `ln -s '' name` fails (empty target). `-` is just a file name.
 
 # INPUT, OUTPUT AND STREAMS
 
@@ -150,7 +150,7 @@ Link files named in JSON records into a directory (needs -t):
 `ln: failed to access 'nope': No such file or directory`
 : A hard link needs an existing TARGET. For a symbolic link to a path that does not exist (yet), use **-s**.
 
-`ln: d: hard link not allowed for directory`
+`ln: d: hard link not allowed for directory`, or with **-d** `failed to create hard link 'x' => 'd': Operation not permitted`
 : Hard links to directories are not possible; use **-s**.
 
 `ln: failed to create hard link 'x' => 'y': Invalid cross-device link`

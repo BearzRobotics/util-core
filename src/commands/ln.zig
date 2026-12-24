@@ -23,6 +23,7 @@ const Config = struct {
     relative: bool = false,
     verbose: bool = false,
     no_target_dir: bool = false,
+    directory: bool = false, // -d, -F
     backup: Backup = .none,
     target_dir: ?[]const u8 = null,
 };
@@ -75,9 +76,15 @@ pub fn main(ctx: cli.Context) u8 {
                     backup_requested = true;
                     backup_arg = value;
                 },
-                1 => {},
-                2 => cfg.force = true,
-                3 => cfg.interactive = true,
+                1 => cfg.directory = true,
+                2 => {
+                    cfg.force = true;
+                    cfg.interactive = false;
+                },
+                3 => {
+                    cfg.interactive = true;
+                    cfg.force = false;
+                },
                 4 => cfg.logical = true,
                 5 => cfg.no_deref = true,
                 6 => cfg.logical = false,
@@ -88,7 +95,7 @@ pub fn main(ctx: cli.Context) u8 {
                     backup_requested = true;
                     suffix_arg = value;
                 },
-                10 => cfg.target_dir = value,
+                10 => if (!setTargetDir(ctx, &cfg, value.?)) return 1,
                 11 => cfg.no_target_dir = true,
                 12 => cfg.verbose = true,
                 13 => return help(ctx),
@@ -99,9 +106,15 @@ pub fn main(ctx: cli.Context) u8 {
         var j: usize = 1;
         while (j < a.len) : (j += 1) switch (a[j]) {
             'b' => backup_requested = true,
-            'd', 'F' => {},
-            'f' => cfg.force = true,
-            'i' => cfg.interactive = true,
+            'd', 'F' => cfg.directory = true,
+            'f' => {
+                cfg.force = true;
+                cfg.interactive = false;
+            },
+            'i' => {
+                cfg.interactive = true;
+                cfg.force = false;
+            },
             'L' => cfg.logical = true,
             'n' => cfg.no_deref = true,
             'P' => cfg.logical = false,
@@ -122,7 +135,7 @@ pub fn main(ctx: cli.Context) u8 {
                 if (a[j] == 'S') {
                     backup_requested = true;
                     suffix_arg = value;
-                } else cfg.target_dir = value;
+                } else if (!setTargetDir(ctx, &cfg, value)) return 1;
                 break;
             },
             else => {
@@ -151,12 +164,6 @@ pub fn main(ctx: cli.Context) u8 {
     var dest_dir: ?[]const u8 = null;
     var sources: []const []const u8 = files.items;
     if (cfg.target_dir) |d| {
-        if (!isDir(ctx, d, true)) {
-            if (Io.Dir.cwd().statFile(ctx.io, d, .{})) |_| {
-                cli.warn(ctx, "target {f} is not a directory", .{cli.quoteA(d)});
-            } else |e| cli.warn(ctx, "failed to access {f}: {s}", .{ cli.quoteA(d), cli.errText(e) });
-            return 1;
-        }
         dest_dir = d;
     } else if (cfg.no_target_dir) {
         if (n == 1) {
@@ -188,6 +195,7 @@ pub fn main(ctx: cli.Context) u8 {
         .force = cfg.force,
         .interactive = cfg.interactive,
         .logical = cfg.logical,
+        .directory = cfg.directory,
         .relative = cfg.relative,
         .verbose = cfg.verbose,
         .backup = cfg.backup,
@@ -197,6 +205,22 @@ pub fn main(ctx: cli.Context) u8 {
     const srcs: []const []const u8 = if (dest_dir != null) sources else files.items[0..1];
     const ok = ln.run(env, options, srcs, target, .{ .context = @constCast(&ctx), .func = report }, .{ .context = @constCast(&ctx), .func = confirm }) catch return 1;
     return if (ok) 0 else 1;
+}
+
+/// -t: the directory is examined as soon as it is named, as GNU does.
+fn setTargetDir(ctx: cli.Context, cfg: *Config, d: []const u8) bool {
+    if (cfg.target_dir != null) {
+        cli.warn(ctx, "multiple target directories specified", .{});
+        return false;
+    }
+    if (!isDir(ctx, d, true)) {
+        if (Io.Dir.cwd().statFile(ctx.io, d, .{})) |_| {
+            cli.warn(ctx, "target {f} is not a directory", .{cli.quoteA(d)});
+        } else |e| cli.warn(ctx, "failed to access {f}: {s}", .{ cli.quoteA(d), cli.errText(e) });
+        return false;
+    }
+    cfg.target_dir = d;
+    return true;
 }
 
 /// Word one library event the way GNU ln does.

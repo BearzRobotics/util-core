@@ -9,7 +9,7 @@ GNU coreutils 9.7 (`/usr/bin/ln --version` on the development machine, installed
 ## Supported options
 
 - `-s, --symbolic`: Symbolic links.
-- `-f, --force`: Replace existing destinations.
+- `-f, --force`: Replace existing destinations. Of -f and -i the last one counts.
 - `-i, --interactive`: Prompt (reads y/n from standard input).
 - `-b, --backup[=CONTROL]`: Back up replaced files (`none`, `simple`, `numbered`, `existing` and their aliases); `-S SUFFIX` (which also turns backups on) and `SIMPLE_BACKUP_SUFFIX` set the simple suffix; one that is empty or contains `/` means `~`. Backups are named as by cp, mv and install: `existing` is numbered when any numbered backup exists, and `numbered` takes the highest number plus one.
 - `-L, -P`: Hard links follow / do not follow symbolic-link sources.
@@ -17,7 +17,7 @@ GNU coreutils 9.7 (`/usr/bin/ln --version` on the development machine, installed
 - `-r, --relative`: With -s, make the link relative to its own directory.
 - `-t DIR, -T`: Target directory / treat the destination as a normal file.
 - `-v, --verbose`: Print each link as GNU does (`'dest' => 'src'`, `->` for symbolic ones, `'backup~' ~ 'dest' => 'src'` with backups).
-- `-d, -F`: Ignored.
+- `-d, -F`: Try to hard link a directory (the system refuses).
 - `--help, --version`: Print help or version and exit.
 
 ## Supported behaviour

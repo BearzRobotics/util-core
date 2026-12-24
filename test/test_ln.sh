@@ -205,4 +205,15 @@ for answers in 'n\ny\n' 'y\nn\n' 'nnnnnnnn\ny\n' 'yes\nyes\n' 'n' ''; do
     else FAIL=$((FAIL + 1)); echo "FAIL -i answers '$answers'"; printf '     GNU : %s\n     OURS: %s\n' "$got_gnu" "$got_ours"; fi
 done
 
+printf "\n[ Issue #8: -i and -f, -t, -d ]\n"
+S8='echo x > f; echo y > g; mkdir d sub'
+run_tree "-i -f does not ask"           "$S8" -i -f f g
+TREE_STDIN=/dev/null run_tree "-f -i asks" "$S8" -f -i f g
+run_tree "-t missing, no operand"       "$S8" -t nope
+run_tree "-t file, no operand"          "$S8" -t f
+run_tree "-t twice"                     "$S8" -t d -t d f
+run_tree "-d directory"                 "$S8" -d sub g2
+run_tree "-F directory"                 "$S8" -F sub g2
+run_tree "-df directory over a file"    "$S8" -df sub g
+
 print_summary

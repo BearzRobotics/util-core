@@ -30,6 +30,8 @@ pub const Options = struct {
     verbose: bool = false,
     backup: Backup = .none,
     suffix: []const u8 = "~",
+    /// -d: try to hard link a directory and let the system refuse it.
+    directory: bool = false,
 };
 
 /// Where the links go.
@@ -106,7 +108,7 @@ pub fn link(env: Env, cfg: Options, src: []const u8, dest: []const u8, observer:
             observer.emit(.{ .cannot_access = .{ .path = src, .err = e } });
             return false;
         };
-        if (st.kind == .directory) {
+        if (st.kind == .directory and !cfg.directory) {
             observer.emit(.{ .directory_source = src });
             return false;
         }
