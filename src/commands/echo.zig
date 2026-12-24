@@ -13,13 +13,17 @@ const lib = @import("../lib/echo.zig");
 
 pub fn main(ctx: cli.Context) u8 {
     var args = ctx.args;
-    if (cli.soleArg(args, "--help")) {
+    // With POSIXLY_CORRECT, escapes are always interpreted and nothing is an
+    // option unless the first argument is exactly "-n" (as GNU).
+    const posix = cli.getenv(ctx, "POSIXLY_CORRECT") != null;
+    const options = !posix or (args.len > 0 and std.mem.eql(u8, args[0], "-n"));
+    if (options and cli.soleArg(args, "--help")) {
         return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1;
     }
-    if (cli.soleArg(args, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
+    if (options and cli.soleArg(args, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
 
     var opts: lib.Options = .{};
-    while (args.len > 0 and isOptionGroup(args[0])) : (args = args[1..]) {
+    while (options and args.len > 0 and isOptionGroup(args[0])) : (args = args[1..]) {
         for (args[0][1..]) |c| switch (c) {
             'n' => opts.newline = false,
             'e' => opts.escapes = true,
@@ -27,6 +31,8 @@ pub fn main(ctx: cli.Context) u8 {
             else => unreachable,
         };
     }
+
+    if (posix) opts.escapes = true;
 
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);

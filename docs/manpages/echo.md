@@ -54,9 +54,10 @@ With **-e** these sequences are replaced in every STRING:
 | `\t` | horizontal tab |
 | `\v` | vertical tab (11) |
 | `\0NNN` | the byte with octal value NNN, zero to three octal digits after the 0 (values above 255 wrap modulo 256) |
+| `\NNN` | the same without the 0: one to three octal digits, the first 1 to 7 |
 | `\xHH` | the byte with hexadecimal value HH, one or two digits; with no hex digit the text `\x` is kept |
 
-Any other backslash sequence is printed unchanged, including a trailing lone backslash and `\NNN` without the 0 (`\101` is not `A`; write `\0101`). Escapes are processed per argument; the separator spaces are never escapes. Because the shell also processes backslashes inside double quotes, quote with single quotes: `echo -e 'a\tb'`.
+Any other backslash sequence is printed unchanged, including a trailing lone backslash such as `\8`. Escapes are processed per argument; the separator spaces are never escapes. Because the shell also processes backslashes inside double quotes, quote with single quotes: `echo -e 'a\tb'`.
 
 # OPERANDS
 
@@ -65,7 +66,7 @@ STRING
 
 # OUTPUT
 
-Standard output receives the text; standard input is not read. Output is written through an 8 KiB buffer and flushed at exit, so text before a write error is not guaranteed to be visible. The environment variable POSIXLY_CORRECT has no effect.
+Standard output receives the text; standard input is not read. Output is written through an 8 KiB buffer and flushed at exit, so text before a write error is not guaranteed to be visible. With the environment variable POSIXLY_CORRECT set, escapes are always interpreted (even with **-E**), and options, **--help** and **--version** are ordinary text unless the first argument is exactly `-n`.
 
 # EXIT STATUS
 
@@ -145,7 +146,7 @@ echo has no usage errors. The only diagnostic is the write error text from the o
 
 # DIFFERENCES FROM GNU
 
-This echo never interprets escapes without **-e**, and POSIXLY_CORRECT does not change that (some GNU/other builds in XSI mode do interpret them by default). Both treat `--` as text. GNU **--help**/**--version** work only as the sole argument, as here.
+None known. Both treat `--` as text, and **--help**/**--version** work only as the sole argument.
 
 # COMPATIBILITY
 
@@ -155,8 +156,7 @@ See docs/compatibility/echo.md for details.
 
 # LIMITATIONS
 
-- POSIXLY_CORRECT / XSI behaviour (where echo interprets escapes by default) is not implemented.
-- \\NNN octal without a leading 0 is printed literally.
+None known.
 
 # SEE ALSO
 

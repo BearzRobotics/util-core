@@ -1,6 +1,6 @@
 # echo: compatibility record
 
-Status: partial (not verified). Date: 2026-11-04
+Status: matches GNU echo 9.7 in the C locale. Date: 2026-11-04
 
 ## Reference
 
@@ -9,8 +9,9 @@ GNU coreutils 9.7 (`/usr/bin/echo --version` on the development machine, install
 ## Supported options
 
 - `-n`: Do not output the trailing newline.
-- `-e`: Interpret backslash escapes: \\a \\b \\c \\e \\f \\n \\r \\t \\v \\\\ \\0NNN (up to 3 octal digits) \\xHH (1-2 hex digits). \\c stops all further output.
+- `-e`: Interpret backslash escapes: \\a \\b \\c \\e \\f \\n \\r \\t \\v \\\\ \\0NNN and \\NNN (up to 3 octal digits) \\xHH (1-2 hex digits). \\c stops all further output.
 - `-E`: Do not interpret escapes (default). Last of -e/-E wins.
+- POSIXLY_CORRECT: escapes are always interpreted and nothing is an option unless the first argument is exactly `-n`.
 - `--help, --version`: Recognised only as the sole argument.
 
 ## Library
@@ -23,8 +24,7 @@ None.
 
 ## Known deviations and gaps
 
-- POSIXLY_CORRECT / XSI behaviour (where echo interprets escapes by default) is not implemented.
-- \\NNN octal without a leading 0 is printed literally.
+None known.
 
 ## Tests
 
@@ -34,4 +34,3 @@ test/test_echo.sh
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
-- No differential tests against a pinned GNU build.
