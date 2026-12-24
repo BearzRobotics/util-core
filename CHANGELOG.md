@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+Closes the differences from GNU listed in the issues (#1 to #10) and the
+compatibility records, and the syntax highlighting gaps of `cat`. Needs
+regex-zig 0.9.0.
+
+### Data safety
+
+- `rm -r` asks before descending into a write-protected directory and keeps what was declined; it deleted files GNU would keep (#3).
+- `find -delete` under `-L`/`-H` no longer removes a followed link to a directory (#6).
+- `diff --no-dereference` no longer reports a link and a file as equal (#7).
+- `od -N`/`-j` no longer consume more shared input than asked (#9).
+- `sed`: labels end at `}` and `#`, `\n` works in brackets, and several patterns that edited the wrong text are fixed (#4).
+
+### Commands
+
+- `grep -P` takes PCRE2 syntax as GNU does, rejects what GNU rejects, and takes one pattern (#2, #5).
+- `grep`: `-l`/`-L` override `-c`; directories, context after binary files, `-T`, `-i` with characters sharing a capital, and many diagnostics match GNU (#5).
+- `sed`: `--posix` turns GNU extensions off; escapes such as `\x2e` act as operators; `$`, `a\`, `0r` and error messages match GNU (#4).
+- `printf`: numbered arguments, `\u`, `0b` numbers, range errors, `%I`, `%q` (#10).
+- `tail` and `uniq` take `+N`; `tail` follows FIFOs; `fmt` writes as it reads instead of loading all input (#9).
+- `od` takes the traditional options and size suffixes; `cksum -b/-t`; `sort -y`, and `-g` compares in long double (#9).
+- `cat` refuses to copy a file onto itself and takes abbreviated long options.
+- `less`: `&`, tags, `v`, `!`, `#`, `|`, lesskey, `LESSOPEN`/`LESSCLOSE`, `LESSSECURE`, more long options, wide characters.
+- `tree`: `--compress`, `--condense`, `--hyperlink`, `--acl`, `--opt-toggle`.
+- `find`, `xargs`, `locate`, `updatedb`: the findings of #6; `xargs` no longer crashes on `--process-slot-var` with `=`.
+- `diff`, `diff3`, `sdiff`: `--color`, file name quoting, `-` twice, missing operands (#7).
+- File and text commands: option checks, quoting, write errors, closed standard input and many messages match GNU (#8, #9, #10).
+
+### cat highlighting
+
+- JavaScript and CSS in HTML, code in Markdown fences, SQL in strings; heredocs, raw strings and YAML block scalars end correctly; `.tsx`; bold and italic.
+- Sublime grammars: `embed`, back-references, `with_prototype`, `extends`, `clear_scopes`, Unicode matching. `branch_point` is not implemented.
+- `-r/--line-range`, `-H/--highlight-line`, `snip` and `rule` styles; columns are counted as the terminal shows them; later files no longer lose highlighting.
+
+### Library (`util_core`)
+
+- An exhaustive `switch` needs new cases: `sed.Event.readlink_failed`, `date.Event.time_out_of_range`, `rm.Event.preserve_all`.
+- Additions include `pager.Options.host_commands` and `pager.Request` (programs are run only by hosts that opt in), `cat.LineRange`, `Options.line_ranges` and `View.highlight_lines`.
+- Behaviour: `paste -s` goes on after a bad file, `fmt` streams, `tail` follows FIFOs, `xargs.parseDelimiter` accepts what GNU does.
+
 ## 0.6.3
 
 - Documentation: every command's manual page rewritten as a full offline reference: per-option semantics, operands, input and output behavior, exit statuses, environment, DIAGNOSTICS and TROUBLESHOOTING with the real messages, examples run against the binaries, and diagrams. Several wrong statements corrected (environment variables read by ls, grep, printf and others; `sed --debug`; `mkdir -m +t`; `base64` options). No code changes.
