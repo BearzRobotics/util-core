@@ -272,6 +272,7 @@ The ed script edits MYFILE in place when you run ed; keep a copy. With -E and -A
 
 - The three-way blocks and the ed and merge forms were reproduced by observing GNU diff3 3.12; the agreement on generated inputs is in the compatibility record.
 - With `--diff-program` the line text is taken from the files, not from the program's output, so a program whose output contradicts the files can give different text than GNU's; a binary input is reported as `diff failed: Binary files ... differ` naming MYFILE and YOURFILE.
+- With `-m`, MYFILE may be `-`; GNU diff3 3.12 fails there (`failed to reopen '-'`).
 - `--json` and `--json-in` are extensions.
 
 # SEE ALSO

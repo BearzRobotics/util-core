@@ -240,7 +240,6 @@ pub fn main(ctx: cli.Context) u8 {
     if (as_json and (output != null or o.diff.expand_tabs or o.diff.left_column or o.diff.suppress_common_lines)) {
         return usage(ctx, "option --json is incompatible with text layout options and -o", .{});
     }
-    if (std.mem.eql(u8, ops[0], "-") and std.mem.eql(u8, ops[1], "-")) return usage(ctx, "both files cannot be standard input", .{});
     const external = !std.mem.eql(u8, program, "diff");
     if (external and as_json) return usage(ctx, "option --json is incompatible with --diff-program", .{});
     const senv: subprog.Env = .{ .io = ctx.io, .gpa = gpa, .environ = ctx.environ };
@@ -294,12 +293,21 @@ pub fn main(ctx: cli.Context) u8 {
     }
     var data: [2][]u8 = .{ &.{}, &.{} };
     defer for (data) |m| gpa.free(m);
+    var unread = false;
     for (0..2) |i| {
-        data[i] = readAll(ctx, fnames[i]) catch |e| {
-            if (output != null) cli.warn(ctx, "{s}: {s}", .{ fnames[i], cli.errText(e) }) else cli.writeStderr(ctx, "diff: {s}: {s}", .{ fnames[i], cli.errText(e) });
-            return 2;
+        // Standard input named twice (only without -o) is read once.
+        const both = i == 1 and std.mem.eql(u8, ops[0], "-") and std.mem.eql(u8, ops[1], "-");
+        data[i] = (if (both) gpa.dupe(u8, data[0]) else readAll(ctx, fnames[i])) catch |e| {
+            if (output != null) {
+                cli.warn(ctx, "{s}: {s}", .{ fnames[i], cli.errText(e) });
+                return 2;
+            }
+            cli.writeStderr(ctx, "diff: {s}: {s}", .{ fnames[i], cli.errText(e) });
+            unread = true;
+            continue;
         };
     }
+    if (unread) return 2;
     if (!text) for (data, 0..) |d, i| {
         _ = i;
         if (std.mem.indexOfScalar(u8, d[0..@min(d.len, 4096)], 0) != null) {

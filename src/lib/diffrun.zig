@@ -302,6 +302,8 @@ const Driver = struct {
         var owned: [4]?[]u8 = .{ null, null, null, null };
         defer for (owned) |p| if (p) |m| gpa.free(m);
         var infos: [2]Info = .{ .{}, .{} };
+        // Both operands are looked at, so both can be reported.
+        var failed = false;
         for (0..2) |f| {
             if (only != null and only.? != f) {
                 infos[f] = .{ .exists = false };
@@ -316,11 +318,17 @@ const Driver = struct {
                     continue;
                 }
                 d.fileError(real[f], e);
-                return;
+                failed = true;
+                if (nested) return;
+                continue;
             };
         }
+        if (failed) return;
         if (!nested and (!infos[0].exists or !infos[1].exists)) {
-            if (!infos[0].exists and !infos[1].exists) return d.fileError(real[0], error.FileNotFound);
+            if (!infos[0].exists and !infos[1].exists) {
+                for (real) |path| d.fileError(path, error.FileNotFound);
+                return;
+            }
             const there: usize = if (infos[0].exists) 0 else 1;
             if (infos[there].kind == .directory) {
                 // GNU takes a missing directory in second place only.
@@ -392,6 +400,10 @@ const Driver = struct {
         if (infos[0].kind == .sym_link and infos[1].kind == .sym_link) return d.compareLinks(real, dn);
         if (nested and infos[0].exists and infos[1].exists and infos[0].kind != .file) return d.compareSpecial(real, disp, dn, infos);
         // The very same file is identical without reading it.
+        if (diffsbs.noDiffMeansNoOutput(o) and infos[0].stdin and infos[1].stdin) {
+            if (o.report_identical or o.json) try d.identical(dn);
+            return;
+        }
         if (diffsbs.noDiffMeansNoOutput(o) and infos[0].exists and infos[1].exists and infos[0].kind == .file and infos[0].inode != 0 and infos[0].inode == infos[1].inode and
             infos[0].size == infos[1].size and infos[0].mtime.sec == infos[1].mtime.sec and infos[0].mtime.nsec == infos[1].mtime.nsec and
             d.sameFile(real, infos))
@@ -577,7 +589,8 @@ const Driver = struct {
         var data: [2][]u8 = .{ &.{}, &.{} };
         defer for (data) |m| gpa.free(m);
         for (0..2) |f| {
-            data[f] = d.readAll(real[f], infos[f]) catch |e| {
+            // Standard input named twice is read once.
+            data[f] = (if (f == 1 and infos[0].stdin and infos[1].stdin) gpa.dupe(u8, data[0]) else d.readAll(real[f], infos[f])) catch |e| {
                 d.fileError(real[f], e);
                 return;
             };
