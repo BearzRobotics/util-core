@@ -12,7 +12,7 @@ GNU grep 3.12 (`/usr/bin/grep --version` on the development machine). Consulted 
 
 - `-E, -F, -G, -P`: Extended, fixed-string, basic (default) or Perl-style patterns; naming two different matchers is an error.
 - `-e PATTERNS, -f FILE`: Add patterns (newline separates several); an empty `-f` file matches nothing.
-- `-i, -y, --no-ignore-case`: Ignore case (also for non-ASCII letters in a UTF-8 locale).
+- `-i, -y, --no-ignore-case`: Ignore case (also for non-ASCII letters in a UTF-8 locale: characters with the same capital match, such as the three sigmas).
 - `-v, -w, -x`: Invert the match; whole words only; whole lines only.
 - `-c, -l, -L, -q, -s, -m NUM`: Count, list files with/without matches, quiet, silence file errors, stop after NUM selected lines.
 - `-o, -b, -n, -H, -h, --label, -T, -Z, -z`: Only the matching parts, byte offsets, line numbers, file names, stdin label, tab alignment, NUL after names, NUL-terminated records.
@@ -27,6 +27,7 @@ GNU grep 3.12 (`/usr/bin/grep --version` on the development machine). Consulted 
 
 - Context output follows GNU: `--` separators between non-adjacent groups (also between files), trailing context after `-m`, and the -A0/-B0 separators.
 - `-f /dev/null` and the empty pattern with `-v` exit at once with status 1, as in GNU.
+- What has been found is flushed before a message on standard error, so `2>&1` keeps GNU's order. A bad pattern from `-f` is reported as `FILE:LINE: message`.
 - Binary files print `grep: FILE: binary file matches` to standard error after the first match; lines that are not valid UTF-8 are skipped individually in UTF-8 locales.
 - ERE leniency of GNU grep: leading `*`, `+`, `?` and `{n}` are ignored with a warning, an unmatched `)` and a `{` that does not start an interval are literals.
 - Leftmost-longest matching for alternation is emulated (see sed); `-w` and `-x` are implemented with look-around, so they pick the same match GNU's retry loop does.
@@ -89,9 +90,10 @@ Still behind GNU: patterns that need the DFA on every line (`^[a-m]+[[:space:]][
 - `-P` in a UTF-8 locale matches characters: `\w`, `\s`, `\b`, classes, `\p{..}`, `\x{..}` and `-i` are Unicode-aware, and `\d` is ASCII, as in GNU. Three differences remain. `\w` leaves out numbers that are not decimal digits (`²`, `½`). `\h` and `\v` are ASCII only. A look-behind must have a fixed width in bytes: `(?<=\w)`, `(?<!\w)` and `-w` are handled, but a pattern with another one of variable width, such as `(?<=\s)`, is matched byte by byte instead, where `\w`, `\s` and `\b` know only ASCII.
 - Large pattern lists use the combined DFA (or the Aho-Corasick search) only for line selection and only without back-references; `-o`, colour and `--replace` with thousands of patterns compile each pattern on first use and are slow. With `-f` lists the line selection itself uses the Aho-Corasick search (faster than GNU); `-o` and colour need the per-pattern search.
 - Not adopted: regex-zig's native POSIX BRE (the BRE/ERE-to-Perl translation in posixre.zig carries GNU's leniency rules and diagnostics, and was not re-verified against 7049 cases with the native parser).
-- `\<` and `\>` in the C locale: the pattern is translated for regex-zig's Perl dialect, which has only `\b`. Where a literal word character or `\w` is next to the anchor on the word's side (`\<foo`, `bar\>`), `\b` means the same and is used. Elsewhere (`s/\>//`, `\<[a-z]*`) a lookahead is added, which, as in UTF-8 locales, needs the backtracking engine: it is slower, and on very long lines the search can reach its limit. Removing that needs word-start and word-end assertions in the Perl dialect of regex-zig.
 - Binary detection looks at each 96 KiB read rather than at GNU's buffer boundaries, so a NUL byte appearing far into a large file may switch to binary mode at a slightly different line.
 - Binary detection at GNU's exact buffer boundaries is not matched (kept above); the `-q`/`/dev/null` early exit gap is closed.
+- With `-i` in a UTF-8 locale and more than 1000 patterns, ASCII `i` and `s` do not match U+0131 (dotless i) and U+017F (long s) when the list is one of plain strings; trying them made `-w` with such a list take minutes.
+- Where a pattern stacks repetition operators on anchors, GNU reads it one way to select lines and another to find the match (`-o`, colour), and we do the same; a few contrived combinations with `{n}`, `{,}` and anchors may still differ, in `-o` output, warnings or the message chosen.
 - UTF-8 character classes use Unicode 16 tables and may differ from glibc's C.UTF-8 for rare code points; other locales are treated as C.
 
 ## Tests

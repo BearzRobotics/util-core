@@ -73,7 +73,6 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
   GNU treats them differently from its own default and -m output; we do not.
 - timeout leaves a signal that was ignored ignored in the command; GNU's
   handlers make exec reset it.
-- `grep '[&&]'` fails in the C locale (also with regex-zig 0.4.0); GNU accepts.
 - `cut -z -f...`: when the last record has no terminator and ends in the field
   delimiter, GNU writes no final NUL; we write one.
 - Not in the audit, seen under `ulimit -v` (fix like cut and pr):
