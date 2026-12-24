@@ -196,32 +196,52 @@ pub fn main(ctx: cli.Context) u8 {
 
     var data: [3][]u8 = .{ &.{}, &.{}, &.{} };
     defer for (data) |m| gpa.free(m);
+    const external = !std.mem.eql(u8, program, "diff");
+    // GNU diff3 compares each of the two other files with the common one: the
+    // third for the default report, the middle one for scripts and merges.
+    const common: usize = if (letter != null or merge) 1 else 2;
+    const pairs: [2][2]usize = if (common == 1) .{ .{ 2, 1 }, .{ 0, 1 } } else .{ .{ 1, 2 }, .{ 0, 2 } };
+    // `-` may stand for both of the others, never also for the common file.
     var stdin_count: usize = 0;
     for (ops) |p| {
         if (std.mem.eql(u8, p, "-")) stdin_count += 1;
     }
-    if (stdin_count > 1) return usage(ctx, "incompatible options", .{});
-    for (0..3) |i| {
-        data[i] = readAll(ctx, ops[i]) catch |e| {
-            cli.writeStderr(ctx, "diff: {s}: {s}", .{ ops[i], cli.errText(e) });
+    if (stdin_count > 1 and std.mem.eql(u8, ops[common], "-")) {
+        cli.warn(ctx, "'-' specified for more than one input file", .{});
+        return 2;
+    }
+    if (external and as_json) return usage(ctx, "option --json is incompatible with --diff-program", .{});
+    var have: [3]bool = .{ false, false, false };
+    for (pairs) |pr| {
+        var failed = false;
+        for (pr) |i| {
+            if (have[i]) continue;
+            have[i] = true;
+            // Of two `-`, the later one gets the input, as in GNU.
+            if (std.mem.eql(u8, ops[i], "-")) {
+                const later = for (ops[i + 1 ..]) |p| {
+                    if (std.mem.eql(u8, p, "-")) break true;
+                } else false;
+                if (later) continue;
+            }
+            data[i] = readAll(ctx, ops[i]) catch |e| {
+                cli.writeStderr(ctx, "diff: {s}: {s}", .{ ops[i], cli.errText(e) });
+                failed = true;
+                continue;
+            };
+        }
+        if (failed) {
             cli.warn(ctx, "subsidiary program 'diff' failed (exit status 2)", .{});
             return 2;
-        };
-    }
-    const external = !std.mem.eql(u8, program, "diff");
-    if (external and as_json) return usage(ctx, "option --json is incompatible with --diff-program", .{});
-    if (!text and !external) {
-        // GNU diff3 compares the second and third files first, then the first and third;
-        // the first of those that is binary and differs is named.
-        const pairs = if (letter != null or merge) [2][2]usize{ .{ 2, 1 }, .{ 0, 1 } } else [2][2]usize{ .{ 1, 2 }, .{ 0, 2 } };
-        for (pairs) |pr| {
-            const bin = for (pr) |i| {
-                if (std.mem.indexOfScalar(u8, data[i][0..@min(data[i].len, 4096)], 0) != null) break true;
-            } else false;
-            if (bin and !std.mem.eql(u8, data[pr[0]], data[pr[1]])) {
-                cli.warn(ctx, "diff failed: Binary files {s} and {s} differ", .{ ops[pr[0]], ops[pr[1]] });
-                return 2;
-            }
+        }
+        // The first pair that is binary and differs is named.
+        if (text or external) continue;
+        const bin = for (pr) |i| {
+            if (std.mem.indexOfScalar(u8, data[i][0..@min(data[i].len, 4096)], 0) != null) break true;
+        } else false;
+        if (bin and !std.mem.eql(u8, data[pr[0]], data[pr[1]])) {
+            cli.warn(ctx, "diff failed: Binary files {s} and {s} differ", .{ ops[pr[0]], ops[pr[1]] });
+            return 2;
         }
     }
 
@@ -249,6 +269,7 @@ pub fn main(ctx: cli.Context) u8 {
     const merged = diff3.merge3(gpa, data[0], data[1], data[2], .{
         .strip_trailing_cr = strip_cr,
         .common_middle = letter != null or merge,
+        .newline_optional = letter != null and !merge,
         .external = if (external) .{ .context = &ext, .func = Ext.run } else null,
     });
     copies.remove();

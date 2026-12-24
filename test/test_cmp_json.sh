@@ -66,7 +66,7 @@ check "missing file: status" 2 "$rc"
 check "missing file: no JSON" "" "$out"
 out=$(ours --j a a); check "--j abbreviation" true "$(echo "$out" | jq -r .equal)"
 check "valid JSON on one line" 1 "$(ours --json -l a b | wc -l | tr -d ' ')"
-help_text=$(ours --help | grep -c -e '--json.*(not in GNU)')
+help_text=$(ours --help | grep -c -e '^ *--json.*(not in GNU)')
 check "--help lists --json as not in GNU" 1 "$help_text"
 
 print_summary

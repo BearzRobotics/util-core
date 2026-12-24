@@ -69,8 +69,6 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
 
 ## Seen, not changed
 
-- diff3 -e, -E and -A, when two of the files differ only in a final newline:
-  GNU treats them differently from its own default and -m output; we do not.
 - timeout leaves a signal that was ignored ignored in the command; GNU's
   handlers make exec reset it.
 - `grep '[&&]'` fails in the C locale (also with regex-zig 0.4.0); GNU accepts.

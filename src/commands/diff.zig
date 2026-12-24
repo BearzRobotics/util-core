@@ -9,6 +9,7 @@ const Io = std.Io;
 const cli = @import("../cli.zig");
 const getopt = @import("../getopt.zig");
 const diff = @import("../lib/diff.zig");
+const quotearg = @import("../quotearg.zig");
 
 const help_text = @embedFile("../help/diff.txt");
 
@@ -69,18 +70,10 @@ fn parseCount(text: []const u8) ?usize {
     return v;
 }
 
+/// An option word of the command line as a `diff` line repeats it.
 fn shellWord(gpa: std.mem.Allocator, out: *std.ArrayList(u8), w: []const u8) !void {
-    var safe = w.len > 0;
-    for (w) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_+,./:@%^", c) != null)) safe = false;
-    }
     try out.append(gpa, ' ');
-    if (safe) return out.appendSlice(gpa, w);
-    try out.append(gpa, '\'');
-    for (w) |c| {
-        if (c == '\'') try out.appendSlice(gpa, "'\\''") else try out.append(gpa, c);
-    }
-    try out.append(gpa, '\'');
+    try quotearg.quote(out, gpa, w, .shell_escape, null);
 }
 
 pub fn main(ctx: cli.Context) u8 {
@@ -92,6 +85,7 @@ pub fn main(ctx: cli.Context) u8 {
     var style_set = false;
     var context_given: ?usize = null;
     var as_json = false;
+    var palette: ?[]const u8 = null;
     var digits: std.ArrayList(u8) = .empty;
     var excludes: std.ArrayList([]const u8) = .empty;
     var ignores: std.ArrayList([]const u8) = .empty;
@@ -107,6 +101,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "context", .arg = .optional, .id = O.context },
         .{ .name = "unified", .arg = .optional, .id = O.unified },
         .{ .name = "ed", .id = 'e' },
+        .{ .name = "forward-ed", .id = 'f' },
         .{ .name = "rcs", .id = 'n' },
         .{ .name = "side-by-side", .id = 'y' },
         .{ .name = "width", .arg = .required, .id = 'W' },
@@ -300,13 +295,25 @@ pub fn main(ctx: cli.Context) u8 {
                     if (std.mem.eql(u8, a, "always") or std.mem.eql(u8, a, "yes") or std.mem.eql(u8, a, "force")) opts.color = true else if (std.mem.eql(u8, a, "never") or std.mem.eql(u8, a, "no") or std.mem.eql(u8, a, "none")) opts.color = false else if (std.mem.eql(u8, a, "auto") or std.mem.eql(u8, a, "tty") or std.mem.eql(u8, a, "if-tty")) opts.color = stdoutIsTty(ctx) else return usage(ctx, "invalid color '{s}'", .{a});
                 } else opts.color = stdoutIsTty(ctx);
             },
-            O.palette => parsePalette(&opts.palette, o.arg.?),
+            O.palette => palette = o.arg.?,
             O.json => as_json = true,
             'v', getopt.version_id => return if (cli.printVersion(ctx)) 0 else 2,
             getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 2,
             else => unreachable,
         }
     }
+    // As GNU, the palette is read only for coloured output, and a bad one
+    // turns the colour off.
+    if (opts.color) if (palette) |text| {
+        parsePalette(ctx, arena, &opts.palette, text) catch |e| switch (e) {
+            error.OutOfMemory => return oom(ctx),
+            error.BadPalette => {
+                cli.warn(ctx, "unparsable value for --palette", .{});
+                opts.palette = .{};
+                opts.color = false;
+            },
+        };
+    };
     if (function_default and opts.function_regexp == null) opts.function_regexp = "^[[:alpha:]$_]";
     if (fmt_any) opts.formats = fmt;
     opts.json = as_json;
@@ -402,13 +409,70 @@ fn stdoutIsTty(ctx: cli.Context) bool {
     return Io.File.stdout().isTty(ctx.io) catch false;
 }
 
-fn parsePalette(p: *diff.Palette, text: []const u8) void {
-    var it = std.mem.splitScalar(u8, text, ':');
-    while (it.next()) |item| {
-        const eq = std.mem.indexOfScalar(u8, item, '=') orelse continue;
-        const key = item[0..eq];
-        const val = item[eq + 1 ..];
-        if (std.mem.eql(u8, key, "ad")) p.add = val else if (std.mem.eql(u8, key, "de")) p.delete = val else if (std.mem.eql(u8, key, "hd")) p.header = val else if (std.mem.eql(u8, key, "ln")) p.hunk = val else if (std.mem.eql(u8, key, "cc")) p.context = val;
+/// The LS_COLORS syntax: `xx=value` items separated by colons, with
+/// backslash and caret escapes in the values.
+fn parsePalette(ctx: cli.Context, arena: std.mem.Allocator, p: *diff.Palette, text: []const u8) error{ OutOfMemory, BadPalette }!void {
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] == ':') {
+            i += 1;
+            continue;
+        }
+        if (text.len - i < 3 or text[i + 2] != '=') return error.BadPalette;
+        const key = text[i..][0..2];
+        i += 3;
+        var val: std.ArrayList(u8) = .empty;
+        while (i < text.len and text[i] != ':') {
+            const c = text[i];
+            i += 1;
+            if (c == '^') {
+                if (i >= text.len) return error.BadPalette;
+                const x = text[i];
+                i += 1;
+                if (x >= '@' and x <= '~') try val.append(arena, x & 0x1f) else if (x == '?') try val.append(arena, 0x7f) else return error.BadPalette;
+            } else if (c == '\\') {
+                if (i >= text.len) return error.BadPalette;
+                var x = text[i];
+                i += 1;
+                switch (x) {
+                    '0'...'7' => {
+                        x -= '0';
+                        while (i < text.len and text[i] >= '0' and text[i] <= '7') : (i += 1) x = x *% 8 +% (text[i] - '0');
+                    },
+                    'x', 'X' => {
+                        x = 0;
+                        while (i < text.len and std.ascii.isHex(text[i])) : (i += 1) x = x *% 16 +% (std.fmt.charToDigit(text[i], 16) catch unreachable);
+                    },
+                    'a' => x = 7,
+                    'b' => x = 8,
+                    'e' => x = 27,
+                    'f' => x = 12,
+                    'n' => x = 10,
+                    'r' => x = 13,
+                    't' => x = 9,
+                    'v' => x = 11,
+                    '?' => x = 127,
+                    '_' => x = ' ',
+                    else => {},
+                }
+                try val.append(arena, x);
+            } else try val.append(arena, c);
+        }
+        const Keys = enum { rs, hd, ad, de, ln, lc, rc, ec };
+        const k = std.meta.stringToEnum(Keys, key) orelse {
+            cli.warn(ctx, "unrecognized prefix: {s}", .{key});
+            return error.BadPalette;
+        };
+        switch (k) {
+            .rs => p.reset = val.items,
+            .hd => p.header = val.items,
+            .ad => p.add = val.items,
+            .de => p.delete = val.items,
+            .ln => p.hunk = val.items,
+            .lc => p.start = val.items,
+            .rc => p.end = val.items,
+            .ec => {},
+        }
     }
 }
 
@@ -446,10 +510,25 @@ fn cli_readChunk(io: Io, f: Io.File, buf: []u8) !usize {
 fn report(context: ?*anyopaque, ev: diff.Event) void {
     const ctx: *const cli.Context = @ptrCast(@alignCast(context.?));
     switch (ev) {
-        .file_error => |e| cli.warn(ctx.*, "{s}: {s}", .{ e.name, cli.errText(e.err) }),
-        .no_newline => |n| cli.writeStderrNoNl(ctx.*, "{s}: {s}: No newline at end of file\n\n", .{ ctx.name, n }),
+        .file_error => |e| {
+            const n = messageName(ctx.*, e.name);
+            defer ctx.gpa.free(n);
+            cli.warn(ctx.*, "{s}: {s}", .{ n, cli.errText(e.err) });
+        },
+        .no_newline => |name| {
+            const n = messageName(ctx.*, name);
+            defer ctx.gpa.free(n);
+            cli.writeStderrNoNl(ctx.*, "{s}: {s}: No newline at end of file\n\n", .{ ctx.name, n });
+        },
         .fatal => |t| cli.warn(ctx.*, "{s}", .{t}),
     }
+}
+
+/// The name quoted as GNU quotes it in a diagnostic; empty when memory is out.
+fn messageName(ctx: cli.Context, name: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    quotearg.quoteIn(&out, ctx.gpa, name, .shell_escape, null, cli.utf8Locale(ctx.environ, false)) catch {};
+    return out.toOwnedSlice(ctx.gpa) catch "";
 }
 
 fn oom(ctx: cli.Context) u8 {

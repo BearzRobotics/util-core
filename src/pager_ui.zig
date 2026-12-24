@@ -18,6 +18,7 @@
 //! a read, the operating system cleans it up.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const sys = @import("sys.zig");
 const pager = @import("lib/pager.zig");
@@ -32,7 +33,38 @@ pub const Outcome = enum {
     printed,
 };
 
+/// What a program that runs other programs, or opens more files, adds to the
+/// pager. `cat` gives none.
+pub const Host = struct {
+    context: *anyopaque,
+    /// `Ui.pg.request` is set: do it. Called on the key thread with the pager
+    /// held, so nothing else draws or adds text meanwhile.
+    serve: *const fn (context: *anyopaque, ui: *Ui) void,
+    /// The user is leaving: the process ends when this returns.
+    closing: *const fn (context: *anyopaque) void,
+};
+
+/// Keys that stand for other keys (less's lesskey files).
+pub const Binding = struct {
+    /// The bytes from the terminal.
+    keys: []const u8,
+    /// What they are taken for: the keys of the command, then any text given
+    /// with it. Empty for nothing.
+    out: []const u8,
+    /// The exit status, for a binding that quits.
+    status: u8 = 0,
+};
+
 pub const Ui = struct {
+    host: ?Host = null,
+    bindings: []const Binding = &.{},
+    exit_status: u8 = 0,
+    /// Asked of the host once the input has ended (less -t).
+    start_request: ?pager.Request = null,
+    parser: pager.KeyParser = .{},
+    /// The start of a binding, not yet complete.
+    held: [16]u8 = undefined,
+    held_len: usize = 0,
     io: Io,
     gpa: std.mem.Allocator,
     mutex: Io.Mutex = .init,
@@ -198,7 +230,6 @@ pub const Ui = struct {
         defer ui.keys_ended.store(true, .release);
         // A copy: `deinit` may close the terminal while this thread reads.
         const tty = ui.tty.?;
-        var parser: pager.KeyParser = .{};
         while (true) {
             // End of input on the terminal: nobody can type, so stop reading but
             // let the pager finish its output (no keys means no way to quit it).
@@ -206,38 +237,114 @@ pub const Ui = struct {
                 .byte => |b| b,
                 .closed => return,
                 .idle => {
-                    if (sys.TtyGuard.resumed()) {
-                        ui.lock();
-                        if (!ui.stopped) ui.draw();
-                        ui.unlock();
-                    }
+                    const went_on = sys.TtyGuard.resumed();
+                    ui.lock();
+                    // (A command given with + asks from the other thread.)
+                    if (!ui.stopped and ui.pg.request != null) ui.serve() else if (!ui.stopped and went_on) ui.draw();
+                    ui.unlock();
                     continue;
                 },
             };
-            const k = parser.feed(b) orelse continue;
             ui.lock();
             if (ui.stopped) {
                 ui.unlock();
                 return;
             }
             if (tty.size()) |s| ui.pg.resize(s.rows, s.cols);
-            const act = ui.pg.key(k);
-            if (act == .quit) {
-                // The producer may be blocked reading a stream that never ends;
-                // leave the terminal tidy and end the process, as less does.
-                ui.stopped = true;
-                ui.quitNow();
-            }
-            if (act == .redraw) ui.draw();
+            ui.typed(b);
             ui.unlock();
         }
+    }
+
+    /// A byte from the terminal (mutex held): through the key bindings, when
+    /// a command is expected, and on to the pager.
+    fn typed(ui: *Ui, b: u8) void {
+        const command = ui.pg.mode == .browse and ui.pg.pending == .none and ui.parser.state == .ground;
+        if (ui.bindings.len == 0 or (!command and ui.held_len == 0)) return ui.press(b);
+        ui.held[ui.held_len] = b;
+        ui.held_len += 1;
+        const got = ui.held[0..ui.held_len];
+        var longer = false;
+        for (ui.bindings) |binding| {
+            if (std.mem.eql(u8, binding.keys, got)) {
+                ui.held_len = 0;
+                ui.exit_status = binding.status;
+                // A key has been pressed, whatever it does.
+                ui.pg.greeted = true;
+                for (binding.out) |c| ui.press(c);
+                return;
+            }
+            if (std.mem.startsWith(u8, binding.keys, got)) longer = true;
+        }
+        if (longer and ui.held_len < ui.held.len) return;
+        const n = ui.held_len;
+        ui.held_len = 0;
+        for (ui.held[0..n]) |c| ui.press(c);
+    }
+
+    fn press(ui: *Ui, b: u8) void {
+        const k = ui.parser.feed(b) orelse return;
+        const act = ui.pg.key(k);
+        if (act == .quit) {
+            // The producer may be blocked reading a stream that never ends;
+            // leave the terminal tidy and end the process, as less does.
+            ui.stopped = true;
+            ui.quitNow();
+        }
+        if (ui.pg.request != null) return ui.serve();
+        if (act == .redraw) ui.draw();
+    }
+
+    fn serve(ui: *Ui) void {
+        if (ui.host) |h| h.serve(h.context, ui);
+        ui.pg.request = null;
+        if (!ui.stopped) ui.draw();
+    }
+
+    /// Give the terminal back, as it was, for another program (mutex held).
+    /// The result is for `takeBack`; null when that cannot be done.
+    pub fn lend(ui: *Ui) ?Lent {
+        if (comptime builtin.os.tag == .windows) return null;
+        const t = ui.tty orelse return null;
+        const raw = std.posix.tcgetattr(t.handle) catch return null;
+        ui.restore();
+        sys.TtyGuard.disarm();
+        std.posix.tcsetattr(t.handle, .FLUSH, t.saved_termios) catch {};
+        return .{ .raw = raw };
+    }
+
+    pub const Lent = struct { raw: if (builtin.os.tag == .windows) void else std.posix.termios };
+
+    pub fn takeBack(ui: *Ui, lent: Lent) void {
+        if (comptime builtin.os.tag == .windows) return;
+        const t = ui.tty orelse return;
+        std.posix.tcsetattr(t.handle, .FLUSH, lent.raw) catch {};
+        const modes = ui.sequences();
+        ui.out.interface.writeAll(modes.enter) catch {};
+        ui.left = false;
+        sys.TtyGuard.arm(&ui.tty.?, Io.File.stdout().handle, modes.enter, modes.restore);
+    }
+
+    /// Say `message` below the output of a program that has run, and wait
+    /// for a key (between `lend` and `takeBack`). The key, unless it was one
+    /// that only says "go on".
+    pub fn pause(ui: *Ui, lent: Lent, message: []const u8) ?u8 {
+        if (comptime builtin.os.tag == .windows) return null;
+        const t = ui.tty orelse return null;
+        std.posix.tcsetattr(t.handle, .FLUSH, lent.raw) catch {};
+        ui.out.interface.print("\x1b[7m{s}\x1b[0m", .{message}) catch {};
+        ui.out.interface.flush() catch {};
+        const b = t.readByte() orelse return null;
+        ui.out.interface.writeAll("\r\n") catch {};
+        return if (b == '\r' or b == '\n' or b == ' ') null else b;
     }
 
     /// Restore the terminal and end the process (mutex held).
     fn quitNow(ui: *Ui) noreturn {
         ui.restore();
         ui.closeTerminal();
-        std.process.exit(0);
+        if (ui.host) |h| h.closing(h.context);
+        std.process.exit(ui.exit_status);
     }
 
     /// Add input (producer thread). Returns error.Quit once the user has left.
@@ -338,6 +445,11 @@ pub const Ui = struct {
             for (commands) |c| ui.run(c);
             ui.lock();
             ui.draw();
+            ui.unlock();
+        }
+        if (ui.start_request) |r| {
+            ui.lock();
+            ui.pg.request = r;
             ui.unlock();
         }
         if (source) |file| ui.watch(file, path);

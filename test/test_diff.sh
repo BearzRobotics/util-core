@@ -7,6 +7,8 @@ UTIL="diff"
 . "$(dirname "$0")/difflib.sh"
 [ -n "$DIFF_BIN_DIR" ] && BIN_DIR="$DIFF_BIN_DIR"
 export TZ="${TZ:-America/New_York}"
+# Quotes in messages follow the locale; both sides compare in the C locale.
+export LC_ALL=C
 
 W="$(mktemp -d)"; cd "$W"
 printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n' > o
@@ -263,6 +265,58 @@ if [ ! -r "$TEST_TMP/q2" ]; then
     run_cmp "-q the first unreadable" -q "$TEST_TMP/q2" "$TEST_TMP/q1"
 fi
 chmod 600 "$TEST_TMP/q2"
+
+# --no-dereference: a link is a kind of its own (issue 7, H26).
+printf 'a\n' > nf; ln -s nf nl; ln -s nowhere ndang; mkdir nd1 nd2
+ln -s ../nf nd1/a; cp nf nd2/a; ln -s ../nf nd1/c
+for args in "nl nf" "nf nl" "ndang nf" "-q nl nf" "-s nl nl" "nl ndang" "-N nl nofile" "-N nofile nl" "nl nd2" "-r nd1 nd2" "-rN nd1 nd2" "-rN nd2 nd1" "- nl"; do
+    eval run_cmp \"no-dereference $args\" --no-dereference $args
+done
+
+# Names are quoted as GNU quotes them, and special files inside directories
+# are not taken to be equal (issue 7, H28).
+Q=$(mktemp -d); mkdir -p "$Q/x d/s d" "$Q/y d/s d"; ( cd "$Q"
+  for f in 'a b' "a'q" 'dq"x' 'bs\ x' 'u$v' 'é' 'plain' 'a:b'; do printf '1\n' > "x d/$f"; printf '2\n' > "y d/$f"; done
+  : > 'x d/on ly'; printf 'q\n' > 'x d/sa me'; printf 'q\n' > 'y d/sa me'
+  printf 'q\0\n' > 'x d/b n'; printf 'r\0\n' > 'y d/b n'
+  mkdir 'x d/t p'; : > 'y d/t p'; printf 'x' > 'x d/n n'; printf 'y' > 'y d/n n'
+  ln -s 'a a' 'x d/l k'; ln -s 'b b' 'y d/l k'; mkfifo 'x d/p p' 'y d/p p'
+  ln -s /dev/null 'x d/dev'; ln -s /dev/zero 'y d/dev'
+  find . -exec touch -h -d '2024-01-01 00:00:00' {} + )
+cd "$Q"
+for f in -rs -rq -r -ru -rc "-r --no-dereference" "-rq --no-dereference" "-r --label L" "-r -x 'q q' -I 'a b' -F c"; do
+    eval run_cmp \"quoting $f\" $f "'x d'" "'y d'"
+done
+run_cmp "quoting a missing name" 'x d/a b' 'no pe'
+run_cmp "quoting ed note" -e 'x d/n n' 'y d/n n'
+for f in -r "-rq --no-dereference"; do
+    for loc in C.UTF-8; do
+        exp=$(LC_ALL=$loc gnu $f 'x d' 'y d' 2>/dev/null); act=$(LC_ALL=$loc ours $f 'x d' 'y d' 2>/dev/null)
+        if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); echo "PASS quoting $loc $f"
+        else FAIL=$((FAIL + 1)); echo "FAIL quoting $loc $f"; fi
+    done
+done
+cd "$W"; rm -rf "$Q"
+
+# `-` named twice, and every missing operand is reported (issue 7, H29, E15).
+I=$(mktemp -d); printf 'a\nb\n' > "$I/in"; printf 'a\nc\n' > "$I/y"; : > "$I/ok"
+for args in '- -' '-s - -' '-y - -' '-D X - -' '-c - -' 'n1 n2' '-N n1 n2'; do
+    for how in pipe file; do
+        if [ $how = pipe ]; then
+            exp=$( cd "$I" && cat in | { LC_ALL=C gnu $args 2>&1; echo "status $?"; } )
+            act=$( cd "$I" && cat in | { LC_ALL=C ours $args 2>&1; echo "status $?"; } )
+        else
+            exp=$( cd "$I" && { LC_ALL=C gnu $args 2>&1; echo "status $?"; } < in )
+            act=$( cd "$I" && { LC_ALL=C ours $args 2>&1; echo "status $?"; } < in )
+        fi
+        exp=$(printf '%s' "$exp" | sed "s#${GNU_BIN:-/usr/bin}/##g")
+        if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); echo "PASS stdin $how: $args"
+        else FAIL=$((FAIL + 1)); echo "FAIL stdin $how: $args"; echo "     GNU : $exp"; echo "     OURS: $act"; fi
+    done
+done
+rm -rf "$I"
+
+run_cmp "--forward-ed" --forward-ed o n
 
 print_summary
 [ "$FAIL" -eq 0 ]

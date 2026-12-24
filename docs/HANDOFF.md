@@ -137,7 +137,7 @@ that is deleted and re-created). factor: no elliptic-curve method
 (very hard numbers are reported, not factored). users: no systemd-logind
 fallback. printf/seq: f80
 approximations of `long double` beyond x87 range. Locale: C everywhere except sed, grep, find, tree and locate (UTF-8 vs C only).
-tree lacks -H/--fromfile/--gitignore/--info/--hyperlink/--compress/--condense/-R;
+tree lacks -R and --selinux;
 find lacks -D tracing, -O, -context; locate lacks the old bigram
 database format.
 

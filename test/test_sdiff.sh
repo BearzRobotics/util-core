@@ -140,5 +140,23 @@ mkdir sddir; cp i1 sddir/i2
 run_cmp "DIR FILE"               sddir i2
 run_cmp "FILE DIR"               i2 sddir
 
+# `-` named twice, and every missing operand is reported (issue 7, H29, E15).
+I=$(mktemp -d); printf 'a\nb\n' > "$I/in"; printf 'a\nc\n' > "$I/y"; : > "$I/ok"
+for args in '- -' '-s - -' '-o out - -' 'n1 n2'; do
+    for how in pipe file; do
+        if [ $how = pipe ]; then
+            exp=$( cd "$I" && cat in | { LC_ALL=C gnu $args 2>&1; echo "status $?"; } )
+            act=$( cd "$I" && cat in | { LC_ALL=C ours $args 2>&1; echo "status $?"; } )
+        else
+            exp=$( cd "$I" && { LC_ALL=C gnu $args 2>&1; echo "status $?"; } < in )
+            act=$( cd "$I" && { LC_ALL=C ours $args 2>&1; echo "status $?"; } < in )
+        fi
+        exp=$(printf '%s' "$exp" | sed "s#${GNU_BIN:-/usr/bin}/##g")
+        if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); echo "PASS stdin $how: $args"
+        else FAIL=$((FAIL + 1)); echo "FAIL stdin $how: $args"; echo "     GNU : $exp"; echo "     OURS: $act"; fi
+    done
+done
+rm -rf "$I"
+
 print_summary
 [ "$FAIL" -eq 0 ]

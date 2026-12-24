@@ -174,7 +174,25 @@ Filters apply while walking, so an ignored directory is never opened. `--prune` 
 : Draw a tree from lists of paths (`.` means standard input) instead of reading directories. Handy to display the output of `find`, `tar tf` or `git ls-files`.
 
 -R, --condense, --compress, --hyperlink, --opt-toggle
-: Listed in the usage text but not implemented.
+: See below; **-R** is not implemented (tree 2.3.1 writes a `00Tree.html` into directories for it): it is reported on standard error and the listing is made as without it.
+
+--condense
+: A directory that holds only one listed entry, itself a directory, shares a line with it (`a/b/c`); the fields are those of the first.
+
+--compress=N
+: Narrower indentation: 2 and 3 take three and two columns, 4 and more none; a negative N also drops the blank before the name. XML and JSON indentation narrows with it.
+
+--hyperlink, --scheme=S, --authority=H
+: Wrap each name in an OSC 8 terminal link `S` `H` `:` absolute path. S without a `:` is ignored (`file://`); H is the host name by default. Controls, non-ASCII bytes, `%` and `!#$&'()*+,:;=?@[]` in the path are percent-encoded.
+
+--acl
+: Show the permissions, followed by `+` when the entry has a POSIX access control list, else a blank.
+
+--selinux
+: Not implemented: said on standard error; no label is shown.
+
+--opt-toggle
+: A switch given again after this turns it off.
 
 --
 : End of options.
@@ -600,9 +618,11 @@ See docs/compatibility/tree.md for details.
 - `-H` links encode `"`, `<`, `>`, `%` and non-ASCII bytes as well, where tree 2.3.1 lets a name end the attribute and writes bytes as `%FFFFFFC3`. With `-f`, links are not doubled.
 - `--gitignore` applies the patterns as git does (anchored patterns, `**`, negation); tree 2.3.1 does not apply some of them.
 - `--fromfile`: a listed name with something below it is always a directory (tree sometimes calls it a file in `-J`, `-X` and `-F`); `-P` and `--prune` on tab files differ in corner cases.
-- Not implemented: `--hyperlink`, `--compress`, `--condense`, `-R`, `--opt-toggle`, ACL and SELinux display.
-- The multi-root JSON/XML output reproduces tree's separators only for the cases covered by the tests; a symbolic link to the start directory in -J output lacks tree's empty `contents` array.
-- --charset names other than UTF-8 and ASCII only change the last connector (`&middot;--`) like tree does; the 'Valid charsets' list for a missing argument is not printed.
+- Not implemented: `-R` and `--selinux`; each is said on standard error.
+- `--hyperlink` encodes `%` and non-ASCII bytes correctly (tree 2.3.1 leaves `%` and writes `%FFFFFFC3`), and below a followed link names the path through the link, where tree substitutes the link's text.
+- `--condense` with `--filelimit` applies the limit to the last directory of the line; tree 2.3.1 then reports `error opening dir`.
+- The multi-root JSON/XML output reproduces tree's separators only for the cases covered by the tests.
+- --charset names other than UTF-8 and ASCII only change the last connector (`&middot;--`) like tree does.
 
 # SEE ALSO
 

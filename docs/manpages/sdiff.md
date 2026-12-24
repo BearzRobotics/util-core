@@ -29,7 +29,7 @@ At each group of differences sdiff prints `%` (without a newline) and reads a co
 
 # CONVENTIONS
 
-FILE1 is the left column and FILE2 the right. A `-` means standard input (not for both files: `sdiff: both files cannot be standard input`). Width means print columns, default 130 (each side gets about half minus the marker column). Tab stops every 8 columns, so the columns line up with TAB characters; `-t` expands tabs to spaces.
+FILE1 is the left column and FILE2 the right. A `-` means standard input; named twice (without `-o`) it is read once and compared with itself. Width means print columns, default 130 (each side gets about half minus the marker column). Tab stops every 8 columns, so the columns line up with TAB characters; `-t` expands tabs to spaces.
 
 # OPTIONS
 

@@ -106,5 +106,31 @@ for opt in -e -E -A -x -X -3; do
     run_cmp "dots in the old lines $opt" $opt "$dots/G" "$dots/H" "$dots/G"
 done
 
+# `-` named twice, and every missing operand is reported (issue 7, H29, E15).
+I=$(mktemp -d); printf 'a\nb\n' > "$I/in"; printf 'a\nc\n' > "$I/y"; : > "$I/ok"
+for args in '- - y' 'y - -' '- y -' '- - -' '-m - - y' '-e - y -' '-x - y -' '- y y' 'n1 n2 n3' 'n1 ok n3' '-m n1 n2 n3' '-e n1 n2 n3' 'n1 n2 ok' '-m ok n2 n3'; do
+    for how in pipe file; do
+        if [ $how = pipe ]; then
+            exp=$( cd "$I" && cat in | { LC_ALL=C gnu $args 2>&1; echo "status $?"; } )
+            act=$( cd "$I" && cat in | { LC_ALL=C ours $args 2>&1; echo "status $?"; } )
+        else
+            exp=$( cd "$I" && { LC_ALL=C gnu $args 2>&1; echo "status $?"; } < in )
+            act=$( cd "$I" && { LC_ALL=C ours $args 2>&1; echo "status $?"; } < in )
+        fi
+        exp=$(printf '%s' "$exp" | sed "s#${GNU_BIN:-/usr/bin}/##g")
+        if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); echo "PASS stdin $how: $args"
+        else FAIL=$((FAIL + 1)); echo "FAIL stdin $how: $args"; echo "     GNU : $exp"; echo "     OURS: $act"; fi
+    done
+done
+rm -rf "$I"
+
+# Ed scripts when files differ in a final newline only.
+N=$(mktemp -d); printf 'b\nb' > "$N/x"; printf 'b\nb\nb' > "$N/y"; printf 'b\nb\n' > "$N/z"
+printf 'a\n' > "$N/a"; printf 'b\n' > "$N/b"; printf 'a' > "$N/c"
+for opt in "" -e -E -A -x -X -3 -m "-m -e"; do
+    run_cmp "final newline $opt" $opt "$N/x" "$N/y" "$N/z"
+    run_cmp "final newline, old differs $opt" $opt "$N/a" "$N/b" "$N/c"
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

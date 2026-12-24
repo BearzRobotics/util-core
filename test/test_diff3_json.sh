@@ -31,6 +31,6 @@ check "overlap text" 'M b Q' "$(echo "$out" | jq -r '[.blocks[] | select(.kind==
 check "unchanged blocks present" true "$(echo "$out" | jq '[.blocks[] | .kind] | index("unchanged") != null')"
 ours --json -e mine old your >/dev/null 2>&1; check "--json -e refused" 2 $?
 ours --json -m mine old your >/dev/null 2>&1; check "--json -m refused" 2 $?
-check "--help lists --json" 1 "$(ours --help | grep -c -e '--json.*(not in GNU)')"
+check "--help lists --json" 1 "$(ours --help | grep -c -e '^ *--json.*(not in GNU)')"
 print_summary
 [ "$FAIL" -eq 0 ]

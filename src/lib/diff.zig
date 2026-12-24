@@ -47,6 +47,11 @@ pub const Palette = struct {
     hunk: []const u8 = "36",
     context: []const u8 = "",
     line_number: []const u8 = "",
+    /// What goes around the parameters (GNU's `lc` and `rc`), and the
+    /// parameters that end a colour (`rs`).
+    start: []const u8 = "\x1b[",
+    end: []const u8 = "m",
+    reset: []const u8 = "0",
 };
 
 pub const Options = struct {
@@ -444,7 +449,7 @@ pub const Printer = struct {
 
     fn contextLabel(p: *Printer, mark: []const u8, idx: usize, unidiff: bool) Io.Writer.Error!void {
         if (p.options.labels[idx]) |l| {
-            try p.w.print("{s} {s}\n", .{ mark, l });
+            try p.w.print("{s} {s}", .{ mark, l });
             return;
         }
         var buf: std.ArrayList(u8) = .empty;
@@ -452,23 +457,43 @@ pub const Printer = struct {
         const t = p.times[idx];
         const tm = tz.localtime(p.zone, t.sec);
         strftime.format(&buf, p.gpa, if (unidiff) "%Y-%m-%d %H:%M:%S.%N %z" else "%a %b %e %T %Y", &tm, t.sec, t.nsec) catch return error.WriteFailed;
-        try p.w.print("{s} {s}\t{s}\n", .{ mark, p.names[idx], buf.items });
+        try p.w.print("{s} {s}\t{s}", .{ mark, p.names[idx], buf.items });
     }
 
     fn contextHeader(p: *Printer, unidiff: bool) Io.Writer.Error!void {
-        const color = p.options.color;
-        if (color) try p.sgr(p.options.palette.header);
-        try p.contextLabel(if (unidiff) "---" else "***", 0, unidiff);
-        try p.contextLabel(if (unidiff) "+++" else "---", 1, unidiff);
-        if (color) try p.reset();
+        for (0..2) |i| {
+            const mark: []const u8 = if (i == 0) (if (unidiff) "---" else "***") else (if (unidiff) "+++" else "---");
+            try p.colorStart(p.options.palette.header);
+            try p.contextLabel(mark, i, unidiff);
+            try p.colorEnd();
+            try p.w.writeByte('\n');
+        }
     }
 
-    fn sgr(p: *Printer, params: []const u8) Io.Writer.Error!void {
-        if (params.len == 0) return;
-        try p.w.print("\x1b[{s}m", .{params});
+    /// Nothing without --color.
+    pub fn colorStart(p: *Printer, params: []const u8) Io.Writer.Error!void {
+        if (!p.options.color) return;
+        const pal = p.options.palette;
+        try p.w.print("{s}{s}{s}", .{ pal.start, params, pal.end });
     }
-    fn reset(p: *Printer) Io.Writer.Error!void {
-        try p.w.writeAll("\x1b[m");
+    pub fn colorEnd(p: *Printer) Io.Writer.Error!void {
+        try p.colorStart(p.options.palette.reset);
+    }
+
+    /// `printLine` in a colour, which ends before the newline.
+    fn colorLine(p: *Printer, params: []const u8, flag: []const u8, text: []const u8) Io.Writer.Error!void {
+        if (!p.options.color) return p.printLine(flag, text);
+        const nl = text.len > 0 and text[text.len - 1] == '\n';
+        const body = text[0 .. text.len - @intFromBool(nl)];
+        try p.colorStart(params);
+        if (!(p.options.suppress_blank_empty and nl and body.len == 0)) {
+            try p.w.writeAll(flag);
+            try p.w.writeByte(if (p.options.initial_tab) '\t' else ' ');
+        } else if (!std.mem.eql(u8, flag, " ")) try p.w.writeAll(flag);
+        try p.outputLine(body, flag);
+        try p.colorEnd();
+        try p.w.writeByte('\n');
+        if (!nl) try p.w.writeAll("\\ No newline at end of file\n");
     }
 
     /// One line with its flag (GNU's print_1_line).
@@ -544,6 +569,7 @@ pub const Printer = struct {
         if (an.changes == .unchanged) return;
         try p.begin();
         p.wrote_diff = true;
+        try p.colorStart(p.options.palette.hunk);
         try p.numberRange(',', an.first0, an.last0);
         try p.w.writeByte(switch (an.changes) {
             .old => 'd',
@@ -551,24 +577,16 @@ pub const Printer = struct {
             else => 'c',
         });
         try p.numberRange(',', an.first1, an.last1);
+        try p.colorEnd();
         try p.w.writeByte('\n');
-        const color = p.options.color;
         if (@intFromEnum(an.changes) & 1 != 0) {
             var i: isize = an.first0;
-            while (i <= an.last0) : (i += 1) {
-                if (color) try p.sgr(p.options.palette.delete);
-                try p.printLine("<", p.c.a.raw(@intCast(i)));
-                if (color) try p.reset();
-            }
+            while (i <= an.last0) : (i += 1) try p.colorLine(p.options.palette.delete, "<", p.c.a.raw(@intCast(i)));
         }
         if (an.changes == .changed) try p.w.writeAll("---\n");
         if (@intFromEnum(an.changes) & 2 != 0) {
             var i: isize = an.first1;
-            while (i <= an.last1) : (i += 1) {
-                if (color) try p.sgr(p.options.palette.add);
-                try p.printLine(">", p.c.b.raw(@intCast(i)));
-                if (color) try p.reset();
-            }
+            while (i <= an.last1) : (i += 1) try p.colorLine(p.options.palette.add, ">", p.c.b.raw(@intCast(i)));
         }
     }
 
@@ -616,17 +634,18 @@ pub const Printer = struct {
         const func: ?isize = if (p.options.function_regexp != null) p.findFunction(b.first0) else null;
         try p.begin();
         p.wrote_diff = true;
-        const color = p.options.color;
-        if (color) try p.sgr(p.options.palette.hunk);
         try p.w.writeAll("***************");
         if (func) |f| {
             try p.w.writeByte(' ');
             try p.w.writeAll(p.functionText(f));
         }
-        try p.w.writeAll("\n*** ");
+        try p.w.writeByte('\n');
+        try p.colorStart(p.options.palette.hunk);
+        try p.w.writeAll("*** ");
         try p.numberRange(',', b.first0, b.last0);
-        try p.w.writeAll(" ****\n");
-        if (color) try p.reset();
+        try p.w.writeAll(" ****");
+        try p.colorEnd();
+        try p.w.writeByte('\n');
         const items = hunk;
         if (@intFromEnum(an.changes) & 1 != 0) {
             var k: usize = 0;
@@ -635,14 +654,16 @@ pub const Printer = struct {
                 while (k < items.len and @as(isize, @intCast(items[k].edit.line0 + items[k].edit.deleted)) <= i) k += 1;
                 var prefix: []const u8 = " ";
                 if (k < items.len and @as(isize, @intCast(items[k].edit.line0)) <= i) prefix = if (items[k].edit.inserted > 0) "!" else "-";
-                try p.coloredLine(prefix, p.c.a.raw(@intCast(i)), prefix[0] != ' ', true);
+                // In colour a context half is all one colour.
+                try p.colorLine(p.options.palette.delete, prefix, p.c.a.raw(@intCast(i)));
             }
         }
-        if (color) try p.sgr(p.options.palette.hunk);
+        try p.colorStart(p.options.palette.hunk);
         try p.w.writeAll("--- ");
         try p.numberRange(',', b.first1, b.last1);
-        try p.w.writeAll(" ----\n");
-        if (color) try p.reset();
+        try p.w.writeAll(" ----");
+        try p.colorEnd();
+        try p.w.writeByte('\n');
         if (@intFromEnum(an.changes) & 2 != 0) {
             var k: usize = 0;
             var i = b.first1;
@@ -650,17 +671,9 @@ pub const Printer = struct {
                 while (k < items.len and @as(isize, @intCast(items[k].edit.line1 + items[k].edit.inserted)) <= i) k += 1;
                 var prefix: []const u8 = " ";
                 if (k < items.len and @as(isize, @intCast(items[k].edit.line1)) <= i) prefix = if (items[k].edit.deleted > 0) "!" else "+";
-                try p.coloredLine(prefix, p.c.b.raw(@intCast(i)), prefix[0] != ' ', false);
+                try p.colorLine(p.options.palette.add, prefix, p.c.b.raw(@intCast(i)));
             }
         }
-    }
-
-    fn coloredLine(p: *Printer, prefix: []const u8, text: []const u8, changed: bool, old_side: bool) Io.Writer.Error!void {
-        if (p.options.color and changed) {
-            try p.sgr(if (prefix[0] == '-' or (prefix[0] == '!' and old_side)) p.options.palette.delete else p.options.palette.add);
-            try p.printLine(prefix, text);
-            try p.reset();
-        } else try p.printLine(prefix, text);
     }
 
     fn unifiedRange(p: *Printer, first: isize, last: isize) Io.Writer.Error!void {
@@ -679,18 +692,17 @@ pub const Printer = struct {
         try p.begin();
         p.wrote_diff = true;
         const o = p.options;
-        const color = o.color;
-        if (color) try p.sgr(o.palette.hunk);
+        try p.colorStart(o.palette.hunk);
         try p.w.writeAll("@@ -");
         try p.unifiedRange(b.first0, b.last0);
         try p.w.writeAll(" +");
         try p.unifiedRange(b.first1, b.last1);
         try p.w.writeAll(" @@");
+        try p.colorEnd();
         if (func) |f| {
             try p.w.writeByte(' ');
             try p.w.writeAll(p.functionText(f));
         }
-        if (color) try p.reset();
         try p.w.writeByte('\n');
 
         var next: usize = 0;
@@ -709,29 +721,30 @@ pub const Printer = struct {
                 const e = hunk[next].edit;
                 var k = e.deleted;
                 while (k > 0) : (k -= 1) {
-                    const text = p.c.a.raw(@intCast(i));
+                    try p.unifiedChange(o.palette.delete, '-', p.c.a.raw(@intCast(i)));
                     i += 1;
-                    if (color) try p.sgr(o.palette.delete);
-                    try p.w.writeByte('-');
-                    if (o.initial_tab and !(o.suppress_blank_empty and text.len == 1 and text[0] == '\n')) try p.w.writeByte('\t');
-                    try p.outputLine(text, null);
-                    if (color) try p.reset();
-                    try p.noteIfMissing(text);
                 }
                 k = e.inserted;
                 while (k > 0) : (k -= 1) {
-                    const text = p.c.b.raw(@intCast(j));
+                    try p.unifiedChange(o.palette.add, '+', p.c.b.raw(@intCast(j)));
                     j += 1;
-                    if (color) try p.sgr(o.palette.add);
-                    try p.w.writeByte('+');
-                    if (o.initial_tab and !(o.suppress_blank_empty and text.len == 1 and text[0] == '\n')) try p.w.writeByte('\t');
-                    try p.outputLine(text, null);
-                    if (color) try p.reset();
-                    try p.noteIfMissing(text);
                 }
                 next += 1;
             }
         }
+    }
+
+    fn unifiedChange(p: *Printer, params: []const u8, flag: u8, text: []const u8) Io.Writer.Error!void {
+        const o = p.options;
+        const nl = text.len > 0 and text[text.len - 1] == '\n';
+        try p.colorStart(params);
+        try p.w.writeByte(flag);
+        if (o.initial_tab and !(o.suppress_blank_empty and text.len == 1 and nl)) try p.w.writeByte('\t');
+        // A colour ends before the newline.
+        try p.outputLine(if (o.color and nl) text[0 .. text.len - 1] else text, null);
+        try p.colorEnd();
+        if (o.color and nl) try p.w.writeByte('\n');
+        try p.noteIfMissing(text);
     }
 
     fn noteIfMissing(p: *Printer, text: []const u8) Io.Writer.Error!void {

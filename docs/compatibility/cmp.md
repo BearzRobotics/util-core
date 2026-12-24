@@ -22,7 +22,6 @@ GNU diffutils 3.12 (`/usr/bin/cmp --version` on the development machine). Consul
 
 ## Known deviations and gaps
 
-- A directory operand fails when it is first read ("Is a directory"), as in GNU, but a directory compared with itself is equal.
 - Not run on macOS or Windows.
 
 ## Library

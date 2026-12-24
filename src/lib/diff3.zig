@@ -56,6 +56,9 @@ pub const Flags = struct {
     /// third (the default report), as GNU does.
     common_middle: bool = false,
     external: ?External = null,
+    /// When both sides changed, a missing final newline does not tell their
+    /// lines apart, as for GNU's ed scripts (without -m).
+    newline_optional: bool = false,
 };
 
 pub const ParseError = error{ OutOfMemory, IncompleteLastLine, BadControl, BadLeadingChars, BadSeparator };
@@ -275,7 +278,13 @@ pub fn merge3(gpa: std.mem.Allocator, mine: []const u8, older: []const u8, yours
             if (same) {
                 var k: usize = 0;
                 while (k < rc[0]) : (k += 1) {
-                    if (!std.mem.eql(u8, ls[others[0]].raw(rs[0] + k), ls[others[1]].raw(rs[1] + k))) {
+                    var a = ls[others[0]].raw(rs[0] + k);
+                    var b = ls[others[1]].raw(rs[1] + k);
+                    if (flags.newline_optional) {
+                        a = std.mem.trimEnd(u8, a, "\n");
+                        b = std.mem.trimEnd(u8, b, "\n");
+                    }
+                    if (!std.mem.eql(u8, a, b)) {
                         same = false;
                         break;
                     }

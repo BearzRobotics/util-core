@@ -3,6 +3,8 @@
 # output is not a terminal both copy their input), and the interactive
 # behaviour on a pseudo-terminal (test/pty_less.py, needs python3).
 UTIL="less"
+# The options the user keeps in LESS would change what both show.
+unset LESS
 . "$(dirname "$0")/testlib.sh"
 
 F="$TEST_TMP/in.txt"
@@ -21,8 +23,28 @@ CMP_STDIN="$F" run_cmp "stdin implicit"
 CMP_STDIN="$F" run_cmp "stdin by name -"   -
 
 check() { d=$1; shift; if "$@" >/dev/null 2>&1; then PASS=$((PASS+1)); echo "PASS $d"; else FAIL=$((FAIL+1)); echo "FAIL $d"; fi; }
-check "missing file fails"       sh -c "! $BIN_DIR/less $TEST_TMP/nope 2>/dev/null"
-check "missing file still shows the others" sh -c "$BIN_DIR/less $TEST_TMP/nope $F 2>/dev/null | grep -q three; [ \$? -eq 0 ]"
+# Off a terminal, what cannot be shown is said on standard output with status
+# 0, as GNU less does (issue 7, M10).
+mkdir "$TEST_TMP/dir"; : > "$TEST_TMP/unreadable"; chmod 000 "$TEST_TMP/unreadable"
+run_cmp "missing file"            "$TEST_TMP/nope"
+run_cmp "missing file among others" "$F" "$TEST_TMP/nope" "$TEST_TMP/odd.txt" "$F"
+run_cmp "two missing files"       "$TEST_TMP/nope" "$TEST_TMP/nope2"
+run_cmp "a directory"             "$TEST_TMP/dir"
+check "a directory with -f"       sh -c "$BIN_DIR/less -f $TEST_TMP/dir | grep -q '^read error'"
+run_cmp "a device"                /dev/null
+run_cmp "a device with -f"        -f /dev/null
+[ -r "$TEST_TMP/unreadable" ] || run_cmp "an unreadable file" "$TEST_TMP/unreadable"
+# GNU's long options (M8).
+for o in --file-size --intr=x --no-number-headers --rscroll=x --status-line --line-num-width=5 --search-options=W --proc-backspace --PROC-BACKSPACE --proc-return --PROC-TAB --no-vbell --old-bot --match-shift=3 --no-search-header-lines --no-search-header-columns --status-col-width=3 --use-backslash; do
+    run_cmp "option $o" $o "$F"
+done
+# Messages of options that leave the input copied (M9).
+for o in "-k$TEST_TMP/nope" "--lesskey-file=$TEST_TMP/nope" --color=Sd --color=zz "--use-color --color=Sr"; do
+    run_cmp "message $o" $o "$F"
+done
+printf 'x\n' | "$BIN_DIR/less" -o "$TEST_TMP/log" >/dev/null 2>&1
+check "-o keeps no log off a terminal" test ! -e "$TEST_TMP/log"
+check "a full disk is silent, as in GNU" sh -c "$BIN_DIR/less $F >/dev/full 2>$TEST_TMP/full.err && test ! -s $TEST_TMP/full.err"
 check "--help"                   sh -c "$BIN_DIR/less --help | grep -q 'Usage: less'"
 check "--version"                sh -c "$BIN_DIR/less --version | grep -q 'less (util-core)'"
 # Status 1 and a reason: a missing or crashing less must not pass (VIEW-028).
@@ -48,11 +70,6 @@ else
     skip_test "screen comparison (needs tmux, bash and /usr/bin/less)"
 fi
 # A read error is not the end of the file (VIEW-027).
-out=$( (ulimit -v 1000000; "$BIN_DIR/less" "$TEST_TMP") </dev/null 2>&1 >/dev/null; echo "status $?")
-case $out in
-*"Is a directory"*"status 1") PASS=$((PASS + 1)); echo "PASS less of a directory" ;;
-*) FAIL=$((FAIL + 1)); echo "FAIL less of a directory: $out" ;;
-esac
 out=$( (ulimit -v 1000000; "$BIN_DIR/less" /proc/self/mem) </dev/null 2>&1 >/dev/null; echo "status $?")
 case $out in
 *"Input/output error"*"status 1") PASS=$((PASS + 1)); echo "PASS less read error" ;;

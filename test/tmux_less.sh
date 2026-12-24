@@ -105,3 +105,50 @@ cmp_screen "word wrap"               $N "--wordwrap odd"
 cmp_screen "quit at end, second"     $N "-e g" G ' '
 cmp_screen "quit at end, first"      $N "-E g" ' ' ' ' ' '
 cmp_screen "quit with :q"            $N "-X g" ':q'
+
+# Filtering, tags, programs, lesskey and LESSOPEN.
+printf 'world\tf\t/^line 7$/;"\tf\nworld\tf\t20\nzz\tg\t2\n' > tags
+printf 'X forw-line 3\nZ quit c\n^A goto-end\n\\kd goto-end\nx shell cat g\\n\n' > keys
+printf '#!/bin/sh\necho edited "$1" >> "$2"\n' > ed; chmod +x ed
+printf 'x\n' > 'q "r" $HOME `id` z'
+cmp_screen "filter"                  $N f '&' 'match' Enter
+cmp_screen "two filters"             $N f '&' 'match' Enter '&' '2' Enter
+cmp_screen "filter inverted"         $N f '&' '!' 'line' Enter
+cmp_screen "filter literal, undone"  $N f '&' C-r 'line 4' Enter '&' Enter
+cmp_screen "filter, ends and search" $N f '&' '1' Enter G g j '/2' Enter
+cmp_screen "filter matching nothing" $N f '&' 'zzz' Enter
+cmp_screen "-t"                      $N '-t world'
+cmp_screen "-t then t, T"            $N '-t world' t t T
+cmp_screen ":t"                      $N g ':t world' Enter
+cmp_screen "-T and t"                $N '-T tags -t zz'
+# (What the command got: GNU less does not leave its output on the screen.)
+cmp_screen "shell and % #"           $N 'f g' '!echo % "#"' Enter
+cmp_screen "v reloads the file"      EDITOR=./ed g v
+cmp_screen "lesskey"                 LESSKEYIN=keys f X
+cmp_screen "lesskey shell"           LESSKEYIN=keys f x
+cmp_screen "--lesskey-src"           $N '--lesskey-src=keys f' X X
+cmp_screen "lesskey content"         "LESSKEY_CONTENT='X forw-line 5'" f X
+cmp_screen "LESSSECURE: no lesskey"  "LESSSECURE=1 LESSKEYIN=keys" f X
+cmp_screen "LESSSECURE: no shell"    LESSSECURE=1 f '!' Enter
+cmp_screen "LESSSECURE_ALLOW"        "LESSSECURE=1 LESSSECURE_ALLOW=sh" f '!cat g' Enter
+# What LESSOPEN shows (the rows, without ~ and where on the screen they are).
+content() { "$@" | grep -v '^~*$\|done  (press RETURN)'; }
+pre() { # DESCRIPTION ENVIRONMENT ARGS
+    local d=$1 want got; shift
+    want=$(content screen "$gnu" "$@"); got=$(content screen "$bin" "$@")
+    if [ "$want" = "$got" ]; then echo "PASS $d"; else echo "FAIL $d"; diff <(echo "$want") <(echo "$got") | head -12; fi
+}
+pre "pipe the screen"           $N f '|' . 'cat > o' Enter Enter '!cat o' Enter
+pre "pipe to a mark"            $N f 10j ma 20j '|' a 'sed -n "1p;\$p" > o' Enter Enter '!cat o' Enter
+pre "LESSOPEN pipe"             "LESSOPEN='|echo PRE %s'" g
+pre "LESSOPEN empty, ||"        "LESSOPEN='||true %s'" g
+pre "LESSOPEN failing, ||"      "LESSOPEN='||false %s'" g
+pre "LESSOPEN replacement file" "LESSOPEN='echo f %s >/dev/null; echo f'" g
+pre "LESSOPEN, -L"              "LESSOPEN='|echo PRE %s'" '-L g'
+pre "LESSOPEN, LESSSECURE"      "LESSSECURE=1 LESSOPEN='|echo PRE %s'" g
+# The name goes to the shell as one word, and nothing in it runs.
+screen "$bin" "LESSOPEN='|echo %s >/dev/null'" "'q \"r\" \$HOME \`touch PWNED\`'" >/dev/null
+printf 'x\n' > 'n;touch PWNED;$(touch PWNED) `touch PWNED`'
+screen "$bin" EDITOR=true 'n*' v '!echo %' Enter >/dev/null
+screen "$bin" "LESSOPEN='|echo %s'" 'n*' >/dev/null
+if [ -e PWNED ]; then echo "FAIL a file name ran as a command"; else echo "PASS a file name is data to the shell"; fi

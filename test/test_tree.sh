@@ -237,4 +237,47 @@ check_out "-H encodes a quote in a link" 'href=".q/a%22%3E%3Cb%3E/"' -H . q
 printf '/x\na/**/x\n' > g/.gitignore
 check_out "--gitignore: anchored and ** patterns" '3 directories, 0 files' --gitignore g
 
-cd /; print_summary
+cd /; # --compress, --condense, --hyperlink, --acl, --opt-toggle, -i and -L in
+# XML and JSON (issue 7, M11).
+N=$(mktemp -d); ( cd "$N"; mkdir -p c/d1/d2 c/only/f1dir k/a/b/c k2/a k3/a/b k4/a/.h k4/a/b/c i m
+  : > c/d1/d2/a; : > c/d1/d2/b; : > c/only/f1dir/z; ln -s d1 c/dl; : > k/a/b/c/f; chmod 700 k/a
+  ln -s ../../k k2/a/l; : > k4/a/b/c/x; : > k4/a/b/y; : > i/f; printf 'f\n\tline one\n\tline two\n' > i/.info
+  : > m/.h; : > m/f; : > 'm/q#? &'; command -v setfacl >/dev/null 2>&1 && setfacl -m u:nobody:r m/f 2>/dev/null; true )
+cd "$N"
+for loc in C C.UTF-8; do
+  CMP_LOCALE=$loc
+  for n in 1 2 3 4 0 -1 -2 -3 -4 x; do
+    for f in "" -A -S --charset=iso-8859-1 "-H ." -J -X --info -p; do td "$loc tree --compress $n $f" --compress $n $f c i; done
+  done
+  for o in "" -f -d -p -l -J -X "--du -s" "-L 1" "-L 2" -F --prune -a --dirsfirst "-I y" "-P x --prune" "-H ." "-J -p" "-J -L 2" "-X -L 2" -pD -i; do
+    td "$loc tree --condense $o" --condense $o c k k2 k3 k4
+  done
+  for o in "-i -J" "-i -X" "-i -J --noreport" "-i -X --du" "-J -L 1" "-J -L 2" "-X -L 3"; do td "$loc tree $o" $o c nope; done
+  for o in --acl "--acl -s" "--acl -J" "--acl -p" "--opt-toggle -a -a" "-a --opt-toggle -a" "--opt-toggle -d -d" "--opt-toggle -p -p" "--opt-toggle -F -F" "--opt-toggle -h -h" "--opt-toggle -s -h" "--opt-toggle --du --du" "--opt-toggle --noreport --noreport"; do
+    td "$loc tree $o" $o m
+  done
+  for o in "" -f -C "-C -F" "--scheme x" "--scheme x://" --scheme=abc: -J -p -l --condense; do
+    td "$loc tree --hyperlink $o" --hyperlink --authority A $o m c
+  done
+  td "$loc tree --hyperlink default authority" --hyperlink c
+done
+cd "$W/t"; rm -rf "$N"
+
+# Start operands that are links, files or missing, one and several.
+N=$(mktemp -d); ( cd "$N"; mkdir a b; : > a/f; printf 12345 > g; ln -s g lg; ln -s a la; ln -s g lf; ln -s nowhere dang )
+cd "$N"; CMP_LOCALE=C
+for o in "" -s -p "--du" "--du -s" "-H ." -F "-C -F" -J -X "-J -s" "-J --du" "-J -l" "-f"; do
+    for s in "a b" "a nope b" "nope nope" la "la a" g lg lf dang "dang a" "a/" "g a"; do
+        td "tree $o $s" $o $s
+    done
+done
+cd "$W/t"; rm -rf "$N"
+
+# A missing option value is said without the whole usage (issue 7, E16).
+for o in -L -P -I -o -T -H --filelimit --sort --charset --timefmt --compress --scheme --gitfile; do
+    exp=$(LC_ALL=C gnu $o 2>&1; echo "status $?"); act=$(LC_ALL=C ours $o 2>&1; echo "status $?")
+    if [ "$exp" = "$act" ]; then PASS=$((PASS + 1)); printf "PASS missing value of %s\n" "$o"
+    else FAIL=$((FAIL + 1)); printf "FAIL missing value of %s\n" "$o"; fi
+done
+
+print_summary

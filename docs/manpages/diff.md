@@ -14,7 +14,7 @@ diff - compare files line by line (show differences, make patches, compare direc
 
 diff compares FILE1 and FILE2 line by line and writes the differences, by default in the traditional "normal" format. It is the tool for seeing what changed between two versions of a text file or a directory tree, for producing a patch (`-u`, `-c`, `-e`) that patch(1) or ed(1) can apply, and for checking in a script whether two files are the same (`-q`, or the exit status). For binary files and for finding the first differing byte use cmp(1); for merging three versions use diff3(1); for a two-column view use sdiff(1) or `diff -y`.
 
-FILE may be `-` for standard input (only once). If both operands are directories their entries are compared in name order; `-r` descends into subdirectories. If one operand is a directory, the file in it with the other operand's name is used, so `diff notes.txt backup/` compares `notes.txt` with `backup/notes.txt`.
+FILE may be `-` for standard input (named twice, it is read once and compared with itself). If both operands are directories their entries are compared in name order; `-r` descends into subdirectories. If one operand is a directory, the file in it with the other operand's name is used, so `diff notes.txt backup/` compares `notes.txt` with `backup/notes.txt`.
 
 The result is not always a minimal edit script: like GNU diff, lines that match nothing in the other file are set aside first, very large inputs use a cut-off, and runs of changes are moved to where they merge with their neighbours. `-d` asks for a smaller result. The output agrees with GNU diff 3.12 hunk for hunk (see the compatibility record for the measured agreement).
 
@@ -46,7 +46,7 @@ Output style
 : Unified format with NUM lines (default 3), the usual patch format. A number alone (`-3`) sets the amount of context without choosing the format. The header is `--- FILE1<TAB>TIME` and `+++ FILE2<TAB>TIME`.
 
 -e, --ed
-: An ed script (hunks in reverse order so that line numbers stay valid). -f is the forward variant, -n the RCS format.
+: An ed script (hunks in reverse order so that line numbers stay valid). -f (`--forward-ed`) is the forward variant, -n the RCS format.
 
 -y, --side-by-side
 : Two columns, `|` for changed lines, `<` only in FILE1, `>` only in FILE2. `-W NUM` sets the width (default 130), `--left-column` shows only the left column of common lines, `--suppress-common-lines` omits them, `--tabsize=NUM` sets tab stops.
@@ -67,7 +67,7 @@ Output style
 : Pass each file's output through the page formatter, titled `diff OPTIONS FILE1 FILE2`, as GNU does with `pr -h`. The formatter is this project's own `pr` library, run in the same process; the page header carries the current time.
 
 --color[=WHEN]; --palette=PALETTE
-: Colour the output (`never`, `always`, `auto`; `yes`/`force`, `no`/`none`, `tty`/`if-tty` are synonyms). Plain `--color` means `auto`, which colours only when standard output is a terminal. Default colours: added green, removed red, headers bold, hunk headers cyan; the palette uses the `ad`, `de`, `hd` and `ln` capabilities. Not combinable with --json.
+: Colour the output (`never`, `always`, `auto`; `yes`/`force`, `no`/`none`, `tty`/`if-tty` are synonyms). Plain `--color` means `auto`, which colours only when standard output is a terminal. Default colours: added green, removed red, headers bold, hunk headers cyan. PALETTE is in the `LS_COLORS` syntax and takes `ad` (added), `de` (deleted), `hd` (header), `ln` (hunk line numbers), `lc` and `rc` (what goes before and after a colour's parameters, default ESC `[` and `m`), `rs` (the parameters that end a colour, default `0`) and `ec` (accepted, unused). It is read only when the output is coloured; a bad palette is reported and the output is then not coloured. Not combinable with --json.
 
 Comparison
 
@@ -117,7 +117,7 @@ Option interactions and precedence
 # OPERANDS
 
 FILE1, FILE2
-: Files or directories. Both must exist unless `-N` (or `--unidirectional-new-file` for the first). `-` is standard input. If one is a directory and the other a file, the file name is looked up in the directory. If you name a directory and a file that is not in it, `diff: d1/f1: No such file or directory`.
+: Files or directories. Both must exist unless `-N` (or `--unidirectional-new-file` for the first). `-` is standard input (read once when named twice). If one is a directory and the other a file, the file name is looked up in the directory. If you name a directory and a file that is not in it, `diff: d1/f1: No such file or directory`.
 
 With `--from-file=FILE1`, every operand is compared with FILE1; with `--to-file=FILE2` every operand is compared with FILE2; then one or more operands are accepted.
 
@@ -129,7 +129,7 @@ Files are read whole into memory; a file larger than 1 GiB is refused with an er
 
 Standard output
 
-The report in the chosen style, or the JSON text. With directories, one block per difference: `Only in d1: name`, `Common subdirectories: d1/sub and d2/sub` (not with -r), `File X is a regular file while file Y is a directory`, `Binary files X and Y differ`, and with -r each differing file is preceded by the line `diff -r X Y` (the options you gave, then the names) as GNU does.
+The report in the chosen style, or the JSON text. With directories, one block per difference: `Only in d1: name`, `Common subdirectories: d1/sub and d2/sub` (not with -r), `File X is a regular file while file Y is a directory`, `Binary files X and Y differ`, and with -r each differing file is preceded by the line `diff -r X Y` (the options you gave, then the names) as GNU does. In `diff` lines and `---`/`+++`/`***` headers a name with a blank, a double quote, a control character or (outside a UTF-8 locale) a non-ASCII byte is written as a C string; in other messages it is quoted as for a shell when needed; a `--label` is shown as given. Inside directories, two device files are equal when their device numbers are (else `Character special files 'X' (M, N) and 'Y' (M, N) differ`), and a FIFO or socket equals only itself (`File X is a fifo while file Y is a fifo`). With `--no-dereference` a symbolic link and a file of another kind differ.
 
 Standard error
 
