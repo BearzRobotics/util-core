@@ -17,6 +17,7 @@ GNU coreutils 9.7 (`/usr/bin/paste --version` on the development machine, instal
 
 - Parallel mode: the delimiter list restarts for every output line; an exhausted file acts as empty lines; output stops when all files are exhausted.
 - Serial mode: one output line per file, the delimiter list restarts for every file; an empty file gives an empty line.
+- A line is passed on in pieces as it is read, so its length does not affect memory use (GNU behaves the same way).
 - Every `-` operand reads successive lines from the one standard input; with no operand standard input is used (GNU; POSIX requires an operand).
 - A missing file stops processing before any output (exit 1), as GNU.
 

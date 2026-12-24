@@ -104,4 +104,11 @@ run_shell_cmp 'paste -d '\''\r\v'\'' f f f' 'paste -d '\''\r\v'\'' f f f'
 run_shell_cmp 'paste -s missing f' 'paste -s missing f'
 run_shell_cmp 'paste -s sub f' 'paste -s sub f'
 
+# A line with no end is passed on as it is read, under a memory limit.
+for args in '/dev/zero' '-s /dev/zero' '- /dev/zero'; do
+    n=$(printf 'a\n' | (ulimit -v 1000000; timeout 20 "$BIN_DIR/paste" $args 2>/dev/null) | head -c 100000000 | wc -c)
+    if [ "$n" -eq 100000000 ]; then PASS=$((PASS + 1)); echo "PASS paste $args streams an endless line"
+    else FAIL=$((FAIL + 1)); echo "FAIL paste $args: $n bytes of an endless line"; fi
+done
+
 print_summary
