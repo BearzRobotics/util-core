@@ -171,7 +171,8 @@ fn compare(env: Env, out: *stickyout.Out, sides: *[2]Side, options: Options, sep
     }
     if (disorder) {
         out.flush();
-        observer.emit(.{ .kind = .input_disorder });
+        // GNU stops at a failed write, before this summary.
+        if (!out.failed) observer.emit(.{ .kind = .input_disorder });
         return true;
     }
     return false;
