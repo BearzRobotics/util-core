@@ -316,5 +316,7 @@ for args in '- -' '-s - -' '-y - -' '-D X - -' '-c - -' 'n1 n2' '-N n1 n2'; do
 done
 rm -rf "$I"
 
+run_cmp "--forward-ed" --forward-ed o n
+
 print_summary
 [ "$FAIL" -eq 0 ]

@@ -101,6 +101,7 @@ pub fn main(ctx: cli.Context) u8 {
         .{ .name = "context", .arg = .optional, .id = O.context },
         .{ .name = "unified", .arg = .optional, .id = O.unified },
         .{ .name = "ed", .id = 'e' },
+        .{ .name = "forward-ed", .id = 'f' },
         .{ .name = "rcs", .id = 'n' },
         .{ .name = "side-by-side", .id = 'y' },
         .{ .name = "width", .arg = .required, .id = 'W' },

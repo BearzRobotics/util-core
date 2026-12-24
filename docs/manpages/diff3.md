@@ -21,7 +21,7 @@ The differences between OLDFILE and each of the others are computed and blocks t
 | `====3` | Only YOURFILE differs. |
 | `====` | All three differ: a conflict (overlap). |
 
-A FILE of `-` is standard input (once).
+A FILE of `-` is standard input. It may be named twice if neither is the common file (OLDFILE with `-m` and ed scripts, else YOURFILE); the later one gets the input and the other is empty.
 
 The default report lists each block with the line range in every file (`1:2c`, `3:6a`, ...) and the text, indented by two spaces. In `N:Xc` the number is the file (1 = MYFILE, 2 = OLDFILE, 3 = YOURFILE), X the line or range, `c` means the lines changed, `a` that text was added after line X (an empty range). The ed and merge options turn the result into an ed script or the merged file.
 
@@ -37,7 +37,7 @@ The default report lists each block with the line range in every file (`1:2c`, `
 
 # CONVENTIONS
 
-The order of the operands matters: MYFILE, OLDFILE (the common ancestor, in the middle), YOURFILE. File numbers in the report are in that same order. `-` is standard input.
+The order of the operands matters: MYFILE, OLDFILE (the common ancestor, in the middle), YOURFILE. File numbers in the report are in that same order. `-` is standard input (see SYNOPSIS for naming it twice).
 
 # OPTIONS
 
