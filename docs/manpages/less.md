@@ -239,7 +239,6 @@ less: FILE: ...; not logging
 * The pager keeps all input in memory.
 * Searching does not wrap past the end of the file and stays in the shown file.
 * Editing (`v`), filtering (`&`), shell escapes (`!`, `|`), tags, lesskey files and `LESSOPEN` are not available.
-* Wide and combining characters are counted as one column each.
 * `-r` is treated as `-R`.
 
 # TROUBLESHOOTING
