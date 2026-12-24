@@ -26,13 +26,13 @@ FILE operands are paths. **--** ends option processing, so `rm -- -x` removes a 
 : Ignore nonexistent files and arguments, never prompt. Also selects the "never ask" mode, so it cancels an earlier **-i** or **-I**. The last of **-f**, **-i**, **-I**, **--interactive** on the command line wins. With **-f** and no operands **rm** exits 0 silently (without it: "missing operand", status 1). **-f** does not hide other errors: permission denied, "Is a directory" and "Directory not empty" are still reported and still give status 1.
 
 -i
-: Prompt before every removal (same as **--interactive=always**). With **-r** the question "descend into directory" is asked before entering each directory, then a removal question for every entry and for the emptied directory.
+: Prompt before every removal (same as **--interactive=always**). With **-r** the question "descend into directory" is asked before entering each directory that has something in it, then a removal question for every entry and for the emptied directory. An empty directory gets the one removal question.
 
 -I
-: Prompt once, and only when there are more than three operands or **-r** is given: `rm: remove 5 arguments recursively?` ("argument" is singular for one operand; "recursively" appears only with **-r**). A "no" ends the run with status 0 and nothing removed. Otherwise nothing is asked. Less intrusive than **-i**.
+: Prompt once, and only when there are more than three operands or **-r** is given: `rm: remove 5 arguments recursively?` ("argument" is singular for one operand; "recursively" appears only with **-r**). A "no" ends the run with status 0 and nothing removed. After that, only write-protected files and directories are asked about, as without any option. Less intrusive than **-i**.
 
 --interactive[=WHEN]
-: **never** (also **no**, **none**) = no prompts; **once** = **-I**; **always** (also **yes**) = **-i**. Without WHEN it means **always**. Unambiguous prefixes (`--interactive=o`) are accepted. Anything else fails with "invalid argument ... for '--interactive'" and lists the valid words. Any form of **--interactive** cancels an earlier **-f** (but a later **-f** cancels it).
+: **never** (also **no**, **none**) = no prompts; **once** = **-I**; **always** (also **yes**) = **-i**. Without WHEN it means **always**. Unambiguous prefixes (`--interactive=o`) are accepted. Anything else fails with "invalid argument ... for '--interactive'" (an empty WHEN: "ambiguous argument") and lists the valid words. Any form of **--interactive** cancels an earlier **-f** (but a later **-f** cancels it).
 
 -r, -R, --recursive
 : Remove directories and their contents recursively. Symbolic links are removed, not entered. Refuses `.` and `..` as the last component of an operand and refuses `/` (see **--preserve-root**).
@@ -47,7 +47,7 @@ FILE operands are paths. **--** ends option processing, so `rm -- -x` removes a 
 : With **-r**, do not cross onto another file system: a directory whose device differs from that of its command-line operand is skipped with "skipping 'path', since it's on a different device"; the parent is then kept and the status is 1.
 
 --preserve-root[=all], --no-preserve-root
-: Refuse to operate recursively on `/` (default). As in GNU, `/` is recognised by device and inode, so a bind mount of it, or a link to it with a trailing slash, is refused too, with or without /proc; if `/` cannot be examined nothing is removed ("failed to get attributes of '/'"). **--no-preserve-root** must be written in full (an abbreviation fails with "you may not abbreviate the --no-preserve-root option"). `=all` is treated as plain **--preserve-root**; any other value fails with "unrecognized --preserve-root argument". The failsafe only applies with **-r**.
+: Refuse to operate recursively on `/` (default). As in GNU, `/` is recognised by device and inode, so a bind mount of it, or a link to it with a trailing slash, is refused too, with or without /proc; if `/` cannot be examined nothing is removed ("failed to get attributes of '/'"). **--no-preserve-root** must be written in full (an abbreviation fails with "you may not abbreviate the --no-preserve-root option"). `=all` also refuses (with **-r** or **-d**) a directory operand that is on another device than its parent: "skipping 'path', since it's on a different device" and "and --preserve-root=all is in effect". Any other value fails with "unrecognized --preserve-root argument". The failsafe only applies with **-r**.
 
 --json-in
 : Take the files from JSON records on standard input, one array or one object per line, as `ls --json` and `find -json` write them: each file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands. Nothing is read as JSON without this option. Not in GNU rm. A `path` containing U+FFFD with no `path_bytes` is refused. Questions (`-i`, `-I`) find standard input used up and are answered no. A directory listed before its contents needs `-r`, and `-f` to be quiet about what is then gone.
@@ -62,18 +62,30 @@ A single `-` is an ordinary file name, not standard input. There is no glob expa
 # DECISION ORDER FOR ONE OPERAND
 
     lstat(path) fails?
-      |-- ENOENT and -f ........ ignore silently (status unchanged)
+      |-- -f and ENOENT or ENOTDIR (`rm -f file/`) ... ignore silently
       `-- otherwise ............ "cannot remove ...: reason", status 1
     is a directory?
-      |-- no -r ................ -d: rmdir it;  else "Is a directory"
-      `-- -r ................... refuse . .. /, --one-file-system check,
-                                 -i "descend?", empty it, then rmdir
+      |-- no -r, no -d ......... "Is a directory"
+      |-- -d without -r ........ not empty: "Directory not empty", no question;
+      |                          else ask if due, then rmdir
+      `-- -r ................... refuse . .. /, --one-file-system check;
+                                 not empty: ask "descend into ...?" if due
+                                 (a "no" keeps it and everything above it);
+                                 empty it; ask "remove directory?" if due; rmdir
     not a directory:
       |-- -i ................... always ask "remove ...?"
-      |-- default, stdin is a terminal, file not writable, not a symlink
+      |-- no -f, stdin is a terminal, file not writable, not a symlink
       |                          ask "remove write-protected ...?"
-      `-- -f, -I, --interactive=never, stdin not a terminal: no question
+      `-- otherwise ............ no question
     unlink(); on failure report errno, status 1
+
+A question about a directory is "due" with **-i**, and also when standard
+input is a terminal, **-f** was not given and the directory is not writable
+(the question then says "write-protected"). A directory that cannot be read is
+removed if it is empty, without a question; when a question would be due,
+**rm -r** instead reports "Permission denied" and leaves it, **rm -rd** asks
+"remove ...?" first, and **rm -d** asks "attempt removal of inaccessible
+directory?".
 
 # INPUT, OUTPUT AND STREAMS
 
@@ -88,7 +100,7 @@ Write-protection is judged with access(2) for the current user, not by mode bits
 | 0 | Everything requested was removed, or nothing was requested (**-f** with no operands, **-I** answered no, **--json-in** with no records). A declined **-i** question is not an error. |
 | 1 | An operand could not be removed, a refused operand (`.`, `/`), a bad option or a missing operand. |
 
-A directory kept because a child failed does not produce a second message.
+A directory kept because something in it could not be removed usually gets no message of its own. A directory in which a file was declined is still offered for removal (or removed) and reports "Directory not empty", status 1; one that was declined before rm went into it is left silently, as are the directories above it.
 
 # ENVIRONMENT
 
@@ -174,7 +186,7 @@ Stay on one file system when cleaning a mount point's cache:
 `rm: skipping 'd/mnt', since it's on a different device`
 : **--one-file-system** declined to cross a mount; the parent is kept, status 1.
 
-A directory you cannot read: **rm** first tries to remove it as if empty (not with **-i**); if that fails you get `cannot remove 'dir': Permission denied` and the contents stay. Run `chmod u+rx dir` and retry.
+A directory you cannot read: **rm** first tries to remove it as if empty (not when it would have asked about it); if that fails you get `cannot remove 'dir': Permission denied` and the contents stay. Run `chmod u+rx dir` and retry.
 
 Nothing was removed and no message appeared: an answer to a prompt was not `y`, or **--json-in** read no records.
 
@@ -190,7 +202,8 @@ See docs/compatibility/rm.md for details.
 
 # LIMITATIONS
 
-- `--preserve-root=all` does not compare devices against the parent.
+- Names are quoted as in the C locale: in a UTF-8 locale a non-ASCII name is shown escaped, where GNU shows it as it is.
+- **---presume-input-tty** (GNU's hidden option, for tests) is accepted: it makes rm behave as if standard input were a terminal.
 
 
 # SEE ALSO

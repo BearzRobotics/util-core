@@ -2,8 +2,6 @@
 //! rm: thin wrapper over `util_core.rm` (decision 0004). Parses arguments the
 //! way GNU rm does, asks the questions and words the diagnostics; the removal
 //! walk is in src/lib/rm.zig.
-//!
-//! Deviations: --preserve-root=all is treated as plain --preserve-root.
 
 const std = @import("std");
 const cli = @import("../cli.zig");
@@ -12,7 +10,7 @@ const rm = @import("../lib/rm.zig");
 const sys = @import("../sys.zig");
 const Io = std.Io;
 
-const long_names = [_][]const u8{ "force", "interactive", "one-file-system", "no-preserve-root", "preserve-root", "recursive", "dir", "verbose", "help", "version", "json-in" };
+const long_names = [_][]const u8{ "force", "interactive", "one-file-system", "no-preserve-root", "preserve-root", "recursive", "dir", "verbose", "help", "version", "json-in", "-presume-input-tty" };
 
 const Interactive = rm.Interactive;
 const Config = rm.Options;
@@ -28,6 +26,8 @@ pub fn main(ctx: cli.Context) u8 {
     defer files.deinit(ctx.gpa);
     var only_operands = false;
     var json_in = false;
+    // ---presume-input-tty: GNU's hidden option for testing the prompts.
+    var presume_tty = false;
     for (ctx.args) |a_z| {
         const a: []const u8 = a_z;
         if (only_operands or a.len < 2 or a[0] != '-') {
@@ -72,19 +72,24 @@ pub fn main(ctx: cli.Context) u8 {
                     } else if (matchWord(w, &.{ "always", "yes" })) {
                         cfg.interactive = .always;
                     } else {
-                        cli.warn(ctx, "invalid argument {f} for '--interactive'\nValid arguments are:\n  - 'never', 'no', 'none'\n  - 'once'\n  - 'always', 'yes'\nTry '{s} --help' for more information.", .{ cli.quoteC(w), ctx.name });
+                        const how = if (w.len == 0) "ambiguous" else "invalid";
+                        cli.warn(ctx, "{s} argument {f} for '--interactive'\nValid arguments are:\n  - 'never', 'no', 'none'\n  - 'once'\n  - 'always', 'yes'\nTry '{s} --help' for more information.", .{ how, cli.quoteC(w), ctx.name });
                         return 1;
                     }
                     cfg.force = false;
                 },
                 2 => cfg.one_file_system = true,
-                3 => cfg.preserve_root = false,
+                3 => {
+                    cfg.preserve_root = false;
+                    cfg.preserve_root_all = false;
+                },
                 4 => {
                     if (value) |v| {
                         if (!std.mem.eql(u8, v, "all")) {
                             cli.warn(ctx, "unrecognized --preserve-root argument: {f}", .{cli.quoteC(v)});
                             return 1;
                         }
+                        cfg.preserve_root_all = true;
                     }
                     cfg.preserve_root = true;
                 },
@@ -93,6 +98,7 @@ pub fn main(ctx: cli.Context) u8 {
                 7 => cfg.verbose = true,
                 8 => return help(ctx),
                 10 => json_in = true,
+                11 => presume_tty = true,
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
             continue;
@@ -134,7 +140,7 @@ pub fn main(ctx: cli.Context) u8 {
         cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
-    cfg.stdin_tty = Io.File.stdin().isTty(ctx.io) catch false;
+    cfg.stdin_tty = presume_tty or (Io.File.stdin().isTty(ctx.io) catch false);
 
     var out = cli.Out.init(ctx.io);
     var st: State = .{ .ctx = ctx, .out = &out };
@@ -158,6 +164,8 @@ pub fn main(ctx: cli.Context) u8 {
 fn report(context: ?*anyopaque, ev: rm.Event) void {
     const st: *State = @ptrCast(@alignCast(context.?));
     const ctx = st.ctx;
+    // As GNU: the -v lines so far go out before anything on standard error.
+    if (ev != .removed) st.out.flush();
     switch (ev) {
         .removed => |r| st.out.print("{s} {f}\n", .{ if (r.dir) "removed directory" else "removed", cli.quoteA(r.path) }),
         .failed => |f| cli.warn(ctx, "cannot remove {f}: {s}", .{ cli.quoteA(f.path), sys.errnoText(f.errno) }),
@@ -169,6 +177,10 @@ fn report(context: ?*anyopaque, ev: rm.Event) void {
         },
         .unknown_root => |e| cli.warn(ctx, "failed to get attributes of '/': {s}", .{sys.errnoText(e)}),
         .other_device => |p| cli.warn(ctx, "skipping {f}, since it's on a different device", .{cli.quoteA(p)}),
+        .preserve_all => |p| {
+            cli.warn(ctx, "skipping {f}, since it's on a different device", .{cli.quoteA(p)});
+            cli.warn(ctx, "and --preserve-root=all is in effect", .{});
+        },
     }
 }
 
@@ -178,8 +190,11 @@ fn confirm(context: ?*anyopaque, p: rm.Prompt) bool {
     // Without memory for the question the answer is no.
     const gpa = st.ctx.gpa;
     const q = switch (p.action) {
-        .descend => std.fmt.allocPrint(gpa, "descend into directory {f}? ", .{cli.quoteA(p.path)}) catch return false,
-        .remove => std.fmt.allocPrint(gpa, "remove {s}{s} {f}? ", .{ if (p.write_protected) "write-protected " else "", kindWords(p.kind, p.size), cli.quoteA(p.path) }) catch return false,
+        .descend => std.fmt.allocPrint(gpa, "descend into {s}directory {f}? ", .{ if (p.write_protected) "write-protected " else "", cli.quoteA(p.path) }) catch return false,
+        .remove => if (p.inaccessible)
+            std.fmt.allocPrint(gpa, "attempt removal of inaccessible directory {f}? ", .{cli.quoteA(p.path)}) catch return false
+        else
+            std.fmt.allocPrint(gpa, "remove {s}{s} {f}? ", .{ if (p.write_protected) "write-protected " else "", kindWords(p.kind, p.size), cli.quoteA(p.path) }) catch return false,
     };
     defer gpa.free(q);
     return ask(st.ctx, q);

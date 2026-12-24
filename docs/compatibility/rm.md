@@ -1,6 +1,6 @@
 # rm: compatibility record
 
-Status: implemented with the gaps listed below; differential tests pass against GNU rm 9.7 in the C locale. Date: 2026-11-07
+Status: implemented with the gaps listed below; differential tests pass against GNU rm 9.7 in the C locale. Date: 2026-12-24
 
 ## Reference
 
@@ -14,13 +14,14 @@ GNU coreutils 9.7 (`/usr/bin/rm --version` on the development machine, installed
 - `-d, --dir`: Remove empty directories.
 - `-v, --verbose`: Explain what is being done.
 - `--one-file-system`: With -r, skip (and report) directories on a different device from the command-line argument; the parent is then kept and the exit status is 1.
-- `--preserve-root[=all], --no-preserve-root`: Refuse to operate recursively on `/` (default). As in GNU, `/` is recognised by device and inode, so a bind mount of it, or a link to it with a trailing slash, is refused too, with or without /proc; if `/` cannot be examined nothing is removed. --no-preserve-root must be written in full. `=all` is treated as plain --preserve-root.
+- `--preserve-root[=all], --no-preserve-root`: Refuse to operate recursively on `/` (default). As in GNU, `/` is recognised by device and inode, so a bind mount of it, or a link to it with a trailing slash, is refused too, with or without /proc; if `/` cannot be examined nothing is removed. --no-preserve-root must be written in full. `=all` also skips a directory operand on another device than its parent.
 - `--help, --version`: Print help or version and exit.
 
 ## Supported behaviour
 
-- Prompts read answers from standard input and follow GNU's wording (`descend into directory`, `remove regular empty file`, `remove write-protected ...`).
-- A directory whose contents could not all be removed (error or --one-file-system skip) is left in place without a further prompt; declined prompts do not block the parent's own prompt.
+- Prompts read answers from standard input and follow GNU's wording (`descend into [write-protected] directory`, `remove regular empty file`, `remove write-protected ...`, `attempt removal of inaccessible directory`), and are asked in the same cases as GNU 9.7: a differential matrix over directory modes, options and answers agrees.
+- `---presume-input-tty` (hidden in GNU) is accepted.
+- A directory whose contents could not all be removed (error, --one-file-system skip, or a declined `descend` or empty directory) is left in place without a further prompt; after a declined file the directory is still asked about and reports `Directory not empty`.
 - Exit status 0 when everything requested was removed (or missing with -f), 1 otherwise.
 - As GNU rm, a recursive removal works relative to the open directories: a directory is opened without following a symbolic link, checked to be the one that was examined, and its contents are examined and removed through that descriptor, so renaming things in the tree meanwhile cannot send rm outside it. Paths longer than PATH_MAX are removed. Unlike GNU, rm stops with `File name too long` below 10000 levels (4000 in a debug build) or 64 KiB of path. The same applies to the removal of the source by `mv` across file systems.
 
@@ -34,7 +35,8 @@ None. Behaviour that is not GNU's is listed under "Known deviations and gaps".
 
 ## Known deviations and gaps
 
-- `--preserve-root=all` does not compare devices against the parent.
+- File names in messages are quoted as in the C locale also in a UTF-8 locale.
+- `rm --=x` says `unrecognized option`; GNU lists every option as ambiguous.
 
 ## Tests
 

@@ -2,9 +2,6 @@
 //! rm library: remove files or directories.
 //! References: GNU coreutils manual "rm invocation" (9.7); POSIX.1-2024 rm.
 //!
-//! Deviations: --preserve-root=all is treated as plain --preserve-root (the
-//! caller maps both to `preserve_root`).
-//!
 //! The walk is descriptor-relative (dirat.zig): each directory is opened in
 //! its parent without following a symbolic link, checked to be the one that
 //! was examined, and everything in it is examined and removed through that
@@ -30,14 +27,17 @@ pub const Interactive = enum { never, once, always, default };
 
 pub const Options = struct {
     force: bool = false,
-    /// `.once` is the caller's business (one prompt before `run`); the
-    /// library treats it like `.never`.
+    /// `.once` is one prompt before `run`, which is the caller's business; the
+    /// library then treats it like `.default`.
     interactive: Interactive = .default,
     recursive: bool = false,
     /// -d: remove empty directories.
     dirs: bool = false,
     verbose: bool = false,
     preserve_root: bool = true,
+    /// Also leave an operand directory that is on another device than its
+    /// parent (--preserve-root=all).
+    preserve_root_all: bool = false,
     one_file_system: bool = false,
     /// Standard input is a terminal (enables the default write-protect prompt).
     stdin_tty: bool = false,
@@ -59,6 +59,8 @@ pub const Event = union(enum) {
     unknown_root: sys.E,
     /// A directory on another device with --one-file-system.
     other_device: []const u8,
+    /// An operand on another device than its parent with preserve_root_all.
+    preserve_all: []const u8,
 };
 pub const Observer = common.Observer(Event);
 
@@ -68,8 +70,11 @@ pub const Prompt = struct {
     kind: Io.File.Kind,
     size: u64,
     action: enum { descend, remove },
-    /// For `.remove`: the file is not writable.
+    /// The file is not writable.
     write_protected: bool = false,
+    /// For `.remove`: a directory that cannot be read, so whether it is empty
+    /// is not known (-d).
+    inaccessible: bool = false,
 };
 
 /// Returns true to proceed.
@@ -130,6 +135,18 @@ fn removeArg(st: *State, path: []const u8) void {
     _ = remove(st, null, path, path, true);
 }
 
+/// What became of one file, and so what to do about the directory holding it.
+const Fate = enum {
+    gone,
+    /// It is still there, but the directory is still to be removed (and will
+    /// say that it is not empty): a declined file, a directory declined after
+    /// it was emptied, or a file that could not be examined.
+    left,
+    /// The directories above are left without a word: a failure, or a
+    /// directory declined before anything in it was touched.
+    skip,
+};
+
 /// Whether `a` and `b` are the same file: so is "/" under any name, such as
 /// a bind mount of it or a symbolic link to it followed by a slash.
 fn sameFile(a: sys.FileStat, b: sys.FileStat) bool {
@@ -145,10 +162,13 @@ const Target = struct {
     path: []const u8,
 };
 
-fn failed(st: *State, path: []const u8, errno: sys.E) bool {
+/// Report that `path` could not be removed. With -f a file that turns out not
+/// to exist, as with a trailing slash on a non-directory, is no failure.
+fn failed(st: *State, path: []const u8, errno: sys.E) Fate {
+    if (st.opts.force and (errno == .NOENT or errno == .NOTDIR)) return .gone;
     st.observer.emit(.{ .failed = .{ .path = path, .errno = errno } });
     st.fail();
-    return false;
+    return .skip;
 }
 
 /// No Windows file has "*" or "?" in its name, and asking for one fails as
@@ -158,27 +178,35 @@ fn namesNothing(path: []const u8, errno: sys.E) bool {
     return builtin.os.tag == .windows and errno == .INVAL and std.mem.indexOfAny(u8, path, "*?") != null;
 }
 
-/// Remove one file (recursively when asked). Returns true when it is gone.
-fn remove(st: *State, parent: ?*dirat.Level, name: []const u8, path: []const u8, is_arg: bool) bool {
+/// Remove one file (recursively when asked).
+fn remove(st: *State, parent: ?*dirat.Level, name: []const u8, path: []const u8, is_arg: bool) Fate {
     const cfg = st.opts;
     const file: Target = .{ .parent = parent, .name = name, .path = path };
     var le: sys.E = .SUCCESS;
     const lst = sys.fileStatAt(dirat.fdOf(parent), name, false, &le) orelse {
-        if (cfg.force and (le == .NOENT or namesNothing(path, le))) return true;
-        return failed(st, path, le);
+        if (cfg.force and namesNothing(path, le)) return .gone;
+        // GNU examines the file first only when it may have to ask about it,
+        // and then still tries the directory holding it; otherwise the
+        // failure is one to remove it, like any other.
+        const may_ask = cfg.interactive == .always or (cfg.interactive != .never and cfg.stdin_tty);
+        const fate = failed(st, path, if (!may_ask and le == .NOENT and slashedLink(file)) .NOTDIR else le);
+        return if (fate == .skip and may_ask) .left else fate;
     };
 
     if (lst.isDir()) {
-        if (!cfg.recursive) {
-            if (cfg.dirs) return removeEmptyDir(st, file, lst);
-            return failed(st, path, .ISDIR);
-        }
         // Decided on the examination the walk is then bound to (`lst`).
-        if (is_arg) if (st.root) |root| if (sameFile(lst, root)) {
+        if (is_arg and cfg.recursive) if (st.root) |root| if (sameFile(lst, root)) {
             st.observer.emit(.{ .refuse_root = .{ .path = path, .literal = std.mem.eql(u8, path, "/") } });
             st.fail();
-            return false;
+            return .skip;
         };
+        if (!cfg.recursive and !cfg.dirs) return failed(st, path, .ISDIR);
+        if (is_arg and cfg.preserve_root and cfg.preserve_root_all and otherThanParent(st, path, lst)) {
+            st.observer.emit(.{ .preserve_all = path });
+            st.fail();
+            return .skip;
+        }
+        if (!cfg.recursive) return removeDirOnly(st, file, lst);
         if (cfg.one_file_system) {
             const dev = dirat.devOf(lst);
             if (is_arg) {
@@ -186,93 +214,144 @@ fn remove(st: *State, parent: ?*dirat.Level, name: []const u8, path: []const u8,
             } else if (dev != st.root_dev) {
                 st.observer.emit(.{ .other_device = path });
                 st.fail();
-                return false;
+                return .skip;
             }
         }
-        if (cfg.interactive == .always) {
-            if (!st.confirm.ask(.{ .path = path, .kind = .directory, .size = lst.size, .action = .descend })) return false;
-        }
-        return switch (removeContents(st, file, lst)) {
-            .empty => removeEmptyDir(st, file, lst),
-            .gone => true,
-            .kept => false, // GNU leaves the directory without asking again
-        };
+        return removeTree(st, file, lst);
     }
 
     // Anything that is not a directory.
     const kind = kindOf(lst.mode);
-    switch (cfg.interactive) {
-        .always => {
-            const wp = kind != .sym_link and !writable(file);
-            if (!st.confirm.ask(.{ .path = path, .kind = kind, .size = lst.size, .action = .remove, .write_protected = wp })) return false;
-        },
-        .default => if (cfg.stdin_tty and kind != .sym_link and !writable(file)) {
-            if (!st.confirm.ask(.{ .path = path, .kind = kind, .size = lst.size, .action = .remove, .write_protected = true })) return false;
-        },
-        else => {},
+    const protected = kind != .sym_link and (cfg.interactive == .always or (cfg.interactive != .never and cfg.stdin_tty)) and !writable(file);
+    if (cfg.interactive == .always or protected) {
+        if (!st.confirm.ask(.{ .path = path, .kind = kind, .size = lst.size, .action = .remove, .write_protected = protected })) return .left;
     }
     if (sys.unlinkAt(dirat.fdOf(parent), name, false)) |e| return failed(st, path, e);
     if (cfg.verbose) st.observer.emit(.{ .removed = .{ .path = path, .dir = false } });
-    return true;
+    return .gone;
 }
 
-const Contents = enum {
-    /// The directory is to be removed now.
-    empty,
-    /// It could not be entered, but was empty and has been removed.
-    gone,
-    /// Something is left: a failure or a declined prompt.
-    kept,
-};
+/// Whether the name is a symbolic link followed by a slash, which removing it
+/// refuses as not a directory even when the link leads nowhere.
+fn slashedLink(file: Target) bool {
+    const bare = std.mem.trimEnd(u8, file.name, "/");
+    if (bare.len == file.name.len or bare.len == 0) return false;
+    var err: sys.E = .SUCCESS;
+    const st = sys.fileStatAt(dirat.fdOf(file.parent), bare, false, &err) orelse return false;
+    return st.isLink();
+}
 
-/// Remove everything in the directory `dir`.
+/// Whether the directory `path` is on another device than its parent.
+fn otherThanParent(st: *State, path: []const u8, lst: sys.FileStat) bool {
+    const up = std.fmt.allocPrint(st.env.gpa, "{s}/..", .{path}) catch return true;
+    defer st.env.gpa.free(up);
+    var err: sys.E = .SUCCESS;
+    const above = sys.fileStat(up, true, &err) orelse return false;
+    return dirat.devOf(above) != dirat.devOf(lst);
+}
+
+/// Whether removing the directory `dir` is something to ask about.
+fn asksAbout(st: *const State, dir: Target) bool {
+    return switch (st.opts.interactive) {
+        .always => true,
+        .never => false,
+        .default, .once => st.opts.stdin_tty and !writable(dir),
+    };
+}
+
+/// Ask (if this is something to ask about) before removing the directory
+/// itself. True to go on.
+fn askRemoveDir(st: *State, dir: Target, size: u64, inaccessible: bool) bool {
+    if (!asksAbout(st, dir)) return true;
+    return st.confirm.ask(.{ .path = dir.path, .kind = .directory, .size = size, .action = .remove, .write_protected = !writable(dir), .inaccessible = inaccessible });
+}
+
+/// Remove the directory itself, already agreed to.
+fn unlinkDir(st: *State, dir: Target) ?sys.E {
+    if (sys.unlinkAt(dirat.fdOf(dir.parent), dir.name, true)) |e| return e;
+    if (st.opts.verbose) st.observer.emit(.{ .removed = .{ .path = dir.path, .dir = true } });
+    return null;
+}
+
+/// Remove a directory that could not be listed (`why`): it goes if it is
+/// empty, and otherwise the reason it could not be listed is reported.
+fn removeUnlisted(st: *State, dir: Target, why: sys.E) Fate {
+    if (unlinkDir(st, dir) == null) return .gone;
+    st.observer.emit(.{ .unreadable = .{ .path = dir.path, .errno = why } });
+    st.fail();
+    return .skip;
+}
+
+/// rm -d without -r.
+fn removeDirOnly(st: *State, dir: Target, seen: sys.FileStat) Fate {
+    var level: dirat.Level = undefined;
+    var err: sys.E = dirat.enter(&level, dir.parent, dir.name, .{ .expect = seen }) orelse .SUCCESS;
+    var nonempty = false;
+    if (err == .SUCCESS) {
+        if (sys.readDirNamesFd(st.env.gpa, level.fd, &err)) |names| {
+            nonempty = names.len != 0;
+            sys.freeDirEntries(st.env.gpa, names);
+        }
+        _ = dirat.leave(&level);
+    }
+    if (nonempty) return failed(st, dir.path, .NOTEMPTY);
+    if (!askRemoveDir(st, dir, seen.size, err == .ACCES)) return .skip;
+    if (err == .ACCES) return removeUnlisted(st, dir, err);
+    return removeEmptyDir(st, dir, seen);
+}
+
+/// Remove the directory `dir` and everything in it.
 /// On return `dir.parent` is open again, or a failure has been reported.
-fn removeContents(st: *State, dir: Target, seen: sys.FileStat) Contents {
+fn removeTree(st: *State, dir: Target, seen: sys.FileStat) Fate {
     const env = st.env;
     var level: dirat.Level = undefined;
     if (dirat.enter(&level, dir.parent, dir.name, .{ .expect = seen, .same_device = st.opts.one_file_system })) |e| {
         // A directory that cannot be read can be removed if it is empty. As
-        // GNU, not with -i, which has promised to look into it.
-        if (e == .ACCES and st.opts.interactive != .always) {
-            if (st.opts.interactive == .default and st.opts.stdin_tty and !writable(dir)) {
-                if (!st.confirm.ask(.{ .path = dir.path, .kind = .directory, .size = seen.size, .action = .remove, .write_protected = true })) return .kept;
+        // GNU, not when that is something to ask about, unless -d allows it.
+        if (e == .ACCES) {
+            if (st.opts.dirs) {
+                if (!askRemoveDir(st, dir, seen.size, false)) return .left;
+                return removeUnlisted(st, dir, e);
             }
-            if (sys.unlinkAt(dirat.fdOf(dir.parent), dir.name, true) == null) {
-                if (st.opts.verbose) st.observer.emit(.{ .removed = .{ .path = dir.path, .dir = true } });
-                return .gone;
-            }
+            if (!asksAbout(st, dir)) return removeUnlisted(st, dir, e);
         }
         st.observer.emit(.{ .unreadable = .{ .path = dir.path, .errno = e } });
         st.fail();
-        return .kept;
+        return .skip;
     }
-    var kept = false;
+    var fate: Fate = .gone;
+    var empty = false;
     var de: sys.E = .SUCCESS;
     if (sys.readDirNamesFd(env.gpa, level.fd, &de)) |names| {
         defer sys.freeDirEntries(env.gpa, names);
-        for (names) |n| {
+        empty = names.len == 0;
+        if (!empty and asksAbout(st, dir)) {
+            if (!st.confirm.ask(.{ .path = dir.path, .kind = .directory, .size = seen.size, .action = .descend, .write_protected = !writable(dir) })) fate = .skip;
+        }
+        if (fate != .skip) for (names) |n| {
             // A level that could not be reopened cannot be worked in further.
             if (!level.open) break;
             const separator = if (std.mem.endsWith(u8, dir.path, "/")) "" else "/";
             const child = std.fmt.allocPrint(env.gpa, "{s}{s}{s}", .{ dir.path, separator, n.name }) catch {
-                _ = failed(st, dir.path, .NOMEM);
-                kept = true;
+                fate = failed(st, dir.path, .NOMEM);
                 break;
             };
             defer env.gpa.free(child);
-            if (!remove(st, &level, n.name, child, false)) kept = true;
-        }
+            if (remove(st, &level, n.name, child, false) == .skip) fate = .skip;
+        };
     } else {
         st.observer.emit(.{ .unreadable = .{ .path = dir.path, .errno = de } });
         st.fail();
-        kept = true;
+        fate = .skip;
     }
     if (dirat.leave(&level)) |e| {
         // The way back is gone: someone moved this directory meanwhile.
         _ = failed(st, dir.path, e);
-        return .kept;
+        return .skip;
     }
-    return if (kept) .kept else .empty;
+    if (fate == .skip) return .skip;
+    if (!askRemoveDir(st, dir, seen.size, false)) return if (empty) .skip else .left;
+    return removeEmptyDir(st, dir, seen);
 }
 
 fn kindOf(mode: u32) Io.File.Kind {
@@ -292,22 +371,13 @@ fn writable(file: Target) bool {
     return sys.accessAt(dirat.fdOf(file.parent), file.name, 2) == null;
 }
 
-fn removeEmptyDir(st: *State, dir: Target, lst: sys.FileStat) bool {
-    const cfg = st.opts;
+fn removeEmptyDir(st: *State, dir: Target, lst: sys.FileStat) Fate {
     const path = dir.path;
-    if (cfg.interactive == .always) {
-        if (!st.confirm.ask(.{ .path = path, .kind = .directory, .size = lst.size, .action = .remove, .write_protected = !writable(dir) })) return false;
-    } else if (cfg.interactive == .default and cfg.stdin_tty and !writable(dir)) {
-        if (!st.confirm.ask(.{ .path = path, .kind = .directory, .size = lst.size, .action = .remove, .write_protected = true })) return false;
-    }
-    if (sys.unlinkAt(dirat.fdOf(dir.parent), dir.name, true)) |e| {
-        // rmdir("/") says EBUSY; GNU's message is the one for a non-empty directory.
-        // Likewise "." (EINVAL) is reported as a non-empty directory.
-        var root_err: sys.E = .SUCCESS;
-        const root = sys.fileStat("/", false, &root_err);
-        const busy_root = (e == .BUSY and root != null and sameFile(lst, root.?)) or (e == .INVAL and std.mem.endsWith(u8, std.mem.trimEnd(u8, path, "/"), "."));
-        return failed(st, path, if (busy_root) .NOTEMPTY else e);
-    }
-    if (cfg.verbose) st.observer.emit(.{ .removed = .{ .path = path, .dir = true } });
-    return true;
+    const e = unlinkDir(st, dir) orelse return .gone;
+    // rmdir("/") says EBUSY; GNU's message is the one for a non-empty directory.
+    // Likewise "." (EINVAL) is reported as a non-empty directory.
+    var root_err: sys.E = .SUCCESS;
+    const root = sys.fileStat("/", false, &root_err);
+    const busy_root = (e == .BUSY and root != null and sameFile(lst, root.?)) or (e == .INVAL and std.mem.endsWith(u8, std.mem.trimEnd(u8, path, "/"), "."));
+    return failed(st, path, if (busy_root) .NOTEMPTY else e);
 }

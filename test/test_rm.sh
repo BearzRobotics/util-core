@@ -213,7 +213,6 @@ if unshare -rm true 2>/dev/null; then
 else
     echo "SKIP: unshare -rm is not available"
 fi
-rm -f "$yes_all" "$no_all" "$mixed"
 # A directory that cannot be listed is reported with the read error, and rm
 # fails. The case only ever names its own temporary directory.
 d=$(mktemp -d); mkdir "$d/src"; : > "$d/src/a"
@@ -275,5 +274,67 @@ run_tree "-r unreadable empty"     "$unread" -r e
 run_tree "-rv unreadable empty"    "$unread" -rv e
 run_tree "-d unreadable empty"     "$unread" -d e/empty
 TREE_STDIN="$yes_all" run_tree "-ri unreadable empty" "$unread" -ri e
+
+printf "\n[ Prompts with a terminal (---presume-input-tty, issue #3) ]\n"
+# A declined "descend" must leave everything below alone: rm once removed the
+# files under a write-protected directory without asking.
+wp='mkdir -p sub/deep; : > sub/a; : > sub/deep/b; chmod 500 sub'
+TREE_STDIN="$no_all"  run_tree "-rv write-protected dir, no"    "$wp" ---presume-input-tty -rv sub
+TREE_STDIN="$yes_all" run_tree "-rv write-protected dir, yes"   "$wp" ---presume-input-tty -rv sub
+TREE_STDIN="$no_all"  run_tree "nested write-protected dir, no" 'mkdir -p a/b; : > a/b/f; : > a/g; chmod 500 a/b' ---presume-input-tty -rv a
+printf 'y\ny\nn\ny\ny\n' > "$TMPDIR/ans3"
+printf 'y\ny\ny\nn\ny\n' > "$TMPDIR/ans4"
+printf 'y\nn\ny\ny\n' > "$TMPDIR/ans2"
+for a in "$TMPDIR/ans2" "$TMPDIR/ans3" "$TMPDIR/ans4"; do
+    n=${a##*/}
+    TREE_STDIN="$a" run_tree "-ri declined file in a tree ($n)"  'mkdir -p z/y; : > z/y/q' -ri z
+    TREE_STDIN="$a" run_tree "-ri declined empty dir ($n)"       'mkdir -p z/y; : > z/g' -ri z
+done
+TREE_STDIN="$yes_all" run_tree "-ri empty dir asks once"         'mkdir d' -ri d
+TREE_STDIN="$no_all"  run_tree "declined write-protected file"   'mkdir z; : > z/q; : > z/r; chmod 400 z/q' ---presume-input-tty -rv z
+for m in 700 500 300 100 000 600 400 200; do
+    for s in "mkdir d; chmod $m d" "mkdir d; : > d/f; chmod $m d"; do
+        for a in -r -ri -rd -d -di -rf -df; do
+            TREE_STDIN="$yes_all" run_tree "$a mode $m ($s) yes" "$s" ---presume-input-tty $a d
+            TREE_STDIN="$no_all"  run_tree "$a mode $m ($s) no"  "$s" ---presume-input-tty $a d
+        done
+    done
+done
+TREE_STDIN="$no_all" run_tree "-I still asks about write-protected" ': > f; chmod 400 f' ---presume-input-tty -I f
+run_tree "--interactive=never does not ask"     ': > f; chmod 400 f' ---presume-input-tty --interactive=never f
+
+printf "\n[ -f and names that cannot exist ]\n"
+slash='echo a > f; ln -s f link; mkdir sub; : > sub/x; ln -s sub ld; mkdir e; ln -s e le; ln -s nowhere dang'
+for a in "-f f/" "f/" "-rf link/" "-rf ld/" "-f ld/" "-r ld/" "-rf le/" "-r le/" "-d le/" "-f dang/" "dang/" "-f f/x" "f/x" "-d f/"; do
+    run_tree "rm $a" "$slash" $a
+done
+run_tree "--interactive= is ambiguous" "$S" --interactive= a
+run_tree "---presume-input-tty alone"  "$S" ---presume-input-tty a
+
+# --preserve-root=all leaves an operand on another device than its parent.
+if unshare -rm true 2>/dev/null; then
+    OW="$(mktemp -d)"
+    pra() { # DESC ARGS...
+        d="$1"; shift
+        for t in gnu ours; do
+            if [ $t = gnu ]; then bin=/usr/bin/rm; else bin="$BIN_DIR/rm"; fi
+            rm -rf "$OW/$t"; mkdir -p "$OW/$t/d/m"; ln -s d/m "$OW/$t/l"
+            ( cd "$OW/$t" && unshare -rm sh -c "mount -t tmpfs t d/m && : > d/m/x && mkdir d/m/s && { LC_ALL=C $bin \"\$@\" > ../$t.out 2> ../$t.err; echo \$? > ../$t.rc; find d/m | sort >> ../$t.out; }" sh "$@" )
+            sed "s#$bin#rm#g" "$OW/$t.err" > "$OW/$t.err2"
+        done
+        if cmp -s "$OW/gnu.out" "$OW/ours.out" && cmp -s "$OW/gnu.err2" "$OW/ours.err2" && cmp -s "$OW/gnu.rc" "$OW/ours.rc"; then
+            PASS=$((PASS + 1)); echo "PASS $d"
+        else
+            FAIL=$((FAIL + 1)); echo "FAIL $d"; head -n 4 "$OW/gnu.err2" "$OW/ours.err2"
+        fi
+    }
+    pra "--preserve-root=all mount point"      -rv --preserve-root=all d/m/
+    pra "--preserve-root=all below the mount"  -rv --preserve-root=all d/m/s
+    pra "--preserve-root=all link to mount"    -rf --preserve-root=all l/
+    pra "--preserve-root=all -d"               -dv --preserve-root=all d/m
+    rm -rf "$OW"
+else
+    skip_test "--preserve-root=all (needs unshare -rm)"
+fi
 
 print_summary
