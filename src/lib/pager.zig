@@ -204,6 +204,41 @@ pub const Options = struct {
     /// off the alternate screen.
     mouse: bool = false,
     keep_screen: bool = false,
+    /// Take the keys for what only the caller can do, because it opens files
+    /// or runs programs: `v`, `!`, `#`, `|`, `:t`, `t` and `T`. They then set
+    /// `Pager.request`. Off, so that a program that shows text never gains a
+    /// way to run another unless it asks for one.
+    host_commands: bool = false,
+};
+
+/// What a key asked of the caller (only with `Options.host_commands`). The
+/// text is valid until the next key.
+pub const Request = union(enum) {
+    /// v: edit the shown file.
+    edit,
+    /// ! and #: run a shell command. An empty one asks for a shell. With
+    /// `prompt_style` (#) it is expanded as a prompt string is.
+    shell: struct { command: []const u8, prompt_style: bool },
+    /// |: give lines `from` up to and including `to` of the shown file (see
+    /// `linesBytes`) to a shell command.
+    pipe: struct { command: []const u8, from: usize, to: usize },
+    /// :t: go to this tag.
+    tag: []const u8,
+    /// t and T: so many tags on, or back.
+    tag_step: isize,
+};
+
+/// What the line being typed at the bottom is for.
+const Input = enum { search, filter, shell, pshell, mark, pipe, tag };
+
+/// One & pattern.
+const Filter = struct {
+    pattern: []u8,
+    /// Null for a plain text one.
+    compiled: ?posixre.Compiled,
+    finder: ?posixre.Finder = null,
+    invert: bool,
+    ignore_case: bool,
 };
 
 const number_cols = 8; // "%7d "
@@ -292,6 +327,23 @@ pub const Pager = struct {
     /// A search could not look at a line for want of memory.
     search_failed: bool = false,
     name: []const u8 = "",
+    input_kind: Input = .search,
+    /// Only the lines that match all of these are shown (&).
+    filters: std.ArrayList(*Filter) = .empty,
+    /// For each line, whether the filters were found to show it: 0 not looked
+    /// at, 1 shown, 2 hidden.
+    filtered: std.ArrayList(u8) = .empty,
+    /// See `Request`; the caller takes it and sets it back to null.
+    request: ?Request = null,
+    /// The command of the last ! (for !!).
+    last_shell: std.ArrayList(u8) = .empty,
+    /// The lines that the command being typed after | is to get.
+    pipe_from: usize = 0,
+    pipe_to: usize = 0,
+    /// The file shown before this one.
+    previous_file: ?usize = null,
+    /// Shown in place of the file name prompt, as for "(tag 1 of 2)".
+    note: []const u8 = "",
 
     pub fn init(gpa: std.mem.Allocator, opts: Options, rows: usize, cols: usize) Pager {
         return .{ .gpa = gpa, .opts = opts, .rows = @max(rows, 2), .cols = @max(cols, 1), .window = opts.window };
@@ -308,6 +360,10 @@ pub const Pager = struct {
         p.spans.deinit(p.gpa);
         p.files.deinit(p.gpa);
         if (p.compiled) |*c| c.deinit(p.gpa);
+        p.clearFilters();
+        p.filters.deinit(p.gpa);
+        p.filtered.deinit(p.gpa);
+        p.last_shell.deinit(p.gpa);
     }
 
     /// What is appended from now on belongs to a new file, `name` (which the
@@ -330,6 +386,7 @@ pub const Pager = struct {
         const old = &p.files.items[p.file];
         old.top = p.top;
         old.sub = p.sub;
+        p.previous_file = p.file;
         p.file = n;
         const f = p.files.items[n];
         p.top = f.top;
@@ -358,6 +415,7 @@ pub const Pager = struct {
         try p.text.appendSlice(p.gpa, bytes);
         // The line that was still open grows.
         if (p.rowc.items.len > 0 and !p.at_line_start) p.rowc.items[p.rowc.items.len - 1] = 0;
+        if (!p.at_line_start and p.filtered.items.len == p.starts.items.len and p.filtered.items.len > 0) p.filtered.items[p.filtered.items.len - 1] = 0;
         for (bytes, 0..) |c, k| {
             if (p.at_line_start) {
                 try p.starts.append(p.gpa, base + k);
@@ -575,19 +633,58 @@ pub const Pager = struct {
         return p.opts.squeeze and i > 0 and p.line(i).len == 0 and p.line(i - 1).len == 0;
     }
 
+    /// Whether line `i` of the shown file is left out: by the & patterns, or
+    /// as a repeated blank line.
+    fn skipped(p: *Pager, i: usize) bool {
+        return p.squeezed(i) or p.filteredOut(p.firstLine() + i);
+    }
+
+    fn filteredOut(p: *Pager, g: usize) bool {
+        if (p.filters.items.len == 0) return false;
+        while (p.filtered.items.len <= g) p.filtered.append(p.gpa, 0) catch return false;
+        if (p.filtered.items[g] == 0) p.filtered.items[g] = if (p.passes(g)) 1 else 2;
+        return p.filtered.items[g] == 2;
+    }
+
+    fn passes(p: *Pager, g: usize) bool {
+        const hay = p.searchText(p.anyLine(g)) orelse return true;
+        for (p.filters.items) |f| {
+            const found = if (f.finder) |*finder|
+                (finder.find(hay, 0) catch null) != null
+            else if (f.ignore_case)
+                std.ascii.findIgnoreCase(hay, f.pattern) != null
+            else
+                std.mem.indexOf(u8, hay, f.pattern) != null;
+            if (found == f.invert) return false;
+        }
+        return true;
+    }
+
+    /// The first line from `i` on that is shown, going down or up.
+    fn shownFrom(p: *Pager, i: usize, down: bool) ?usize {
+        var at = i;
+        while (at < p.lineCount()) {
+            if (!p.skipped(at)) return at;
+            if (down) at += 1 else if (at == 0) break else at -= 1;
+        }
+        return null;
+    }
+
+    /// Move the top of the screen off a line that is not shown.
+    fn settleTop(p: *Pager) void {
+        if (p.lineCount() == 0 or !p.skipped(p.top)) return;
+        p.sub = 0;
+        p.top = p.shownFrom(p.top, true) orelse p.shownFrom(p.top, false) orelse p.top;
+    }
+
     fn stepDown(p: *Pager, pos: *Pos) bool {
         if (pos.sub + 1 < p.rowsOf(pos.line)) {
             pos.sub += 1;
             return true;
         }
-        var next = pos.line + 1;
-        while (next < p.lineCount() and p.squeezed(next)) next += 1;
-        if (next < p.lineCount()) {
-            pos.line = next;
-            pos.sub = 0;
-            return true;
-        }
-        return false;
+        pos.line = p.shownFrom(pos.line + 1, true) orelse return false;
+        pos.sub = 0;
+        return true;
     }
 
     fn stepUp(p: *Pager, pos: *Pos) bool {
@@ -595,20 +692,16 @@ pub const Pager = struct {
             pos.sub -= 1;
             return true;
         }
-        if (pos.line > 0) {
-            pos.line -= 1;
-            while (p.squeezed(pos.line)) pos.line -= 1;
-            pos.sub = p.rowsOf(pos.line) - 1;
-            return true;
-        }
-        return false;
+        if (pos.line == 0) return false;
+        pos.line = p.shownFrom(pos.line - 1, false) orelse return false;
+        pos.sub = p.rowsOf(pos.line) - 1;
+        return true;
     }
 
     /// The topmost position that still shows the last row at the bottom.
     fn bottomPos(p: *Pager) Pos {
         if (p.lineCount() == 0) return .{ .line = 0, .sub = 0 };
-        var last = p.lineCount() - 1;
-        while (p.squeezed(last)) last -= 1;
+        const last = p.shownFrom(p.lineCount() - 1, false) orelse return .{ .line = p.top, .sub = 0 };
         var pos: Pos = .{ .line = last, .sub = p.rowsOf(last) - 1 };
         var k: usize = 1;
         while (k < p.body()) : (k += 1) {
@@ -685,9 +778,13 @@ pub const Pager = struct {
 
     pub fn key(p: *Pager, k: Key) Action {
         p.message = "";
+        p.note = "";
         p.greeted = true;
         p.belowHeader();
-        defer p.belowHeader();
+        defer {
+            p.settleTop();
+            p.belowHeader();
+        }
         if (p.mode == .input) return p.inputKey(k);
         // ^C and ^X end following; every other key does what it always does.
         if (p.follow and (k == .interrupt or (k == .char and k.char == 0x18))) {
@@ -739,8 +836,27 @@ pub const Pager = struct {
                     p.follow = true;
                     p.toBottom();
                 },
+                '&' => p.prompt(.filter, count),
+                'v' => {
+                    if (!p.opts.host_commands) return .none;
+                    p.request = .edit;
+                },
+                '!', '#' => {
+                    if (!p.opts.host_commands) return .none;
+                    p.prompt(if (c == '!') .shell else .pshell, count);
+                },
+                '|' => {
+                    if (!p.opts.host_commands) return .none;
+                    p.prompt(.mark, count);
+                },
+                't', 'T' => {
+                    if (!p.opts.host_commands) return .none;
+                    const n: isize = std.math.cast(isize, count orelse 1) orelse 1;
+                    p.request = .{ .tag_step = if (c == 't') n else -n };
+                },
                 '/', '?' => {
                     p.mode = .input;
+                    p.input_kind = .search;
                     p.forward = c == '/';
                     p.count = count;
                     p.input_invert = false;
@@ -759,7 +875,7 @@ pub const Pager = struct {
                 '-' => p.pending = .option,
                 '=', 0x07 => p.position(),
                 'r', 'R' => {},
-                'h', 'H' => p.message = "q quit  space/b page  d/u half  j/k row  g/G ends  / ? search  n/N next  m ' mark  :n :p file  F follow",
+                'h', 'H' => p.message = "q quit  space/b page  d/u half  j/k row  g/G ends  / ? search  n/N next  & filter  m ' mark  :n :p file  F follow",
                 else => return .none,
             },
             .page_down => return p.forwardRows(count orelse page),
@@ -811,6 +927,8 @@ pub const Pager = struct {
             action = p.key(.{ .char = c });
             if (action == .quit) return action;
         }
+        // +!cmd, +&pattern: the end of the command ends what is typed.
+        if (p.mode == .input and p.input_kind != .search and p.input_kind != .mark) action = p.key(.enter);
         // A number on its own is a line to go to.
         if (p.count) |n| {
             p.count = null;
@@ -852,6 +970,7 @@ pub const Pager = struct {
                 },
                 'x' => _ = p.showFile((count orelse 1) -| 1),
                 'f' => p.position(),
+                't' => if (p.opts.host_commands) p.prompt(.tag, null),
                 else => return .redraw,
             },
             .option => {
@@ -860,6 +979,10 @@ pub const Pager = struct {
                     'N' => p.opts.numbers = !p.opts.numbers,
                     'i' => p.opts.case = if (p.opts.case == .smart) .sensitive else .smart,
                     'I' => p.opts.case = if (p.opts.case == .ignore) .sensitive else .ignore,
+                    't' => {
+                        if (p.opts.host_commands) p.prompt(.tag, null);
+                        return .redraw;
+                    },
                     else => return .redraw,
                 }
                 p.reflow();
@@ -901,6 +1024,7 @@ pub const Pager = struct {
     /// above it allow.
     fn place(p: *Pager, l: usize) void {
         var pos: Pos = .{ .line = l, .sub = 0 };
+        if (p.lineCount() > 0 and p.skipped(l)) pos.line = p.shownFrom(l, true) orelse p.shownFrom(l, false) orelse l;
         if (p.lineCount() > 0) for (0..p.targetRow()) |_| if (!p.stepUp(&pos)) break;
         p.top = pos.line;
         p.sub = pos.sub;
@@ -992,7 +1116,190 @@ pub const Pager = struct {
         p.shift = 0;
     }
 
+    fn prompt(p: *Pager, kind: Input, count: ?usize) void {
+        p.mode = .input;
+        p.input_kind = kind;
+        p.count = count;
+        p.input_invert = false;
+        p.input_literal = false;
+        p.input.clearRetainingCapacity();
+    }
+
+    /// The letter after |: what is to be piped runs from that mark to the
+    /// screen.
+    fn pipeMark(p: *Pager, k: Key) void {
+        p.mode = .browse;
+        const n = p.lineCount();
+        const c: u8 = switch (k) {
+            .char => |c| c,
+            .enter => '.',
+            else => return,
+        };
+        if (n == 0) return;
+        const top = p.top;
+        const bottom = p.bottomLine() orelse 0;
+        const at: usize = switch (c) {
+            '.' => top,
+            '^' => 0,
+            '$' => n - 1,
+            else => at: {
+                const m = p.marks[markIndex(c) orelse return] orelse {
+                    p.message = "Mark not set";
+                    return;
+                };
+                if (m.file != p.file) {
+                    p.message = "Mark not in current file";
+                    return;
+                }
+                break :at @min(m.line, n - 1);
+            },
+        };
+        p.pipe_from = @min(at, top);
+        p.pipe_to = @max(at, bottom);
+        p.prompt(.pipe, null);
+    }
+
+    /// The line typed for anything but a search has ended.
+    fn accept(p: *Pager) void {
+        p.mode = .browse;
+        p.count = null;
+        const text = p.input.items;
+        switch (p.input_kind) {
+            .search, .mark => {},
+            .filter => p.addFilter(text),
+            .shell => {
+                // "!!" repeats the last command.
+                if (!std.mem.eql(u8, text, "!")) {
+                    p.last_shell.clearRetainingCapacity();
+                    p.last_shell.appendSlice(p.gpa, text) catch return;
+                }
+                p.request = .{ .shell = .{ .command = p.last_shell.items, .prompt_style = false } };
+            },
+            .pshell => p.request = .{ .shell = .{ .command = text, .prompt_style = true } },
+            .pipe => p.request = .{ .pipe = .{ .command = text, .from = p.pipe_from, .to = p.pipe_to } },
+            .tag => {
+                const name = std.mem.trim(u8, text, " \t");
+                if (name.len > 0) p.request = .{ .tag = name };
+            },
+        }
+    }
+
+    /// Show only the lines that match `pattern` as well (&); an empty one
+    /// shows them all again.
+    fn addFilter(p: *Pager, pattern: []const u8) void {
+        p.filtered.clearRetainingCapacity();
+        if (pattern.len == 0) return p.clearFilters();
+        const ignore = switch (p.opts.case) {
+            .sensitive => false,
+            .ignore => true,
+            .smart => for (pattern) |c| {
+                if (std.ascii.isUpper(c)) break false;
+            } else true,
+        };
+        const f = p.gpa.create(Filter) catch return;
+        f.* = .{ .pattern = undefined, .compiled = null, .invert = p.input_invert, .ignore_case = ignore };
+        f.pattern = p.gpa.dupe(u8, pattern) catch return p.gpa.destroy(f);
+        if (!p.input_literal) {
+            f.compiled = posixre.compile(p.gpa, f.pattern, true, ignore) catch |e| {
+                p.message = if (e == error.OutOfMemory) "Out of memory" else "Invalid pattern";
+                return p.freeFilter(f);
+            };
+            f.finder = posixre.Finder.init(p.gpa, &f.compiled.?) catch return p.freeFilter(f);
+        }
+        p.filters.append(p.gpa, f) catch p.freeFilter(f);
+    }
+
+    fn freeFilter(p: *Pager, f: *Filter) void {
+        if (f.finder) |*finder| finder.deinit();
+        if (f.compiled) |*c| c.deinit(p.gpa);
+        p.gpa.free(f.pattern);
+        p.gpa.destroy(f);
+    }
+
+    fn clearFilters(p: *Pager) void {
+        for (p.filters.items) |f| p.freeFilter(f);
+        p.filters.clearRetainingCapacity();
+        p.filtered.clearRetainingCapacity();
+    }
+
+    /// The text of lines `from` up to and including `to` of the shown file,
+    /// as they came.
+    pub fn linesBytes(p: *const Pager, from: usize, to: usize) []const u8 {
+        const n = p.lineCount();
+        if (n == 0 or from >= n or to < from) return "";
+        return p.text.items[p.starts.items[p.firstLine() + from]..p.byteEnd(@min(to, n - 1))];
+    }
+
+    /// The lines (from 0) at the top, the middle and the bottom of the screen.
+    pub fn screenLines(p: *Pager) struct { top: usize, middle: usize, bottom: usize } {
+        const bottom = p.bottomLine() orelse 0;
+        return .{ .top = p.top, .middle = @min(p.top + (p.body() - 1) / 2, bottom), .bottom = bottom };
+    }
+
+    /// Put line `n` (from 1) where a search puts what it finds.
+    pub fn goToLine(p: *Pager, n: usize) void {
+        p.gotoLine(n);
+    }
+
+    /// The shown file has changed: `bytes` is what it holds now. The view
+    /// stays where it was.
+    pub fn replaceFile(p: *Pager, bytes: []const u8) !void {
+        const first = p.firstLine();
+        const count = p.lineCount();
+        const from = if (count == 0) (if (first < p.starts.items.len) p.starts.items[first] else p.text.items.len) else p.starts.items[first];
+        const to = if (count == 0) from else p.byteEnd(count - 1);
+        var lines: std.ArrayList(usize) = .empty;
+        defer lines.deinit(p.gpa);
+        var start = true;
+        for (bytes, 0..) |c, k| {
+            if (start) try lines.append(p.gpa, from + k);
+            start = c == '\n';
+        }
+        try p.text.ensureUnusedCapacity(p.gpa, bytes.len);
+        try p.starts.ensureUnusedCapacity(p.gpa, lines.items.len);
+        try p.rowc.ensureUnusedCapacity(p.gpa, lines.items.len);
+        p.text.replaceRangeAssumeCapacity(from, to - from, bytes);
+        const after = first + count;
+        for (p.starts.items[after..]) |*at| at.* = at.* - (to - from) + bytes.len;
+        if (after == p.starts.items.len) p.at_line_start = start;
+        p.starts.replaceRangeAssumeCapacity(first, count, lines.items);
+        p.rowc.resize(p.gpa, p.starts.items.len) catch unreachable;
+        if (p.files.items.len > 0) for (p.files.items[p.file + 1 ..]) |*f| {
+            f.first = f.first - count + lines.items.len;
+        };
+        p.filtered.clearRetainingCapacity();
+        p.found = null;
+        p.reflow();
+        p.top = @min(p.top, p.lineCount() -| 1);
+    }
+
     fn inputKey(p: *Pager, k: Key) Action {
+        if (p.input_kind == .mark) {
+            p.pipeMark(k);
+            return .redraw;
+        }
+        if (p.input_kind != .search) {
+            switch (k) {
+                .interrupt, .escape, .meta => {
+                    p.mode = .browse;
+                    p.count = null;
+                },
+                .enter => p.accept(),
+                .backspace => {
+                    if (p.input.items.len == 0) p.mode = .browse else _ = p.input.pop();
+                },
+                .down => if (p.input.items.len == 0 and p.input_kind == .filter) {
+                    p.input_invert = !p.input_invert;
+                },
+                .char => |c| if (p.input_kind == .filter and p.input.items.len == 0 and c == '!') {
+                    p.input_invert = !p.input_invert;
+                } else if (p.input_kind == .filter and p.input.items.len == 0 and c == 0x12) {
+                    p.input_literal = !p.input_literal;
+                } else if (c >= 0x20 or c == '\t') p.input.append(p.gpa, c) catch {},
+                else => {},
+            }
+            return .redraw;
+        }
         if (p.opts.incremental) {
             // Each search starts again from where the prompt was opened.
             p.top = p.typed_from.line;
@@ -1171,7 +1478,7 @@ pub const Pager = struct {
         var left = @max(count, 1);
         while (i) |l| : (i = if (forward) l + 1 else if (l > 0) l - 1 else null) {
             if (l >= n) break; // no wrap: the end of the data
-            if (!p.lineMatches(fp, p.firstLine() + l)) continue;
+            if (p.filteredOut(p.firstLine() + l) or !p.lineMatches(fp, p.firstLine() + l)) continue;
             left -= 1;
             if (left > 0) continue;
             p.remember();
@@ -1404,8 +1711,9 @@ pub const Pager = struct {
             if (i < p.lineCount()) try p.drawRow(w, fp, .{ .line = i, .sub = 0 });
             try w.writeAll("\r\n");
         }
+        p.settleTop();
         var pos: Pos = .{ .line = p.top, .sub = p.sub };
-        var have = p.lineCount() > 0;
+        var have = p.lineCount() > 0 and !p.skipped(pos.line);
         for (0..p.body()) |_| {
             // Clear the row before drawing it: line wrapping is off, so after
             // a full row the cursor is still on the last column, and clearing
@@ -1425,10 +1733,21 @@ pub const Pager = struct {
         if (p.mode == .input) {
             if (p.input_invert) try w.writeAll("Non-match ");
             if (p.input_literal) try w.writeAll("Literal ");
-            try w.writeByte(if (p.forward) '/' else '?');
+            try w.writeAll(switch (p.input_kind) {
+                .search => if (p.forward) "/" else "?",
+                .filter => "&/",
+                .shell => "!",
+                .pshell => "#",
+                .mark => "|mark: ",
+                .pipe => "!",
+                .tag => "tag: ",
+            });
             try w.writeAll(p.input.items);
         } else if (p.message.len > 0) {
             try w.print("\x1b[7m{s}\x1b[0m", .{p.message});
+        } else if (p.note.len > 0) {
+            if (p.filters.items.len > 0) try w.writeAll("& ");
+            try w.print("\x1b[7m{f} {s}\x1b[0m", .{ quote.Visible{ .name = p.name }, p.note });
         } else if (p.pending == .colon) {
             try w.writeAll(" :");
         } else if (p.count) |n| {
@@ -1438,7 +1757,11 @@ pub const Pager = struct {
                 "\x1b[7mWaiting for data... (^X or ^C to stop)\x1b[0m"
             else
                 "\x1b[7mFollowing (G: go to the end, ^X or ^C: stop)\x1b[0m");
+        } else if (p.filters.items.len > 0 and p.opts.prompt == .short) {
+            // A reminder that not every line is shown.
+            try w.writeAll(if (p.eof and p.atBottom()) "& \x1b[7m(END)\x1b[0m" else "& :");
         } else if (p.opts.prompt != .short) {
+            if (p.filters.items.len > 0) try w.writeAll("& ");
             const n = p.lineCount();
             const bottom = p.bottomLine() orelse 0;
             const first = if (n == 0) 0 else p.starts.items[p.firstLine()];
@@ -1710,6 +2033,37 @@ test "pager: wide characters take two columns, combining ones none" {
     defer aw.deinit();
     try c.render(&aw.writer);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "abcd\u{301}") != null);
+}
+
+test "pager: program keys do nothing unless the caller asks; & filters" {
+    const gpa = std.testing.allocator;
+    var p = Pager.init(gpa, .{}, 6, 20);
+    defer p.deinit();
+    _ = try p.append("one\ntwo\nthree\n");
+    p.finish();
+    for ("v!#|tT:t-t") |c| _ = p.key(.{ .char = c });
+    try std.testing.expect(p.request == null and p.mode == .browse);
+    for ("&t") |c| _ = p.key(.{ .char = c });
+    _ = p.key(.enter);
+    var aw: Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try p.render(&aw.writer);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "one") == null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "three") != null);
+    _ = p.key(.{ .char = '&' });
+    _ = p.key(.enter);
+    _ = p.key(.{ .char = 'g' });
+    aw.clearRetainingCapacity();
+    try p.render(&aw.writer);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "one") != null);
+
+    var h = Pager.init(gpa, .{ .host_commands = true }, 6, 20);
+    defer h.deinit();
+    _ = try h.append("one\n");
+    h.finish();
+    for ("!ls") |c| _ = h.key(.{ .char = c });
+    _ = h.key(.enter);
+    try std.testing.expectEqualStrings("ls", h.request.?.shell.command);
 }
 
 test "pager: colour escapes cost no width and are restored on wrapped rows" {
