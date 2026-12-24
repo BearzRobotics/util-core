@@ -1897,8 +1897,11 @@ const State = struct {
     fn delete(st: *State) bool {
         // Removing "." cannot work and is not meant by "find . -delete".
         if (std.mem.eql(u8, st.path.items, ".")) return true;
-        const own = st.lstat() orelse return false;
-        const e = sys.unlinkAt(st.dirFd(), st.atName(), own.isDir()) orelse return true;
+        // The type the tests saw decides between rmdir and unlink, as in GNU:
+        // a link followed to a directory is then refused ("Not a directory")
+        // instead of being removed.
+        const mode = st.typeMode() orelse return false;
+        const e = sys.unlinkAt(st.dirFd(), st.atName(), mode == 0o040000) orelse return true;
         if (e == .NOENT and st.settings.ignore_race) return true;
         st.report(.{ .delete_failed = .{ .path = st.path.items, .text = sys.errnoText(e) } });
         st.result.exit_status = 1;

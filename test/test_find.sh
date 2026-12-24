@@ -470,6 +470,15 @@ run_tree_t '-delete nonempty dir only' "$SET" a/b -type d -delete
 run_tree_t '-delete symlink' "$SET" . -type l -delete
 run_tree_t '-delete dangling' "$SET; ln -s nowhere dang" . -name dang -delete
 run_tree_t '-delete -L symlink' "$SET" -L . -name lnk -delete
+# -delete of a followed link to a directory is refused, and the link stays.
+DL='mkdir -p t/d out; : >t/d/f; : >out/of; ln -s d t/l; ln -s ../out/of t/lf; ln -s ../out t/lo; ln -s nowhere t/dg; ln -s t top'
+run_tree_t '-delete -L link to dir' "$DL" -L t -delete
+run_tree_t '-delete -L link start' "$DL" -L t/l -delete
+run_tree_t '-delete -H link start' "$DL" -H top -delete
+run_tree_t '-delete -follow' "$DL" t -follow -delete
+run_tree_t '-delete -L -type d' "$DL" -L t -type d -delete
+run_tree_t '-delete -L -depth -print' "$DL" -L t -delete -print
+run_tree_t '-delete -P link to dir' "$DL" t top -delete
 run_tree_t '-delete mindepth' "$SET" a -mindepth 1 -delete
 run_tree_t '-delete maxdepth' "$SET" a -maxdepth 1 -delete
 run_tree_t '-delete unreadable' "$SET; chmod 000 a/b" a -delete
