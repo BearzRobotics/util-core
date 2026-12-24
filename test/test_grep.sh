@@ -513,4 +513,13 @@ for pattern in s i k σ Σ ς ſ ı å ß ẞ µ '[s]' '[iſ]' '[[:lower:]]' '[^
     done
 done
 
+
+printf '&\n~\n-\n+\na\nb\n9\n^\n%%\n' > "$TEST_TMP/br"
+# Bracket expressions: doubled '&', '~' and '-' are not set operators, and a
+# '-' after a range or class is refused.
+for pattern in '[&&]' '[~~]' '[--a]' '[+--]' '[---]' '[-&&-]' '[%--]' '[a-z-9]' '[a-z--]' '[[:digit:]-z]' '[[=a=]-z]' '[a-z-]'; do
+    CMP_STDIN="$TEST_TMP/br" run_cmp "audit: bracket $pattern" -e "$pattern"
+    CMP_STDIN="$TEST_TMP/br" run_cmp "audit: -E bracket $pattern" -E -e "$pattern"
+done
+
 cd /; print_summary

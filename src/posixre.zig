@@ -631,6 +631,7 @@ fn emitSet(gpa: std.mem.Allocator, out: *std.ArrayList(u8), set: *unicode.Set, n
 
 /// Bracket expression in a UTF-8 locale. Returns the index after the ']'.
 fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, start: usize, opts: Opts) Error!usize {
+    if (danglingRange(pat, start)) return error.BadPattern;
     var set: unicode.Set = .{};
     defer set.deinit(gpa);
     var i = start;
@@ -746,6 +747,7 @@ fn literal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), c: u8) !void {
 /// Copy the bracket expression whose body starts at `pat[i]` (after the '[').
 /// Returns the index after the closing ']'.
 fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, start: usize, newline_stops: bool) Error!usize {
+    if (danglingRange(pat, start)) return error.BadPattern;
     var i = start;
     try out.append(gpa, '[');
     var negate = false;
@@ -762,6 +764,7 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
             try out.append(gpa, ']');
             return i + 1;
         }
+        const leading = first;
         first = false;
         if (c == '[' and i + 1 < pat.len and (pat[i + 1] == ':' or pat[i + 1] == '.' or pat[i + 1] == '=')) {
             const kind = pat[i + 1];
@@ -776,8 +779,15 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
             continue;
         }
         if (c == '-') {
-            try out.append(gpa, '-');
-            i += 1;
+            // Two in a row would subtract a set: the one that stands for
+            // itself is escaped.
+            if (i + 1 < pat.len and pat[i + 1] == '-') {
+                try out.appendSlice(gpa, if (leading) "\\-" else "-\\-");
+                i += if (leading) 1 else 2;
+            } else {
+                try out.append(gpa, '-');
+                i += 1;
+            }
             continue;
         }
         try bracketLiteral(gpa, out, c);
@@ -788,7 +798,8 @@ fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, sta
 
 fn bracketLiteral(gpa: std.mem.Allocator, out: *std.ArrayList(u8), c: u8) !void {
     // Backslash is an ordinary character in a POSIX bracket expression.
-    if (c == '\\' or c == '[' or c == ']' or c == '^') try out.append(gpa, '\\');
+    // '&' and '~' would else combine sets when doubled.
+    if (c == '\\' or c == '[' or c == ']' or c == '^' or c == '&' or c == '~') try out.append(gpa, '\\');
     try out.append(gpa, c);
 }
 
@@ -1155,7 +1166,7 @@ fn bracketProblem(pat: []const u8, start: usize) struct { message: ?[]const u8 =
     const first = i;
     while (i < pat.len) : (i += 1) {
         const c = pat[i];
-        if (c == ']' and i > first) return .{ .end = i };
+        if (c == ']' and i > first) return if (danglingRange(pat, start + 1)) .{ .message = "Invalid range end" } else .{ .end = i };
         if (c == '[' and i + 1 < pat.len and (pat[i + 1] == ':' or pat[i + 1] == '.' or pat[i + 1] == '=')) {
             const kind = pat[i + 1];
             const close = std.mem.indexOfPos(u8, pat, i + 2, &.{ kind, ']' }) orelse return .{ .message = unmatched };
@@ -1171,6 +1182,38 @@ fn bracketProblem(pat: []const u8, start: usize) struct { message: ?[]const u8 =
         }
     }
     return .{ .message = unmatched };
+}
+
+/// A '-' right after a range, a class or an equivalence class that does not
+/// end the bracket expression, which glibc refuses. `start` is after the '['.
+fn danglingRange(pat: []const u8, start: usize) bool {
+    var i = start;
+    if (i < pat.len and pat[i] == '^') i += 1;
+    const first = i;
+    var closed = false;
+    while (i < pat.len and (pat[i] != ']' or i == first)) {
+        if (closed and pat[i] == '-' and i + 1 < pat.len and pat[i + 1] != ']') return true;
+        var can_start = true;
+        closed = false;
+        if (bracketElement(pat, i)) |end| {
+            can_start = pat[i + 1] == '.';
+            closed = !can_start;
+            i = end;
+        } else i += 1;
+        if (can_start and i + 1 < pat.len and pat[i] == '-' and pat[i + 1] != ']') {
+            i = bracketElement(pat, i + 1) orelse i + 2;
+            closed = true;
+        }
+    }
+    return false;
+}
+
+/// The index after the `[:...:]`, `[.x.]` or `[=x=]` at `i`, if one is there.
+fn bracketElement(pat: []const u8, i: usize) ?usize {
+    if (pat[i] != '[' or i + 1 >= pat.len) return null;
+    const kind = pat[i + 1];
+    if (kind != ':' and kind != '.' and kind != '=') return null;
+    return (std.mem.indexOfPos(u8, pat, i + 2, &.{ kind, ']' }) orelse return null) + 2;
 }
 
 /// True when a bracket expression holds a range with a non-ASCII endpoint.
@@ -1261,6 +1304,7 @@ pub fn diagnoseGrep(pat: []const u8, ere: bool) []const u8 {
                 }
             }
             if (end == null) return "Unmatched [, [^, [:, [., or [=";
+            if (danglingRange(pat, i + 1)) return "Invalid range end";
             i = end.?;
             continue;
         }
