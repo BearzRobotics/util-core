@@ -74,15 +74,10 @@ printf '\n## Status\n\nFixed in %s.\n' HASH >> docs/bugs/ID-*.md
 - timeout leaves a signal that was ignored ignored in the command; GNU's
   handlers make exec reset it.
 - `grep '[&&]'` fails in the C locale (also with regex-zig 0.4.0); GNU accepts.
-- `cut -z -f...`: when the last record has no terminator and ends in the field
-  delimiter, GNU writes no final NUL; we write one.
-- Not in the audit, seen under `ulimit -v` (fix like cut and pr):
-  `paste /dev/zero /dev/zero` buffers whole lines where GNU streams; `fmt`
-  reads its whole input and, out of memory, exits 1 silently (`numfmt` streams
-  since 7b4e134; its old case has not been retried); `join`
-  out of memory is silent too; `nl /dev/zero` says "OutOfMemory"; `tac` says
-  "read error: OutOfMemory" on endless input; `grep -a a /dev/zero` was still
-  running after 8 s where GNU had said "memory exhausted".
+- Not in the audit, seen under `ulimit -v`: `paste` buffers one whole line per
+  file where GNU streams it, so `paste /dev/zero /dev/zero` ends in `memory
+  exhausted`; `grep -a a /dev/zero` was still running after 8 s where GNU had
+  said "memory exhausted".
 - `date -d @9223372036854775807` prints a nine-digit-plus year; GNU says
   "time ... is out of range" (also for huge relative times).
 - Invalid TZ rule fields show "UTC"

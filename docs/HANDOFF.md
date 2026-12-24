@@ -130,8 +130,7 @@ through `std.Io` except the documented exceptions. Read `ai/AGENTS.md` first
   projects). `Readme.md` was removed at the owner's request.
 
 ## Known gaps (also in each compatibility doc)
-sort: no external merge, --debug is C-locale only. tail: --max-unchanged-stats
-rejected; following polls instead of using inotify (GNU says "has been replaced"
+sort: --debug is C-locale only. tail: following polls instead of using inotify (GNU says "has been replaced"
 where we say "has become inaccessible"/"has appeared" for a just-appeared file
 that is deleted and re-created). rm: --preserve-root=all does not compare
 devices. factor: no elliptic-curve method
