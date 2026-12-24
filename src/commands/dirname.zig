@@ -4,35 +4,24 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/dirname.txt");
 const lib = @import("../lib/dirname.zig");
+const getopt = @import("../getopt.zig");
 
 pub fn main(ctx: cli.Context) u8 {
-    const args = ctx.args;
-    if (cli.soleArg(args, "--help")) {
-        return if (cli.writeStdout(ctx.io, "Usage: dirname [OPTION] NAME...\n" ++
-            "Output each NAME with its last non-slash component and trailing slashes\n" ++
-            "removed; if NAME contains no /'s, output '.'.\n\n" ++
-            "  -z, --zero     end each output line with NUL, not newline\n")) 0 else 1;
-    }
-    if (cli.soleArg(args, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
-
     var terminator: u8 = '\n';
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const a = args[i];
-        if (std.mem.eql(u8, a, "--")) {
-            i += 1;
-            break;
-        }
-        if (a.len < 2 or a[0] != '-') break;
-        if (std.mem.eql(u8, a, "-z") or std.mem.eql(u8, a, "--zero")) {
-            terminator = 0;
-        } else {
-            cli.warn(ctx, "invalid option -- '{s}'\nTry '{s} --help' for more information.", .{ a[1..], ctx.name });
-            return 1;
-        }
-    }
-    const names = args[i..];
+    var parser = getopt.Parser.init(ctx, "z", &.{.{ .name = "zero", .id = 'z' }});
+    defer parser.deinit();
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 1,
+        .opt => |o| switch (o.id) {
+            'z' => terminator = 0,
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
+            else => return if (cli.printVersion(ctx)) 0 else 1,
+        },
+    };
+    const names = parser.operands.items;
     if (names.len == 0) {
         cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;

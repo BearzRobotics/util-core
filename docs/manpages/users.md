@@ -126,7 +126,7 @@ There is no "cannot open FILE" message: see below.
 
 # CAVEATS
 
-An unreadable or non-existent FILE is not reported. The output is empty (or the empty JSON object) and the exit status is 0, unlike GNU users which prints a diagnostic and fails. Scripts that need to tell "nobody" from "cannot read" should test the file first with `test -r FILE`.
+An unreadable or non-existent FILE is not reported: the output is empty (or the empty JSON object) and the exit status is 0, as GNU users does. Scripts that need to tell "nobody" from "cannot read" should test the file first (`test -r FILE`).
 
 # COMPATIBILITY
 

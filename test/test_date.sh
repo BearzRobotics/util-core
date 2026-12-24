@@ -198,5 +198,26 @@ if make_locales de_DE fr_FR en_US; then
     drop_locales
 fi
 
+# Years struct tm cannot hold, -f on a directory, unusual TZ values (issue #10).
+for t in @9223372036854775807 @-9223372036854775808 @67768036191676800; do TZ=UTC0 run_cmp "out of range $t" -d "$t"; TZ=UTC0 run_cmp "out of range $t +%s" -d "$t" +%s; done
+printf '@0\n@67768036191676800\n@1\n' > "$TEST_TMP/range"; TZ=UTC0 run_cmp "out of range in -f" -f "$TEST_TMP/range"
+run_cmp "-f directory" -f /
+run_cmp "-f missing" -f /nonexist
+for z in '' ABC 'ABC ' AB3 ABC3XY 'ABC3junk!' 'ABC+' 'ABC3DEF!' ABC3DEF4x 'ABC1DEF,J0,J1' '<ab>3' '<>3' '<+05>-5' abc/def 123 'ABC 3' ABC3: ABC3::5 Universal Zulu Bad/Zone ../zoneinfo/Asia/Tokyo Asia/../Asia/Tokyo /nonexist; do
+    TZ="$z" run_cmp "TZ='$z' January" -d @0 '+%F %T %Z %z'
+    TZ="$z" run_cmp "TZ='$z' July" -d '2024-07-01 12:00' '+%F %T %Z %z'
+done
+
+# Date strings GNU reads differently than we did.
+for d in '2 jan +99' '2 jan +5' '2 jan +99999' '1 jan +2147483647' 'seconds 1 jan +2147483647' '1 jan +2147485548' '2020-01-01T' '2020-01-01 T' '2020-01-01T+1 day' '2020-01-01T tomorrow' 'jan 1 2020 T' '2147485547-12-31 1 day' '2147485547-12-31 1 month' '2147485547-11-30 1 day'; do
+    TZ=UTC0 run_cmp "$d" -d "$d" '+%F %T %Z'
+done
+TZ=XYZ0 run_cmp "XYZ DST" -d 'XYZ DST' '+%F %T %Z'
+
+# Before 1970 a rule string's changes are those of 1970, as glibc.
+for z in EST5EDT,M3.2.0,M11.1.0 '<+10>-10<+11>,M10.1.0,M4.1.0/3'; do
+    for d in 1836-11-05 1960-01-01 1960-07-01 1969-12-31 1970-01-02 1970-07-01 1971-07-01; do TZ="$z" run_cmp "TZ=$z $d" -d "$d 12:00" '+%F %T %Z %z'; done
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

@@ -37,10 +37,10 @@ Rules, applied in order:
 : End each output line with NUL instead of a newline, to cope with names that contain newlines. Combine with `xargs -0` or `read -d ''`.
 
 --help
-: Print usage to standard output and exit 0. Sole argument only.
+: Print usage to standard output and exit 0.
 
 --version
-: Print version and exit 0. Sole argument only.
+: Print version and exit 0.
 
 --
 : End of options. Needed for names that start with `-`, for example `dirname -- -z/a`.
@@ -95,7 +95,7 @@ dirname: missing operand
 : Give at least one name. Status 1.
 
 dirname: invalid option -- 'x'
-: Unknown option, including abbreviated long options (`dirname: invalid option -- '-ze'`). Use `-z` or `--zero`, or `--` before names that start with a dash. Status 1.
+: Unknown option (a long one is reported as `unrecognized option`). Use `--` before names that start with a dash. Status 1.
 
 # TROUBLESHOOTING
 
@@ -110,7 +110,7 @@ dirname: invalid option -- 'x'
 
 # DIFFERENCES FROM GNU
 
-Only `-z` / `--zero` and the sole-argument `--help` / `--version` exist, as in GNU, but option abbreviations are not accepted.
+Same options: `-z` / `--zero`, `--help` and `--version`, anywhere before `--`, long ones abbreviated if wished.
 
 # COMPATIBILITY
 

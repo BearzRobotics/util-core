@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! echo: write strings separated by spaces (library form, decision 0004).
 //!
-//! Backslash escapes are interpreted only with `escapes`. POSIXLY_CORRECT/XSI
-//! behaviour is not implemented.
+//! Backslash escapes are interpreted only with `escapes`; the command turns it
+//! on by itself when POSIXLY_CORRECT is set (the XSI behaviour).
 
 const std = @import("std");
 const Io = std.Io;
@@ -50,9 +50,9 @@ pub fn writeEscaped(out: *Io.Writer, s: []const u8) Io.Writer.Error!bool {
             't' => try out.writeByte('\t'),
             'v' => try out.writeByte(11),
             '\\' => try out.writeByte('\\'),
-            '0' => { // \0NNN: up to three octal digits after the 0
-                var v: u32 = 0;
-                var n: usize = 0;
+            '0'...'7' => { // \0NNN, or \NNN: up to three digits after any 0
+                var v: u32 = if (s[i] == '0') 0 else s[i] - '0';
+                var n: usize = if (s[i] == '0') 0 else 1;
                 while (n < 3 and i + 1 < s.len and isOct(s[i + 1])) : (n += 1) {
                     i += 1;
                     v = v * 8 + (s[i] - '0');

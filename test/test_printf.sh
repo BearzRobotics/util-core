@@ -259,4 +259,36 @@ if make_locales en_US de_DE fr_FR; then
     drop_locales
 fi
 
+printf "\n[ Numbered arguments, universal names, 0b, range, %%I, %%q ]\n"
+pf '%2$s %1$s\n' a b
+pf '%1$s %1$d\n' 5 6
+pf '%2$s %s\n' a b c d
+pf '%s %2$s %s|\n' a b c d e
+pf '%s %3$s %s\n' 1 2 3 4 5 6 7
+pf '%3$s\n' a
+pf '%10$s|\n' 1 2 3 4 5 6 7 8 9 10 11
+pf '%999999999999$s|\n' a b
+pf '%*2$d|\n' 5 7
+pf '%2$*1$s|\n' 3 x 4 y
+pf '%*3$.*2$s|\n' abcdef 2 8
+pf '%1$*d|\n' 5 7
+pf '%*1$s|\n' 3 x 4 y
+pf '%1$b|%1$q|\n' 'a\tb' x
+for f in '%0$s' '%-1$s' '%1$2$s' '%$s' '%*$s' '%*2$1$d' '%1$%' '%.1$s' '%5$' '%*0$d'; do pf "$f" a b; done
+pf '\u0041\u0000\u0024\u0080\u00e9\ue000\U00000041\U00000080\U0001F600\U00110000\UFFFFFFFF'
+pf '\udfff'
+pf '\U0000d800'
+pf '%b' '\u0041\U00000041\n'
+pf '\^@|%b' '\^@'
+for l in '\u00e9' '\u0080' '\U0001F600' '\U00110000' '\UFFFFFFFF'; do CMP_LOCALE=C.UTF-8 run_cmp "UTF-8 $l" "$l"; done
+pf '%d %u %x\n' -0B11 0b101 0b
+pf '%d\n' 0b2
+for v in 1e99999 -1e99999 1e-99999 1e-4950 1e-4951 1e-4940 0x1p-16383 0x1p-16445 0x1p-16446 0x0p-20000 0.0e-99999 0x1p16384 1.2e4932 inf nan; do pf '%g|\n' "$v"; done
+pf '%Id %Ii %Iu|\n' 1 2 3
+pf '%I5d|%-Id|\n' 1 2
+for f in '%5Id' '%Ix' '%Is' '%Ic' '%#Id' '%lq' '%lb' '%zq' '%l%'; do pf "$f" 1; done
+pf '%lls %Lc %hf|\n' a b 1
+for c in ':' 'a:b' "'a" "a'" "' " " '" "'#" "#'" "a'#" "'{" "a' b" "']" "'!" '{' '}' "$(printf '\001')'" "'$(printf '\001')" "a'$(printf '\001')" "$(printf '\001')'a"; do pf '%q\n' "$c"; done
+
+help_cmp
 print_summary

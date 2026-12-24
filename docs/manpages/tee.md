@@ -60,7 +60,7 @@ Standard output
 : An exact copy of the input.
 
 Standard error
-: Diagnostics `tee: NAME: reason`. A write failure on standard output is `tee: standard output: reason`.
+: Diagnostics `tee: NAME: reason`, NAME quoted when a shell would need it. A write failure on standard output is `tee: 'standard output': reason`; a failure reading the input is `tee: read error: reason`.
 
 # EXIT STATUS
 
@@ -104,7 +104,7 @@ Keep writing the files when the reader of the pipe stops early (otherwise tee di
 
 The same without `-p` stops after the first buffer (observed: 65536 bytes in the file), and `--output-error=exit` stops with a message after the broken pipe (observed: 131072 bytes):
 
-    tee: standard output: Broken pipe
+    tee: 'standard output': Broken pipe
 
 Failure to open one output does not stop the others (status 1):
 
@@ -119,10 +119,10 @@ Failure to open one output does not stop the others (status 1):
 tee: FILE: No such file or directory / Permission denied / Is a directory
 : The output cannot be opened. The other outputs still receive data; status 1. Fix the path or permissions (`ls -ld`).
 
-tee: standard output: Broken pipe
+tee: 'standard output': Broken pipe
 : The next command in the pipeline exited. Only visible with `--output-error=warn` or `exit` (or when SIGPIPE is ignored with a mode set).
 
-tee: standard output: No space left on device
+tee: 'standard output': No space left on device
 : The output (`> /dev/full` or a full disk) failed. Status 1.
 
 tee: invalid option -- 'z' / tee: invalid argument 'bad' for '--output-error'
@@ -155,7 +155,6 @@ See docs/compatibility/tee.md for details.
 # LIMITATIONS
 
 - `-a` is POSIX-only for now (Windows reports an error).
-- --help text is shorter than GNU's.
 - In --output-error modes the process stops when no output remains open; the exact diagnostic order for several simultaneous failures was not compared exhaustively.
 - Processing of 13 or more file operands is supported (POSIX minimum) but not tested beyond a few.
 

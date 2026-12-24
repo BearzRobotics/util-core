@@ -29,7 +29,6 @@ None.
 - POSIX allows exit status 0 on SIGALRM; no special SIGALRM handling here (the default action terminates the process).
 - Number parsing uses the C locale only (GNU also tries the current locale's decimal point).
 - A total that overflows a 96-bit nanosecond count is treated as `inf`.
-- --help text is shorter than GNU's.
 
 ## Tests
 

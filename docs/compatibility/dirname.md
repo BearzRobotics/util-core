@@ -9,7 +9,7 @@ GNU coreutils 9.7 (`/usr/bin/dirname --version` on the development machine, inst
 ## Supported options
 
 - `-z, --zero`: End each output line with NUL instead of newline.
-- `--help, --version`: Sole argument only.
+- `--help, --version`: Print help or version and exit. Options may follow names; long ones can be abbreviated.
 
 ## Library
 

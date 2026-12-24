@@ -32,4 +32,16 @@ OMP_THREAD_LIMIT=2; export OMP_THREAD_LIMIT; run_cmp "OMP_THREAD_LIMIT=2 alone";
 run_cmp "--ignore=1_0" --ignore=1_0
 OMP_NUM_THREADS=1_0 run_cmp "OMP_NUM_THREADS=1_0"
 
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "ignore with blanks" --ignore=' 	1'
+run_cmp "ignore huge" --ignore=99999999999999999999999
+run_cmp "ignore +1" --ignore=+1
+run_cmp "ignore -0" --ignore -0
+run_cmp "ignore trailing blank" --ignore='1 '
+run_cmp "--all=x" --all=x
+
 print_summary

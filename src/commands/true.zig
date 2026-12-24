@@ -3,16 +3,18 @@
 //! arguments except a sole --help or --version.
 
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/true.txt");
 const lib = @import("../lib/true.zig");
 
 pub const exit_status: u8 = lib.exit_status;
 
 pub fn main(ctx: cli.Context) u8 {
+    var written = true;
     if (cli.soleArg(ctx.args, "--help")) {
-        _ = cli.writeStdout(ctx.io, "Usage: true [ignored command line arguments]\n" ++
-            "Exit with a status code indicating success.\n");
+        written = cli.writeStdout(ctx.io, help_text ++ "\n");
     } else if (cli.soleArg(ctx.args, "--version")) {
-        _ = cli.printVersion(ctx);
+        written = cli.printVersion(ctx);
     }
-    return lib.run(.{});
+    // A help text that could not be written is a failure, as in GNU.
+    return if (written) lib.run(.{}) else 1;
 }

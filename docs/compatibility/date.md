@@ -38,7 +38,8 @@ Per decision 0005 every departure from GNU is listed here.
 
 - `--debug` is accepted and ignored (GNU prints the parse trace to standard error).
 - Leap seconds are not modelled.
-- `--help` omits the "GNU coreutils online help" footer.
+- Date strings that still differ from GNU: a relative step that lands in the whole day a zone skipped (Pacific/Apia, `2011-12-31 12:00 yesterday`) gives the day after GNU's; enormous minute counts near a clock change can differ by the hour.
+- A TZ rule string with a zone name over 12 characters is cut to 12; one with an unfinished `M` date (`ABC1DEF,M3`) has no daylight time here.
 
 ## Tests
 

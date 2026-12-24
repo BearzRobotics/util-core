@@ -17,28 +17,30 @@ const Io = std.Io;
 const help_text = @embedFile("../help/nohup.txt");
 
 pub fn main(ctx: cli.Context) u8 {
+    // nohup's own failures: 127 where POSIX requires it (POSIXLY_CORRECT).
+    const failure: u8 = if (cli.getenv(ctx, "POSIXLY_CORRECT") != null) 127 else 125;
     var parser = getopt.Parser.init(ctx, "+", &.{});
     defer parser.deinit();
     while (true) switch (parser.next()) {
         .done => break,
-        .bad => return 125,
+        .bad => return failure,
         .opt => |o| switch (o.id) {
-            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 125,
-            getopt.version_id => return if (cli.printVersion(ctx)) 0 else 125,
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else failure,
+            getopt.version_id => return if (cli.printVersion(ctx)) 0 else failure,
             else => unreachable,
         },
     };
     const args = parser.operands.items;
     if (args.len == 0) {
         cli.warn(ctx, "missing operand\nTry '{s} --help' for more information.", .{ctx.name});
-        return 125;
+        return failure;
     }
 
     if (!sys.has_jobcontrol) {
         // No hangup signal and no descriptor redirection to make the command
         // immune: say so instead of pretending (GNU's exit status 125).
         cli.warn(ctx, "not supported on this platform", .{});
-        return 125;
+        return failure;
     }
 
     const stdin_tty = Io.File.stdin().isTty(ctx.io) catch false;
@@ -55,7 +57,7 @@ pub fn main(ctx: cli.Context) u8 {
         // Opened write-only on purpose: reads then fail instead of hanging.
         const null_file = Io.Dir.cwd().openFile(ctx.io, "/dev/null", .{ .mode = .write_only }) catch {
             cli.warn(ctx, "failed to render standard input unusable", .{});
-            return 125;
+            return failure;
         };
         _ = sys.dup2(null_file.handle, 0);
         if (null_file.handle != Io.File.stdin().handle) null_file.close(ctx.io);
@@ -77,11 +79,11 @@ pub fn main(ctx: cli.Context) u8 {
                 } else |e2| {
                     cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteA(nohup.output_name), cli.errText(e1) });
                     cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteA(path), cli.errText(e2) });
-                    return 125;
+                    return failure;
                 }
             }
             cli.warn(ctx, "failed to open {f}: {s}", .{ cli.quoteA(nohup.output_name), cli.errText(e1) });
-            return 125;
+            return failure;
         };
         _ = sys.setUmask(mask);
         _ = sys.dup2(file.handle, 1);
@@ -106,6 +108,6 @@ pub fn main(ctx: cli.Context) u8 {
     _ = sys.setSignal(sys.signo.HUP, .ignore);
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(ctx.gpa);
-    for (args) |a| argv.append(ctx.gpa, a) catch return 125;
+    for (args) |a| argv.append(ctx.gpa, a) catch return failure;
     return exec.execRestoring(ctx, args[0], argv.items, saved_stderr);
 }

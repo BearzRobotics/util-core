@@ -140,5 +140,12 @@ else FAIL=$((FAIL + 1)); echo "FAIL -o unwritable: $out"; fi
 if iconv -f UTF-8 -t UTF-8 "$TEST_TMP/bench.json" > /dev/null 2>&1 && grep -q 'true \\ufffd' "$TEST_TMP/bench.json"; then PASS=$((PASS + 1)); echo "PASS JSON is UTF-8"
 else FAIL=$((FAIL + 1)); echo "FAIL JSON is UTF-8"; fi
 
+# SIGINT and SIGQUIT end the command, not time (issue #10, as GNU).
+for sig in INT QUIT; do
+    out=$("$BIN_DIR/time" -q -f 'rc=%x' sh -c "kill -$sig \$PPID; echo alive" 2>&1)
+    if [ "$out" = "$(printf 'alive\nrc=0')" ]; then PASS=$((PASS + 1)); echo "PASS time ignores SIG$sig"
+    else FAIL=$((FAIL + 1)); echo "FAIL time ignores SIG$sig: $out"; fi
+done
+
 print_summary
 [ "$FAIL" -eq 0 ]

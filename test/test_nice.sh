@@ -58,5 +58,9 @@ run_cmp "-+N"                    -+5 nice
 run_cmp "two signs"              -n +-5 nice
 run_cmp "-N after --"            -n 2 -- -5
 
+# White space before a number, as GNU reads it (issue #10).
+run_cmp "leading blank adjustment" -n ' 1' /usr/bin/nice
+run_cmp "trailing blank adjustment" -n '1 ' /usr/bin/nice
+
 print_summary
 [ "$FAIL" -eq 0 ]

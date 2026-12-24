@@ -35,4 +35,21 @@ run_cmp "-- then operand"     -- extra
 run_test_exit "--help exit status"  --help
 
 rm -rf "$W"
+# A removed directory, and one whose path is longer than PATH_MAX.
+D=$(mktemp -d); mkdir "$D/gone"; cd "$D/gone"; rmdir "$D/gone"
+run_cmp "removed directory"
+run_cmp "removed directory -L" -L
+cd "$D"; n=0; part=$(printf '%0200d' 0)
+while [ $n -lt 25 ]; do mkdir "$part" && cd -P "./$part" || break; n=$((n + 1)); done 2>/dev/null
+run_cmp "path longer than PATH_MAX"
+cd /; rm -rf "$D"
+
+# Options, diagnostics and help as GNU (issue #10).
+cd /
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "abbreviated" --log
+
 print_summary

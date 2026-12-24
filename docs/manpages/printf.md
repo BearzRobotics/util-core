@@ -60,7 +60,7 @@ Interpreted in FORMAT (not in `%s` arguments):
 | `\uHHHH`, `\UHHHHHHHH` | Unicode character; see below |
 | `%%` | a literal percent sign |
 
-Unknown escapes such as `\q` and a trailing lone backslash are printed unchanged. `\u` and `\U` need exactly 4 or 8 hex digits, otherwise the "missing hexadecimal number" error ends the run. This implementation has no character-set conversion: `é` is written back as the text `é` (upper-case hex), `€` as `€`, and `\U0001F600` as written, the same as GNU printf does outside a UTF-8 locale. `\U` with a value below 0x80 prints that byte. Names below U+00A0 are rejected for `\u` (except `$ @ \``) with "invalid universal character name \uHHHH" and status 1. To print a UTF-8 character use its bytes: `printf '\303\251'` or `printf 'é'`.
+Unknown escapes such as `\q` and a trailing lone backslash are printed unchanged. `\u` and `\U` need exactly 4 or 8 hex digits, otherwise the "missing hexadecimal number" error ends the run. A name below 0x80 prints that byte (`\u0041` is `A`). A higher one is written as UTF-8 when the locale (LC_ALL, LC_CTYPE, LANG) is UTF-8, and otherwise back as an escape in upper-case hex: `\u00E9`, `\U0001F600`. Surrogates (D800 to DFFF) are rejected with "invalid universal character name" and status 1.
 
 Output produced before a fatal escape error is still written.
 
@@ -70,7 +70,9 @@ A conversion is `%`, optional flags, optional width, optional `.precision`, opti
 
 Flags: `-` left justify; `+` always sign; space leave room for sign; `#` alternative form (`0x` prefix, forced decimal point, leading `0` for octal); `0` pad with zeros; `'` group digits per LC_NUMERIC. Flags that make no sense for a conversion (for example `#` with `%d`, or `0` with `%s`) are rejected as an invalid conversion specification.
 
-Width is a number, or `*` to take it from the next argument (a negative value means left justify). Precision is `.N` or `.*`: digits for integers, digits after the point for `%f`/`%e`, maximum **bytes** for `%s`. Widths and precisions count bytes, not characters. Length modifiers `h l L j z t` are accepted and ignored. A `N$` positional prefix (`%1$s`) is accepted but the number is ignored: arguments are still taken in order.
+Width is a number, or `*` to take it from the next argument (a negative value means left justify). Precision is `.N` or `.*`: digits for integers, digits after the point for `%f`/`%e`, maximum **bytes** for `%s`. Widths and precisions count bytes, not characters. Length modifiers `h l L j z t` are accepted and ignored (`%b` and `%q` take none). The flag `I` (glibc: the locale's digits) is accepted for `d i u f F g G`; digits stay ASCII.
+
+Numbered arguments: `%2$s` takes the second argument, `*3$` and `.*3$` take a width or precision from the third. Numbers count from where the current use of FORMAT began, and that use consumes as many arguments as the highest number, or as many as the unnumbered conversions took, whichever is more. `printf '%2$s %1$s\n' a b c d` prints `b a` then `d c`.
 
 | Letter | Argument is converted as |
 |---|---|
@@ -88,13 +90,13 @@ Any other letter, such as `%z`, `%(`, or a format that ends after `%`, is an "in
 
 # NUMBERS
 
-An argument for a numeric conversion is parsed like C `strtoimax`: optional leading blanks, optional sign, then decimal, octal (leading `0`), or hexadecimal (`0x`). `010` is 8 and `0x1f` is 31. A leading quote makes the value the character code of the next byte: `"'A"` is 65 (in a UTF-8 locale a full character is read, otherwise a byte). Characters following the character constant are ignored with a warning.
+An argument for a numeric conversion is parsed like C `strtoimax`: optional leading blanks, optional sign, then decimal, octal (leading `0`), hexadecimal (`0x`), or binary (`0b`). `010` is 8 and `0x1f` is 31. A leading quote makes the value the character code of the next byte: `"'A"` is 65 (in a UTF-8 locale a full character is read, otherwise a byte). Characters following the character constant are ignored with a warning.
 
 Problems print a diagnostic but do **not** stop output; the final status is 1:
 
 * not a number at all: `'abc': expected a numeric value`, value used is 0
 * leading number followed by junk: `'12abc': value not completely converted`, the leading number is used (`1e3` for `%d` falls here and gives 1)
-* too large: `'99999999999999999999': Numerical result out of range`, the maximum is used
+* too large: `'99999999999999999999': Numerical result out of range`, the maximum is used (a floating number too large or too small for the 80-bit format says the same)
 
 Empty or missing arguments count as 0 without a diagnostic.
 
@@ -193,8 +195,8 @@ printf: %z: invalid conversion specification
 printf: missing hexadecimal number in escape
 : `\x`, `\u` or `\U` without enough digits. Output stops.
 
-printf: invalid universal character name A
-: `\u` below U+00A0 is not allowed; use `\x41` or `\U00000041`.
+printf: invalid universal character name \ud800
+: A surrogate (D800 to DFFF) names no character.
 
 printf: warning: ignoring excess arguments, starting with 'x'
 : FORMAT has no conversions but arguments were given. Status stays 0.
@@ -224,7 +226,7 @@ printf: write error: field width or precision too large
 
 # DIFFERENCES FROM GNU
 
-Follows GNU printf 9.7 including `%b`, `%q`, `\e`, `\c`, and ignored `N$`. `--help` text names util-core. The shell built-in printf of your shell may not support `%q`, `%b`, `'` or 80-bit floats.
+Follows GNU printf 9.7 including `%b`, `%q`, `\e`, `\c`, and numbered `%N$` arguments, except that `%If` and `%Ig` print the number (GNU in the C locale prints only the point). The shell built-in printf of your shell may not support `%q`, `%b`, `'` or 80-bit floats.
 
 # COMPATIBILITY
 
@@ -234,8 +236,7 @@ See docs/compatibility/printf.md for details.
 
 # LIMITATIONS
 
-- `--help`/`--version` print util-core text (GNU prints its argv[0] path).
-- Multibyte characters are bytes (C locale).
+- Width and precision count bytes.
 - `1e400` and other values beyond x87 range are `inf` only past f80, as in GNU.
 - A width or precision of 2147483647 or more cannot be printed, as in C: the conversion is left out and the status is 1. The diagnostic gives the reason (`write error: field width or precision too large`; GNU: `write error`). Running out of memory is reported as `memory exhausted`.
 

@@ -6,50 +6,34 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/printenv.txt");
 const lib = @import("../lib/printenv.zig");
+const getopt = @import("../getopt.zig");
 
-const long_names = [_][]const u8{ "null", "help", "version", "json" };
+const json_id = 2000;
+const help_extensions = "      --json        print the result as JSON (not in GNU)\n";
 
 pub fn main(ctx: cli.Context) u8 {
     var term: u8 = '\n';
     var as_json = false;
-    var i: usize = 0;
-    while (i < ctx.args.len) : (i += 1) {
-        const a: []const u8 = ctx.args[i];
-        if (std.mem.eql(u8, a, "--")) {
-            i += 1;
-            break;
-        }
-        if (a.len < 2 or a[0] != '-') break;
-        if (a[1] == '-') {
-            const m = cli.matchLong(a[2..], &long_names);
-            switch (m) {
-                .found => |k| switch (k) {
-                    0 => term = 0,
-                    1 => return if (cli.writeStdout(ctx.io, "Usage: printenv [OPTION]... [VARIABLE]...\n" ++
-                        "Print the values of the specified environment VARIABLE(s).\n" ++
-                        "If no VARIABLE is specified, print name and value pairs for them all.\n\n" ++
-                        "  -0, --null     end each output line with NUL, not newline\n" ++
-                        "      --json     print the result as JSON (not in GNU)\n" ++
-                        "      --help     display this help and exit\n" ++
-                        "      --version  output version information and exit\n")) 0 else 2,
-                    3 => as_json = true,
-                    else => return if (cli.printVersion(ctx)) 0 else 2,
-                },
-                else => {
-                    cli.badLong(ctx, a, m);
-                    return 2;
-                },
-            }
-        } else for (a[1..]) |c| switch (c) {
+    // "+": options end at the first name, as in GNU.
+    var parser = getopt.Parser.init(ctx, "+0", &.{
+        .{ .name = "null", .id = '0' },
+        .{ .name = "json", .id = json_id },
+    });
+    defer parser.deinit();
+    parser.ext_min = json_id;
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 2,
+        .opt => |o| switch (o.id) {
             '0' => term = 0,
-            else => {
-                cli.invalidShort(ctx, c);
-                return 2;
-            },
-        };
-    }
-    const names = ctx.args[i..];
+            json_id => as_json = true,
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n" ++ help_extensions)) 0 else 2,
+            else => return if (cli.printVersion(ctx)) 0 else 2,
+        },
+    };
+    const names = parser.operands.items;
     if (as_json and term == 0) {
         cli.warn(ctx, "--json cannot be combined with -0", .{});
         return 2;

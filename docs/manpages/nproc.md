@@ -48,7 +48,7 @@ The result is always at least 1.
 --
 : Accepted and ignored.
 
-Long options can be abbreviated if unambiguous (`--ign=1`, `--al`). Options and **--ignore** may be given in any order; **--all** and **--ignore** combine. There are no short options. Note that **--all=VALUE** is silently accepted and the value ignored.
+Long options can be abbreviated if unambiguous (`--ign=1`, `--al`). Options and **--ignore** may be given in any order; **--all** and **--ignore** combine. There are no short options.
 
 # OPERANDS
 
@@ -138,7 +138,7 @@ nproc: invalid option -- 'a'
 
 # DIFFERENCES FROM GNU
 
-Same options. GNU also reads OMP_NUM_THREADS and OMP_THREAD_LIMIT. Differences: **--all=VALUE** is accepted here and rejected by GNU.
+Same options, and OMP_NUM_THREADS and OMP_THREAD_LIMIT are honoured as GNU does.
 
 # COMPATIBILITY
 

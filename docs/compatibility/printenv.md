@@ -28,7 +28,6 @@ Module `util_core.printenv` (`src/lib/printenv.zig`); `src/commands/printenv.zig
 ## Known deviations and gaps
 
 - Environment order is the order given by the process environment map (insertion order); verified identical to GNU for `env -i A=1 B=2`.
-- --help text is shorter than GNU's.
 
 ## Tests
 

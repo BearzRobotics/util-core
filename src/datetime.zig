@@ -752,7 +752,12 @@ const Parser = struct {
                 var year: ?Year = null;
                 if (p.peek().isInteger()) {
                     const y = p.take().number;
-                    year = if (y.sign == .none) .{ .value = y.value, .digits = y.digits } else try hyphenated(y);
+                    // "+99" is the year as written, with no century added.
+                    year = switch (y.sign) {
+                        .none => .{ .value = y.value, .digits = y.digits },
+                        .plus => .{ .value = y.value, .digits = 4 },
+                        .minus => try hyphenated(y),
+                    };
                 }
                 try p.setDate(m, n.value, year);
             },
@@ -863,9 +868,10 @@ const Parser = struct {
         const day = try hyphenated(p.take().number);
         try p.setDate(month.value, day.value, .{ .value = year.value, .digits = year.digits });
 
-        // A "T" that no number follows is left to be read as a zone.
+        // A "T" here announces a time: without a number it is an error.
         const t = p.peek();
-        if (t != .zone or t.zone.kind != .letter_t or !p.peekAt(1).isUnsigned()) return;
+        if (t != .zone or t.zone.kind != .letter_t) return;
+        if (!p.peekAt(1).isUnsigned()) return error.Invalid;
         _ = p.take();
         const hour = p.take().number.value;
         switch (p.peek()) {
@@ -995,7 +1001,11 @@ fn resolve(f: *const Fields, zone: *const tz.Zone, now: Timespec) Invalid!Timesp
         start.second = 0;
         nanos = 0;
     }
-    if (f.local_isdst) |d| isdst = d;
+    if (f.local_isdst) |d| {
+        // No time of a zone that has no daylight saving is in it.
+        if (d > 0 and !zone.hasDaylight()) return error.Invalid;
+        isdst = d;
+    }
 
     // Whether `t` is the wall clock read in `zone`, so that an offset given in
     // the string still has to be applied.
@@ -1042,6 +1052,8 @@ fn resolve(f: *const Fields, zone: *const tz.Zone, now: Timespec) Invalid!Timesp
         c.day = try addInt(day.day, r.day);
         t = c.toTime(zone, isdst);
         is_wall = true;
+        // The calendar step may not leave the years struct tm holds.
+        if (!fitsYear(tz.localtime(zone, t).year)) return error.Invalid;
     }
 
     if (f.offset) |minutes| if (is_wall) {

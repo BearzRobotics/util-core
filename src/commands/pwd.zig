@@ -8,48 +8,28 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/pwd.txt");
 const lib = @import("../lib/pwd.zig");
-
-const long_names = [_][]const u8{ "logical", "physical", "help", "version" };
+const getopt = @import("../getopt.zig");
 
 pub fn main(ctx: cli.Context) u8 {
     var logical = cli.getenv(ctx, "POSIXLY_CORRECT") != null;
-    var i: usize = 0;
-    var operands: usize = 0;
-    while (i < ctx.args.len) : (i += 1) {
-        const a: []const u8 = ctx.args[i];
-        if (std.mem.eql(u8, a, "--")) {
-            operands += ctx.args.len - i - 1;
-            break;
-        }
-        if (a.len < 2 or a[0] != '-') {
-            operands += 1;
-            continue;
-        }
-        if (a[1] == '-') {
-            const m = cli.matchLong(a[2..], &long_names);
-            switch (m) {
-                .found => |k| switch (k) {
-                    0 => logical = true,
-                    1 => logical = false,
-                    2 => return help(ctx),
-                    else => return if (cli.printVersion(ctx)) 0 else 1,
-                },
-                else => {
-                    cli.badLong(ctx, a, m);
-                    return 1;
-                },
-            }
-        } else for (a[1..]) |c| switch (c) {
+    var parser = getopt.Parser.init(ctx, "LP", &.{
+        .{ .name = "logical", .id = 'L' },
+        .{ .name = "physical", .id = 'P' },
+    });
+    defer parser.deinit();
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 1,
+        .opt => |o| switch (o.id) {
             'L' => logical = true,
             'P' => logical = false,
-            else => {
-                cli.invalidShort(ctx, c);
-                return 1;
-            },
-        };
-    }
-    if (operands > 0) cli.warn(ctx, "ignoring non-option arguments", .{});
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
+            else => return if (cli.printVersion(ctx)) 0 else 1,
+        },
+    };
+    if (parser.operands.items.len > 0) cli.warn(ctx, "ignoring non-option arguments", .{});
 
     var buf: [8192]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(ctx.io, &buf);
@@ -59,19 +39,15 @@ pub fn main(ctx: cli.Context) u8 {
             cli.noteStdoutFailure(cli.errText(stdout.err orelse error.WriteFailed));
             return 1;
         },
+        // GNU's words, from the search it makes when the system has no path.
+        error.CurrentDirUnlinked => {
+            cli.warn(ctx, "couldn't find directory entry in '..' with matching i-node", .{});
+            return 1;
+        },
         else => {
             cli.warn(ctx, "cannot get current directory: {s}", .{cli.errText(e)});
             return 1;
         },
     };
     return if (cli.flushWriter(&stdout)) 0 else 1;
-}
-
-fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: pwd [OPTION]...\n" ++
-        "Print the full filename of the current working directory.\n\n" ++
-        "  -L, --logical   use PWD from environment, even if it contains symlinks\n" ++
-        "  -P, --physical  avoid all symlinks (default unless POSIXLY_CORRECT is set)\n" ++
-        "      --help      display this help and exit\n" ++
-        "      --version   output version information and exit\n")) 0 else 1;
 }

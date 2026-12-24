@@ -135,5 +135,10 @@ for L in C C.UTF-8; do
     CMP_LOCALE=$L run_cmp "$L group" '日本語' : '.\(.\)'
 done
 
+# Ranges and back references as GNU reads them (issue #10).
+for re in '[z-a]' '[^z-a]' '[z-ab]' 'x[z-a]*' '[b-a]x' '[a-z-9]' '[c-a-z]' '[a-c-]' '\2\(a\)' '\(a\)\2'; do
+    run_cmp "$re" ab : "$re"
+done
+help_cmp
 print_summary
 [ "$FAIL" -eq 0 ]

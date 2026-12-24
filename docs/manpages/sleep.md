@@ -19,7 +19,7 @@ No output is produced. The process is terminated by a signal like any other (SIG
 # OPTIONS
 
 --help
-: Print usage to standard output and exit 0. Recognised wherever it appears before an invalid operand (`sleep 5 --help` prints help and does not sleep), but not after `--`.
+: Print usage to standard output and exit 0. Recognised anywhere before `--` (`sleep 5 --help` prints help and does not sleep).
 
 --version
 : Print version and exit 0. Same placement rule as **--help**.
@@ -27,12 +27,12 @@ No output is produced. The process is terminated by a signal like any other (SIG
 --
 : End of options. Everything after it is a time operand.
 
-There are no other options. Abbreviations of long options (`--h`) are rejected. An argument that begins with `-` and a digit or dot is not an option but a (negative) number and is rejected as an invalid time interval, because negative durations make no sense. The one exception is `-0`, which is zero.
+There are no other options. Long options can be abbreviated (`--hel`). Any argument that begins with `-` is an option, so `sleep -1` is "invalid option -- '1'"; after `--` it is an operand, and a negative number is an invalid time interval.
 
 # OPERANDS
 
 NUMBER[SUFFIX]
-: A non-negative number: decimal (`5`, `0.5`, `.5`, `+5`), with exponent (`1e-1`), hexadecimal including hexadecimal floating point (`0x1p-2` is 0.25 seconds), or `inf` / `infinity` (any case) to wait forever. A single trailing letter sets the unit:
+: A non-negative number: decimal (`5`, `0.5`, `.5`, `+5`; white space may come first), with exponent (`1e-1`), hexadecimal including hexadecimal floating point (`0x1p-2` is 0.25 seconds), or `inf` / `infinity` (any case) to wait forever. A single trailing letter sets the unit:
 
 | Suffix | Unit | Multiplier |
 |---|---|---|
@@ -99,7 +99,7 @@ sleep: missing operand
 : No time was given. Status 1.
 
 sleep: invalid time interval '1x'
-: The text is not NUMBER[smhd]. Check suffix case, spaces (`sleep 5 m` is two operands, `m` being invalid), and that the number is not negative. Status 1, and nothing is slept even if earlier operands were fine.
+: The text is not NUMBER[smhd]. Check suffix case, spaces (`sleep 5 m` is two operands, `m` being invalid), and that the number is not negative. Status 1, and nothing is slept even if earlier operands were fine. Every bad operand is named before the hint.
 
 sleep: invalid option -- 'x' / sleep: unrecognized option '--foo'
 : Only **--help** and **--version** exist. Status 1.
@@ -133,7 +133,6 @@ See docs/compatibility/sleep.md for details.
 - POSIX allows exit status 0 on SIGALRM; no special SIGALRM handling here (the default action terminates the process).
 - Number parsing uses the C locale only (GNU also tries the current locale's decimal point).
 - A total that overflows a 96-bit nanosecond count is treated as `inf`.
-- --help text is shorter than GNU's.
 
 # SEE ALSO
 

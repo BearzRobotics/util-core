@@ -21,8 +21,7 @@ None.
 
 ## Known deviations and gaps
 
-- --help text is abbreviated compared with GNU's.
-- Argument-ignoring and sole-argument rules follow GNU true.c from memory; not verified against the source.
+- Argument-ignoring and sole-argument rules were observed from the GNU program.
 
 ## Tests
 

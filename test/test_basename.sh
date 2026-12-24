@@ -28,5 +28,18 @@ run_cmp "no operand"
 run_cmp "extra operand"           a b c
 run_cmp "bad option"              -x
 
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "abbreviated --multiple" --mult a b
+run_cmp "abbreviated --suffix=" --suf=.c a.c
+run_cmp "abbreviated --zero" --z a
+run_cmp "options end at the first name" a --zero
+run_cmp "-s without argument" -s
+run_cmp "--suffix without argument" --suffix
+run_cmp "--multiple=1" --multiple=1 a
+
 print_summary
 [ "$FAIL" -eq 0 ]

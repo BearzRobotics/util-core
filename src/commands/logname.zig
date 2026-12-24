@@ -4,29 +4,23 @@
 const std = @import("std");
 const Io = std.Io;
 const cli = @import("../cli.zig");
+const help_text = @embedFile("../help/logname.txt");
 const lib = @import("../lib/logname.zig");
+const getopt = @import("../getopt.zig");
 
 pub fn main(ctx: cli.Context) u8 {
-    for (ctx.args) |a_z| {
-        const a: []const u8 = a_z;
-        if (std.mem.eql(u8, a, "--help")) return help(ctx);
-        if (std.mem.eql(u8, a, "--version")) return if (cli.printVersion(ctx)) 0 else 1;
-        if (std.mem.eql(u8, a, "--")) continue;
-        if (a.len > 1 and a[0] == '-') {
-            if (a[1] == '-') {
-                const m = cli.matchLong(a[2..], &.{ "help", "version" });
-                switch (m) {
-                    .found => |k| return if (k == 0) help(ctx) else if (cli.printVersion(ctx)) 0 else 1,
-                    else => {
-                        cli.badLong(ctx, a, m);
-                        return 1;
-                    },
-                }
-            }
-            cli.invalidShort(ctx, a[1]);
-            return 1;
-        }
-        cli.warn(ctx, "extra operand '{s}'\nTry '{s} --help' for more information.", .{ a, ctx.name });
+    var parser = getopt.Parser.init(ctx, "", &.{});
+    defer parser.deinit();
+    while (true) switch (parser.next()) {
+        .done => break,
+        .bad => return 1,
+        .opt => |o| switch (o.id) {
+            getopt.help_id => return if (cli.writeStdout(ctx.io, help_text ++ "\n")) 0 else 1,
+            else => return if (cli.printVersion(ctx)) 0 else 1,
+        },
+    };
+    if (parser.operands.items.len > 0) {
+        getopt.usageError(ctx, "extra operand {f}", .{cli.quoteC(parser.operands.items[0])});
         return 1;
     }
     var buf: [512]u8 = undefined;
@@ -41,8 +35,4 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
     return if (cli.flushWriter(&stdout)) 0 else 1;
-}
-
-fn help(ctx: cli.Context) u8 {
-    return if (cli.writeStdout(ctx.io, "Usage: logname [OPTION]\nPrint the user's login name.\n\n      --help        display this help and exit\n      --version     output version information and exit\n")) 0 else 1;
 }

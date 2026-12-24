@@ -1,6 +1,6 @@
 # yes: compatibility record
 
-Status: partial (not verified). Date: 2026-11-04
+Status: matches GNU yes. Date: 2026-11-04
 
 ## Reference
 
@@ -22,15 +22,13 @@ None.
 
 ## Known deviations and gaps
 
-- Any other argument starting with - is rejected as an invalid option (matches the system yes here; GNU yes treats only --help/--version specially, so this may differ from GNU).
-- On a closed pipe the process exits 1 after a failed write; whether the shell sees SIGPIPE depends on the runtime.
+None known.
 
 ## Tests
 
-test/test_yes.sh. NOTE: that script runs `yes` with no arguments and never terminates; it needs to be fixed.
+test/test_yes.sh: differential checks of the first lines of output, the option rules and the diagnostics against GNU yes.
 
 ## Not yet done
 
 - Not run under multicall dispatch.
 - Not run on Windows or macOS.
-- No differential tests against a pinned GNU build.

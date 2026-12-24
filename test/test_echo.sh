@@ -28,5 +28,17 @@ run_cmp "-e NUL"                  -e 'a\0000b'
 run_cmp "trailing newlines kept"  "$(printf 'a\n\nx')" ""
 run_cmp "--help is literal here"  hello --help
 
+# \NNN without the 0, and the POSIXLY_CORRECT (XSI) behaviour.
+run_cmp "octal without 0" -e '\101\1234\8\77\400' '\c' z
+for a in 'a\tb' '\101' --help --version -e -nE -en -E; do
+    POSIXLY_CORRECT=1; export POSIXLY_CORRECT
+    run_cmp "posix $a" "$a" 'x\ty'
+    run_cmp "posix -n $a" -n "$a" 'x\ty'
+    unset POSIXLY_CORRECT
+done
+
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+
 print_summary
 [ "$FAIL" -eq 0 ]

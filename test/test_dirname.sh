@@ -18,5 +18,15 @@ run_cmp "-z one"                  -z /a/b
 run_cmp "no operand"
 run_cmp "bad option"              -x
 
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "abbreviated --zero" --z a
+run_cmp "option after operand" a/b --zero
+run_cmp "-zz" -zz a
+run_cmp "abbreviated --help with a value" --hel=x
+
 print_summary
 [ "$FAIL" -eq 0 ]

@@ -26,9 +26,8 @@ GNU coreutils 9.7 (`/usr/bin/expr --version` on the development machine, install
 
 ## Known deviations and gaps
 
-- `--help` prints `expr` instead of GNU's argv[0] path.
-- Regex errors are classified into glibc's common messages (unmatched parenthesis, bracket, brace; trailing backslash); other bad patterns say `Invalid regular expression`.
-- Alternation and `*` backtracking follow the regex package (leftmost-first), not POSIX leftmost-longest, for BRE extensions such as `\\|`.
+- Regex errors are classified into glibc's common messages (unmatched parenthesis, bracket, brace; bad range end; invalid back reference; trailing backslash); other bad patterns say `Invalid regular expression`. A range written with a collating symbol that runs backwards (`[[.z.]-a]`) is refused; GNU takes it as empty.
+- Matching is leftmost-longest, but a repeated group that can match nothing (`\(a*\)*`, `\(a*\)\+`, `\(a*\)\{1,2\}`) captures that last empty repetition; GNU reports the last non-empty one. This is the regex package's doing.
 - In a UTF-8 locale lengths, positions and regular expressions count characters; otherwise bytes. String comparison is by bytes (no locale collation).
 
 ## Extensions

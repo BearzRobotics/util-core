@@ -31,7 +31,6 @@ None.
 ## Known deviations and gaps
 
 - `-a` is POSIX-only for now (Windows reports an error).
-- --help text is shorter than GNU's.
 - In --output-error modes the process stops when no output remains open; the exact diagnostic order for several simultaneous failures was not compared exhaustively.
 - Processing of 13 or more file operands is supported (POSIX minimum) but not tested beyond a few.
 

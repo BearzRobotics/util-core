@@ -19,7 +19,9 @@ pub const Options = struct {
 
 /// Seconds denoted by one operand, or null when it is invalid. Negative and
 /// NaN values are invalid (GNU rejects anything not >= 0).
-pub fn parseInterval(text: []const u8) ?f64 {
+pub fn parseInterval(operand: []const u8) ?f64 {
+    // As strtod: white space may precede the number.
+    const text = std.mem.trimStart(u8, operand, &std.ascii.whitespace);
     if (text.len == 0) return null;
     var body = text;
     var mult: f64 = 1;

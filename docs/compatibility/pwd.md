@@ -8,14 +8,15 @@ GNU coreutils 9.7 (`/usr/bin/pwd --version` on the development machine, installe
 
 ## Supported options
 
-- `-L, --logical`: Use $PWD if it is an absolute name of the current directory with no `.` or `..` components (same directory as the physical one); otherwise behave as -P.
+- `-L, --logical`: Use $PWD if it is an absolute name of the current directory with no `.` or `..` components (same device and inode); otherwise behave as -P.
 - `-P, --physical`: Print the physical directory, with no symbolic-link components. Default unless POSIXLY_CORRECT is set.
 - `--help, --version`: Print help or version and exit.
 
 ## Supported behaviour
 
 - -L, -P (last one wins), --logical, --physical, abbreviated long options, --help, --version.
-- $PWD validated by resolving it with realpath and comparing with the physical cwd.
+- $PWD validated by comparing its device and inode with those of the working directory, as GNU does.
+- A path longer than the system returns in one call is assembled by looking each directory up in its parent.
 
 ## Library
 
@@ -29,9 +30,7 @@ None.
 
 - Default is -P as in the GNU manual; POSIX.1-2024 says the default is -L. With POSIXLY_CORRECT set we default to -L.
 - Extra operands print `pwd: ignoring non-option arguments` and are otherwise ignored (as GNU).
-- --help text is shorter than GNU's; error messages use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
-- $PWD validity is checked by comparing resolved paths, GNU compares device/inode; they differ only if two distinct directories resolve identically.
-- Paths longer than PATH_MAX are not handled.
+- Error messages use ASCII quotes (GNU uses curly quotes in UTF-8 locales).
 
 ## Tests
 

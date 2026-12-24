@@ -45,4 +45,17 @@ done
 run_cmp "1_0e-2" 1_0e-2
 run_cmp "0_0" 0_0
 
+# Options, diagnostics and help as GNU (issue #10).
+help_cmp
+run_cmp "--help=x" --help=x
+run_cmp "unknown long option" --bogus
+run_cmp "unknown short option" -K
+run_cmp "leading blank" ' 0'
+run_cmp "leading tab and +" '	+0'
+run_cmp "trailing blank" '0 '
+run_cmp "every bad operand named" a b c
+run_cmp "-1 is an option" -1
+run_cmp "option after operand" 0 -x
+usage_cmp "abbreviated --help" --hel
+
 print_summary

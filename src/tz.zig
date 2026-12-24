@@ -58,6 +58,12 @@ pub const Zone = struct {
         return .{ .gpa = gpa, .rule = .{ .std = mkType(0, false, "UTC") } };
     }
 
+    /// Whether any time of this zone is daylight saving time.
+    pub fn hasDaylight(z: *const Zone) bool {
+        for (z.types) |ty| if (ty.isdst) return true;
+        return if (z.rule) |r| r.dst != null else false;
+    }
+
     /// The zone type in effect at UTC time `t`.
     pub fn at(z: *const Zone, t: i64) Type {
         if (z.trans.len == 0 or t < z.trans[0]) {
@@ -281,8 +287,9 @@ fn dayOfRule(year: i64, s: RuleSpec) i64 {
 
 fn ruleAt(r: Rule, t: i64) Type {
     const dst = r.dst orelse return r.std;
-    // Year of `t` in standard time.
-    const year = breakdown(t, r.std.utoff).year;
+    // Year of `t` in standard time. As glibc (observed), years before 1970
+    // are judged against the changes of 1970.
+    const year = @max(breakdown(t, r.std.utoff).year, 1970);
     // Saturating: a transition in the first or last year of the i64 range of
     // seconds can lie outside it.
     const start = dayOfRule(year, r.start) *| 86400 +| (r.start.time - r.std.utoff);
@@ -332,7 +339,8 @@ fn parseOffset(s: []const u8, i: *usize, max_hours: u32) ?i32 {
         };
         parts[n] = @intCast(@min(v, if (n == 0) max_hours else 59));
         n += 1;
-        if (i.* < s.len and s[i.*] == ':') i.* += 1 else break;
+        // A ':' that no digit follows is not part of the offset.
+        if (i.* + 1 < s.len and s[i.*] == ':' and std.ascii.isDigit(s[i.* + 1])) i.* += 1 else break;
     }
     const total = parts[0] * 3600 + parts[1] * 60 + parts[2];
     return if (neg) -total else total;
@@ -386,12 +394,56 @@ pub fn parsePosix(s: []const u8) ?Rule {
         if (i >= s.len or s[i] != ',') return null;
         i += 1;
         r.end = parseRuleSpec(s, &i) orelse return null;
+    } else if (i < s.len) {
+        return null; // junk after the offsets
     } else {
         // glibc default when no rule is given: US rules.
         r.start = .{ .kind = .mwd, .m = 3, .w = 2, .d = 0 };
         r.end = .{ .kind = .mwd, .m = 11, .w = 1, .d = 0 };
     }
     return r;
+}
+
+/// A rule for a TZ value that is neither a zone file nor a well-formed rule,
+/// as glibc treats it (observed): what can be read is kept. Without a usable
+/// standard name the time is UTC under an empty name; without an offset the
+/// name stands with offset 0; a daylight part whose name cannot be read is an
+/// unnamed UTC on the default dates; one followed by junk has no dates; bad
+/// dates leave standard time only.
+fn leniently(s: []const u8) Rule {
+    var i: usize = 0;
+    const none: Rule = .{ .std = mkType(0, false, "") };
+    const std_name = zoneAbbreviation(s, &i) orelse return none;
+    const std_off = parseOffset(s, &i, 24) orelse return .{ .std = mkType(0, false, std_name) };
+    var r: Rule = .{ .std = mkType(-std_off, false, std_name) };
+    if (i >= s.len) return r;
+    var rest: []const u8 = "";
+    if (zoneAbbreviation(s, &i)) |dst_name| {
+        const dst_off = parseOffset(s, &i, 24) orelse std_off - 3600;
+        r.dst = mkType(-dst_off, true, dst_name);
+        rest = s[i..];
+    } else r.dst = mkType(0, true, "");
+    r.start = .{ .kind = .mwd, .m = 3, .w = 2, .d = 0 };
+    r.end = .{ .kind = .mwd, .m = 11, .w = 1, .d = 0 };
+    if (rest.len == 0) return r;
+    if (rest[0] != ',') {
+        r.start = .{ .kind = .julian0, .time = 0 };
+        r.end = r.start;
+        return r;
+    }
+    r.dst = null;
+    return r;
+}
+
+/// A zone name of three characters or more: letters, or <...> holding
+/// letters, digits and signs.
+fn zoneAbbreviation(s: []const u8, i: *usize) ?[]const u8 {
+    var at = i.*;
+    const name = parseName(s, &at) orelse return null;
+    if (name.len < 3) return null;
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-') return null;
+    i.* = at;
+    return name;
 }
 
 // --------------------------------------------------------------- TZif
@@ -506,19 +558,20 @@ fn readZoneFile(gpa: std.mem.Allocator, io: Io, path: []const u8) ?[]u8 {
 /// Zone for the TZ environment value `tz` (null = unset).
 pub fn load(gpa: std.mem.Allocator, io: Io, tz: ?[]const u8) Zone {
     const spec: []const u8 = tz orelse return loadFile(gpa, io, "/etc/localtime") orelse Zone.utc(gpa);
-    if (spec.len == 0) return Zone.utc(gpa);
-    var name = spec;
+    // glibc takes an empty TZ for the zone "Universal", and uses that name
+    // where there is no such file.
+    var name: []const u8 = if (spec.len == 0) "Universal" else spec;
     if (name[0] == ':') name = name[1..];
     if (name.len > 0) {
         var pathbuf: [512]u8 = undefined;
         const path = if (name[0] == '/') name else std.fmt.bufPrint(&pathbuf, "/usr/share/zoneinfo/{s}", .{name}) catch name;
-        if (std.mem.indexOf(u8, name, "..") == null) {
-            if (loadFile(gpa, io, path)) |z| return z;
-        }
+        // Any path will do, as in glibc: only a TZif file is read from it.
+        if (loadFile(gpa, io, path)) |z| return z;
     }
-    if (parsePosix(name)) |r| return .{ .gpa = gpa, .rule = r };
-    // glibc falls back to UTC for an unusable TZ, keeping the name as its abbreviation.
-    return Zone.utc(gpa);
+    if (name.len == 0) return Zone.utc(gpa);
+    var at: usize = 0;
+    const strict = if (zoneAbbreviation(name, &at) != null) parsePosix(name) else null;
+    return .{ .gpa = gpa, .rule = strict orelse leniently(name) };
 }
 
 fn loadFile(gpa: std.mem.Allocator, io: Io, path: []const u8) ?Zone {
