@@ -15,6 +15,7 @@
 //! persists across files, because GNU cat treats the inputs as one stream.
 
 const std = @import("std");
+const environment = @import("../environ.zig");
 const builtin = @import("builtin");
 const timing = @import("../lib/time.zig");
 const Io = std.Io;
@@ -412,7 +413,7 @@ const Pager = struct {
         defer if (environ) |*m| m.deinit();
         if (ctx.environ) |inherited| {
             // Without the mark the pager must not be started.
-            environ = inherited.clone(ctx.gpa) catch return .off;
+            environ = environment.clone(inherited, ctx.gpa) catch return .off;
             environ.?.put(in_pager_variable, "1") catch return .off;
         }
         const child = std.process.spawn(ctx.io, .{

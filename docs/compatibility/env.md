@@ -35,7 +35,6 @@ None. Output, diagnostics and exit status follow GNU (decision 0005).
 
 ## Known deviations and gaps
 
-- `NAME=VALUE` with an empty NAME is ignored (the environment map cannot hold it); GNU stores it.
 - `--help` omits the "GNU coreutils online help" footer.
 
 ## Tests

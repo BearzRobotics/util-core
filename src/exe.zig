@@ -10,6 +10,7 @@ const sys = @import("sys.zig");
 const commands = @import("commands.zig");
 const winglob = @import("winglob.zig");
 const winpath = @import("winpath.zig");
+const startup = @import("startup.zig");
 
 // Release builds drop the stack-trace machinery (about 6 KB per binary) and
 // keep the panic message; Debug builds keep the full std behaviour.
@@ -20,7 +21,11 @@ pub const std_options: std.Options = .{
 };
 pub const panic = if (builtin.mode == .debug) std.debug.FullPanic(std.debug.defaultPanic) else std.debug.simple_panic;
 
-pub fn main(init: std.process.Init) !u8 {
+pub fn main(minimal: std.process.Init.Minimal) !u8 {
+    return startup.run(minimal, start);
+}
+
+fn start(init: startup.Init) !u8 {
     sys.inheritSigpipe(@ptrCast(@alignCast(init.io.userdata.?)));
     // Every path the command uses is checked first (Windows).
     winpath.program = options.command;

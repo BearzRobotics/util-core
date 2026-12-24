@@ -14,6 +14,7 @@ const getopt = @import("../getopt.zig");
 const exec = @import("../exec.zig");
 const sys = @import("../sys.zig");
 const envlib = @import("../lib/env.zig");
+const envmap = @import("../environ.zig");
 const printenv = @import("../lib/printenv.zig");
 const Io = std.Io;
 const Map = std.process.Environ.Map;
@@ -59,13 +60,12 @@ fn readEnvironment(ctx: cli.Context, a: std.mem.Allocator, env: *Map, file: []co
     }
     var entries = std.mem.splitScalar(u8, bytes[0 .. bytes.len - 1], 0);
     while (entries.next()) |entry| {
-        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse 0;
-        if (eq == 0) {
+        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse {
             cli.warn(ctx, "invalid variable specification {f} in {f}", .{ cli.quoteA(entry), cli.quoteA(file) });
             return false;
-        }
+        };
         if (debug) say(ctx, "setting:  {f}", .{cli.quoteC(entry)});
-        env.put(entry[0..eq], entry[eq + 1 ..]) catch return false;
+        envmap.put(env, entry[0..eq], entry[eq + 1 ..]) catch return false;
     }
     return true;
 }

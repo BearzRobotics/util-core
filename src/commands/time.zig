@@ -8,6 +8,7 @@
 //! arguments, words the diagnostics and chooses where the report goes.
 
 const std = @import("std");
+const environ = @import("../environ.zig");
 const numparse = @import("../numparse.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -339,7 +340,7 @@ fn runBench(ctx: cli.Context, env: time.Env, arena: std.mem.Allocator, operands:
     var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*m| m.deinit();
     if (st.env) |assignments| {
-        env_map = (if (ctx.environ) |e| e.clone(ctx.gpa) else std.process.Environ.Map.init(ctx.gpa)) catch return oom(ctx);
+        env_map = (if (ctx.environ) |e| environ.clone(e, ctx.gpa) else std.process.Environ.Map.init(ctx.gpa)) catch return oom(ctx);
         const words = time.splitCommand(arena, assignments) catch {
             cli.warn(ctx, "--env: unterminated quote", .{});
             return 125;

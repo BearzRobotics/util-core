@@ -48,10 +48,10 @@ COMMAND is looked up using the PATH of the modified environment, the one COMMAND
 : Remove NAME from the environment. May be repeated. NAME must be non-empty and contain no `=`: otherwise `env: cannot unset 'A=B': Invalid argument`, status 125. Unsetting a variable that is not set is not an error. With **-i**, unsets are redundant (they are skipped unless **--env0-from** adds entries first, which then they remove).
 
 NAME=VALUE
-: (operand, not an option) Set NAME for COMMAND. Any number, in order, before the command; the first operand that does not contain `=` is the command. A later assignment overrides an earlier one. An empty NAME (`=x`) is ignored silently (this implementation cannot store it; GNU stores it).
+: (operand, not an option) Set NAME for COMMAND. Any number, in order, before the command; the first operand that does not contain `=` is the command. A later assignment overrides an earlier one. NAME may be empty (`=x`): the entry is kept and passed on, as GNU does (Windows ignores it).
 
 --env0-from=FILE
-: Add the entries of FILE, each `NAME=VALUE` terminated by a NUL byte. `-` is standard input. The file must be empty or end with NUL (`env: FILE: file must end with a NUL byte`). An entry without `=` or with an empty name is refused (`invalid variable specification`), whereas GNU on Unix passes it through. Typical source: `/proc/PID/environ` of another process, or `env -0` of another env. Applied after **-i** and before **-u** and the NAME=VALUE operands.
+: Add the entries of FILE, each `NAME=VALUE` terminated by a NUL byte. `-` is standard input. The file must be empty or end with NUL (`env: FILE: file must end with a NUL byte`). An entry without `=` is refused (`invalid variable specification`); one with an empty name is kept (Windows ignores it). Typical source: `/proc/PID/environ` of another process, or `env -0` of another env. Applied after **-i** and before **-u** and the NAME=VALUE operands.
 
 -0, --null
 : When printing, end each `NAME=VALUE` with a NUL byte instead of a newline (safe for values with newlines). Not allowed with a COMMAND: `env: cannot specify --null (-0) with command`, status 125. Cannot be combined with **--json**.
@@ -222,7 +222,6 @@ See docs/compatibility/env.md for details.
 
 # LIMITATIONS
 
-- `NAME=VALUE` with an empty NAME is ignored (the environment map cannot hold it); GNU stores it.
 - `--help` omits the "GNU coreutils online help" footer.
 
 # SEE ALSO
