@@ -164,4 +164,12 @@ else
     FAIL=$((FAIL + 1)); echo "FAIL install does not change a file through a swapped-in link (rc=$rc, victim $(stat -c '%a %Y' "$d/victim"), was $before)"; cat "$d/out"
 fi
 run_tree "install -d on a link to a directory" "$SETUP; mkdir real; ln -s real lk" -d -m 700 lk
+printf "\n[ Issue #8: names as typed, a slash on the destination ]\n"
+S8='echo x > f; : > g'
+run_tree "-dv ./m//n/ keeps the spelling"  "$S8" -dv ./m//n/
+run_tree "-d under a file, empty last"     "$S8" -d f/''
+run_tree "-D to a name with a slash"       "$S8" -D f nope/
+run_tree "-D to a file with a slash"       "$S8" -D f g/
+run_tree "-Dv to x/y/"                     "$S8" -Dv f x/y/
+
 cd /; print_summary
