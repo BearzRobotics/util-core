@@ -175,6 +175,17 @@ pub const RunOptions = struct {
     stderr: ?*Io.Writer = null,
 
     confirm: ?Confirm = null,
+
+    /// When set, starting points come from here one at a time, as each search
+    /// is done, instead of from `run`'s `starts`, which is then not looked at.
+    starts_source: ?Starts = null,
+};
+
+/// A source of starting points, read while the search goes on.
+pub const Starts = struct {
+    context: *anyopaque,
+    /// The next one, or null at the end. It stays valid until the next call.
+    next: *const fn (context: *anyopaque) ?[]const u8,
 };
 
 /// A compiled expression plus the settings its options (-maxdepth, -xdev,
@@ -1593,6 +1604,10 @@ const State = struct {
     // -------- traversal
 
     fn walkAll(st: *State, starts: []const []const u8) Allocator.Error!void {
+        if (st.options.starts_source) |source| {
+            while (!st.quit) try st.walkFrom(source.next(source.context) orelse break);
+            return;
+        }
         const list: []const []const u8 = if (starts.len == 0) &.{"."} else starts;
         for (list) |start| {
             if (st.quit) break;
