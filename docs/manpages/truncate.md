@@ -33,16 +33,16 @@ SIZE is an integer, optionally prefixed by a modifier and followed by a unit suf
     /N    round the size down to a multiple of N
     %N    round the size up to a multiple of N
 
-: `/0` and `%0` fail with `truncate: division by zero`. Spaces after the modifier are not allowed (`- 1` is `Invalid number`). **-s** takes the next argument as its value even if it starts with a dash, so `-s -3`, `-s-3` and `--size=-3` all work; `-s -- -3` does not (`--` becomes the size and `-3` is read as an option). A value that does not fit gives `Invalid number: '1Z': Value too large for defined data type`; a malformed one `truncate: Invalid number: 'abc'`.
+: `/0` and `%0` fail with `truncate: division by zero`. Blanks may come before SIZE and after `<`, `>`, `/` or `%`, but not after `+` or `-` (`- 1` is `Invalid number`). A suffix alone means one of it (`-s K` is 1024); `g` and `t` are accepted for `G` and `T`. **-s** takes the next argument as its value even if it starts with a dash, so `-s -3`, `-s-3` and `--size=-3` all work; `-s -- -3` does not (`--` becomes the size and `-3` is read as an option). A value that does not fit gives `Invalid number: '1Z': Value too large for defined data type`; a malformed one `truncate: Invalid number: 'abc'`.
 
 -r, --reference=RFILE
-: Use the size of RFILE. Alone, the new size of each FILE is RFILE's size. With **-s**, the **-s** value must be relative (carry a modifier) and is applied to RFILE's size, not to the size of FILE: `truncate -r d -s +1 e` makes `e` one byte longer than `d`. With a plain number: `truncate: you must specify a relative '--size' with '--reference'`. A missing RFILE: `truncate: cannot stat 'RFILE': No such file or directory`.
+: Use the size of RFILE (for something that is not a regular file, the position of its end; where there is none, `cannot get the size of 'RFILE'`). Alone, the new size of each FILE is RFILE's size. With **-s**, the **-s** value must be relative (carry a modifier) and is applied to RFILE's size, not to the size of FILE: `truncate -r d -s +1 e` makes `e` one byte longer than `d`. With a plain number: `truncate: you must specify a relative '--size' with '--reference'`. A missing RFILE: `truncate: cannot stat 'RFILE': No such file or directory`.
 
 -c, --no-create
 : Do not create files that do not exist; they are skipped silently with status 0.
 
 -o, --io-blocks
-: Treat SIZE as a number of I/O blocks instead of bytes (using each file's own block size, normally 4096: `truncate -o -s 2 io` gives 8192 bytes).
+: Needs **-s**. Treat SIZE as a number of I/O blocks instead of bytes (using each file's own block size, normally 4096: `truncate -o -s 2 io` gives 8192 bytes).
 
 --json-in
 : Take the file names from JSON records on standard input instead of operands, one array or one object per line, as `ls --json` and `find -json` write them: the file is `path_bytes` if the record has it, else `path`; records with `"total":true` are skipped. Every record is checked first, and a bad one means nothing is done. No records, nothing to do. It cannot be combined with file operands, and a file called `-` is that file, not standard input. Nothing is read as JSON without this option. Not in GNU. A `path` containing U+FFFD with no `path_bytes` is refused.

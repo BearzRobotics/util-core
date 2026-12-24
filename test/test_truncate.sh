@@ -99,4 +99,16 @@ else
     FAIL=$((FAIL + 1)); printf "FAIL extending leaves a hole: %s\n" "$(stat -c '%s %b' "$d/sparse" 2>&1)"
 fi
 rm -rf "$d"
+printf "\n[ Issue #8: sizes, directory reference, -o alone ]\n"
+S8='echo abcdefgh > f; : > g; mkdir sub'
+for s in K kB KiB M g ' 5' ' K' '< 5' ' < 5' ' +5' '+ 5' '- 5' '++5' '<+5' '5 ' '+K' B b Ki '' ' ' '+' '/ 0' ' abc' '  -abc' ' Y'; do
+    TREE_SIZES=1 run_tree "-s '$s'" "$S8" -s "$s" f
+done
+TREE_SIZES=1 run_tree "-s +1 -s 5 keeps the relation"   "$S8" -s +1 -s 5 f
+TREE_SIZES=1 run_tree "-s <5 -s +1 is two relations"    "$S8" -s '<5' -s +1 f
+TREE_SIZES=1 run_tree "-r directory"                    "$S8" -r sub g
+TREE_SIZES=1 run_tree "-r /dev/null"                    "$S8" -r /dev/null f
+run_tree "-o without -s"                "$S8" -r f -o g
+run_tree "bad size before the operands" "$S8" -s abc
+
 print_summary

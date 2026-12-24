@@ -17,7 +17,9 @@ pub fn main(ctx: cli.Context) u8 {
     var no_create = false;
     var io_blocks = false;
     var reference: ?[]const u8 = null;
-    var size_text: ?[]const u8 = null;
+    var have_size = false;
+    var rel: Rel = .none;
+    var amount: u64 = 0;
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(ctx.gpa);
     var i: usize = 0;
@@ -59,7 +61,10 @@ pub fn main(ctx: cli.Context) u8 {
                 0 => no_create = true,
                 1 => io_blocks = true,
                 2 => reference = value,
-                3 => size_text = value,
+                3 => {
+                    if (!parseSize(ctx, value.?, &rel, &amount)) return 1;
+                    have_size = true;
+                },
                 4 => return help(ctx),
                 else => return if (cli.printVersion(ctx)) 0 else 1,
             }
@@ -79,7 +84,10 @@ pub fn main(ctx: cli.Context) u8 {
                     }
                     value = ctx.args[i];
                 }
-                if (a[j] == 'r') reference = value else size_text = value;
+                if (a[j] == 'r') reference = value else {
+                    if (!parseSize(ctx, value, &rel, &amount)) return 1;
+                    have_size = true;
+                }
                 break;
             },
             else => {
@@ -88,8 +96,16 @@ pub fn main(ctx: cli.Context) u8 {
             },
         };
     }
-    if (reference == null and size_text == null) {
+    if (reference == null and !have_size) {
         cli.warn(ctx, "you must specify either '--size' or '--reference'\nTry '{s} --help' for more information.", .{ctx.name});
+        return 1;
+    }
+    if (reference != null and have_size and rel == .none) {
+        cli.warn(ctx, "you must specify a relative '--size' with '--reference'\nTry '{s} --help' for more information.", .{ctx.name});
+        return 1;
+    }
+    if (io_blocks and !have_size) {
+        cli.warn(ctx, "'--io-blocks' was specified but '--size' was not\nTry '{s} --help' for more information.", .{ctx.name});
         return 1;
     }
     if (files.items.len == 0) {
@@ -97,44 +113,6 @@ pub fn main(ctx: cli.Context) u8 {
         return 1;
     }
 
-    var rel: Rel = .none;
-    var amount: u64 = 0;
-    if (size_text) |t| {
-        var s = t;
-        if (s.len > 0) switch (s[0]) {
-            '+' => rel = .extend,
-            '-' => rel = .reduce,
-            '<' => rel = .at_most,
-            '>' => rel = .at_least,
-            '/' => rel = .round_down,
-            '%' => rel = .round_up,
-            else => {},
-        };
-        if (rel != .none) s = s[1..];
-        const c = count_arg.parse(s);
-        // truncate's suffixes are K, M, G... and KB, MB, ...; "b" (512) is not one of them.
-        const bad_suffix = s.len > 0 and s[s.len - 1] == 'b' and (s.len < 2 or std.ascii.isDigit(s[s.len - 2]));
-        if (c == null or c.?.sign != .none or s.len == 0 or !std.ascii.isDigit(s[0]) or bad_suffix) {
-            // GNU shows the sign of +/- but not the other modifiers.
-            cli.warn(ctx, "Invalid number: {f}", .{cli.quoteC(if (rel == .extend or rel == .reduce) t else s)});
-            return 1;
-        }
-        amount = c.?.value;
-        // count_arg saturates (head and tail treat that as "everything"); any
-        // value that was clamped is beyond this limit too.
-        if (amount > truncate.maxAmount(rel)) {
-            cli.warn(ctx, "Invalid number: {f}: Value too large for defined data type", .{cli.quoteC(if (rel == .extend or rel == .reduce) t else s)});
-            return 1;
-        }
-        if ((rel == .round_down or rel == .round_up) and amount == 0) {
-            cli.warn(ctx, "division by zero", .{});
-            return 1;
-        }
-    }
-    if (reference != null and size_text != null and rel == .none) {
-        cli.warn(ctx, "you must specify a relative '--size' with '--reference'\nTry '{s} --help' for more information.", .{ctx.name});
-        return 1;
-    }
 
     const cwd = Io.Dir.cwd();
     var ref_size: ?u64 = null;
@@ -143,9 +121,11 @@ pub fn main(ctx: cli.Context) u8 {
             cli.warn(ctx, "cannot stat {f}: {s}", .{ cli.quoteA(r), cli.errText(e) });
             return 1;
         };
-        ref_size = st.size;
-        if (size_text == null) {
-            amount = st.size;
+        // Only a regular file's size is its length; for anything else it is
+        // where seeking to the end gets to, if anywhere.
+        ref_size = if (st.kind == .file) st.size else endOffset(ctx, r) orelse return 1;
+        if (!have_size) {
+            amount = ref_size.?;
         }
     }
 
@@ -156,9 +136,93 @@ pub fn main(ctx: cli.Context) u8 {
         .rel = rel,
         .amount = amount,
         .ref_size = ref_size,
-        .have_size = size_text != null,
+        .have_size = have_size,
     }, files.items, .{ .context = @constCast(&ctx), .func = report });
     return if (ok) 0 else 1;
+}
+
+/// Read one SIZE operand: an optional relation character, then a count. As
+/// with GNU, blanks may come before both and the relation of an earlier -s
+/// stays in force.
+fn parseSize(ctx: cli.Context, text: []const u8, rel: *Rel, amount: *u64) bool {
+    var s = std.mem.trimStart(u8, text, &std.ascii.whitespace);
+    if (s.len > 0) {
+        const r: Rel = switch (s[0]) {
+            '<' => .at_most,
+            '>' => .at_least,
+            '/' => .round_down,
+            '%' => .round_up,
+            else => .none,
+        };
+        if (r != .none) {
+            rel.* = r;
+            s = std.mem.trimStart(u8, s[1..], &std.ascii.whitespace);
+        }
+    }
+    const shown = s; // GNU shows the sign but not the other modifiers
+    const signed = s.len > 0 and (s[0] == '+' or s[0] == '-');
+    if (signed) {
+        if (rel.* != .none) {
+            cli.warn(ctx, "multiple relative modifiers specified\nTry '{s} --help' for more information.", .{ctx.name});
+            return false;
+        }
+        rel.* = if (s[0] == '+') .extend else .reduce;
+        s = s[1..];
+    }
+    // truncate's suffixes are K, M, G... (g and t too) and KB, KiB...; "b"
+    // is not one of them. A suffix alone means one of it, but not after a sign.
+    var buf: [64]u8 = undefined;
+    var digits: usize = 0;
+    while (digits < s.len and std.ascii.isDigit(s[digits])) digits += 1;
+    var c: ?count_arg.Count = null;
+    const suffix = s[digits..];
+    if (s.len > 0 and (digits > 0 or !signed) and suffix.len < 8 and (suffix.len == 0 or std.mem.indexOfScalar(u8, "EgGkKmMPQRtTYZ", suffix[0]) != null)) {
+        const tail = std.fmt.bufPrint(&buf, "{s}", .{suffix}) catch unreachable;
+        if (tail.len > 0) tail[0] = switch (tail[0]) {
+            'g' => 'G',
+            't' => 'T',
+            else => tail[0],
+        };
+        // Leading zeros do not change the value, which keeps the buffer small.
+        var first: usize = 0;
+        while (first + 1 < digits and s[first] == '0') first += 1;
+        var full: [96]u8 = undefined;
+        // More digits than any size has: clamped like any other overflow.
+        const number: []const u8 = if (digits - first > 40) "99999999999999999999999999999999" else s[first..digits];
+        const joined = std.fmt.bufPrint(&full, "{s}{s}", .{ number, tail }) catch unreachable;
+        c = count_arg.parse(joined);
+    }
+    if (c == null) {
+        cli.warn(ctx, "Invalid number: {f}", .{cli.quoteC(shown)});
+        return false;
+    }
+    amount.* = c.?.value;
+    // count_arg saturates (head and tail treat that as "everything"); any
+    // value that was clamped is beyond this limit too.
+    if (amount.* > truncate.maxAmount(rel.*)) {
+        cli.warn(ctx, "Invalid number: {f}: Value too large for defined data type", .{cli.quoteC(shown)});
+        return false;
+    }
+    if ((rel.* == .round_down or rel.* == .round_up) and amount.* == 0) {
+        cli.warn(ctx, "division by zero", .{});
+        return false;
+    }
+    return true;
+}
+
+/// The offset of the end of `path`, or null with the diagnostic printed.
+fn endOffset(ctx: cli.Context, path: []const u8) ?u64 {
+    var err: sys.E = .SUCCESS;
+    const fd = sys.openFd(path, sys.O.RDONLY | sys.O.NONBLOCK | sys.O.NOCTTY, 0, &err) orelse {
+        cli.warn(ctx, "cannot get the size of {f}: {s}", .{ cli.quoteA(path), sys.errnoText(err) });
+        return null;
+    };
+    defer _ = sys.closeFd(fd);
+    const end = sys.seekFd(fd, 0, 2, &err) orelse {
+        cli.warn(ctx, "cannot get the size of {f}: {s}", .{ cli.quoteA(path), sys.errnoText(err) });
+        return null;
+    };
+    return @intCast(end);
 }
 
 fn report(context: ?*anyopaque, ev: truncate.Event) void {
