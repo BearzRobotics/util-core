@@ -200,7 +200,7 @@ expr: Unmatched ( or \(   /   expr: Unmatched \{
 
 # DIFFERENCES FROM GNU
 
-Results and exit statuses follow GNU expr 9.7. Arguments of arbitrary size and the locale behaviour work as described above; regular expressions use the library's own POSIX engine rather than glibc's.
+Results and exit statuses follow GNU expr 9.7. Arguments of arbitrary size and the locale behaviour work as described above; regular expressions use the library's own POSIX engine rather than glibc's (see LIMITATIONS).
 
 # COMPATIBILITY
 
@@ -210,8 +210,8 @@ See docs/compatibility/expr.md for details.
 
 # LIMITATIONS
 
-- Regex errors are classified into glibc's common messages (unmatched parenthesis, bracket, brace; trailing backslash); other bad patterns say `Invalid regular expression`.
-- Alternation and `*` backtracking follow the regex package (leftmost-first), not POSIX leftmost-longest, for BRE extensions such as `\\|`.
+- Regex errors are classified into glibc's common messages (unmatched parenthesis, bracket, brace; bad range end; invalid back reference; trailing backslash); other bad patterns say `Invalid regular expression`. A range written with a collating symbol that runs backwards (`[[.z.]-a]`) is refused; GNU takes it as empty.
+- Matching is leftmost-longest, but a repeated group that can match nothing (`\(a*\)*`, `\(a*\)\+`, `\(a*\)\{1,2\}`) captures that last empty repetition; GNU reports the last non-empty one. This is the regex package's doing.
 - Locale is C only: lengths and indexes count bytes.
 
 # SEE ALSO

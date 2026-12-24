@@ -47,6 +47,9 @@ pub const Opts = struct {
     /// BRE: refuse a "\{" with nothing to repeat, as sed does; elsewhere it
     /// is the character "{".
     strict_interval_start: bool = false,
+    /// Ranges as glibc reads them for expr: one that runs backwards is empty,
+    /// and a "-" right after a range (not closing the bracket) is an error.
+    loose_ranges: bool = false,
 };
 
 /// The text between the braces of an interval, which must be "n", "n,",
@@ -276,7 +279,7 @@ pub fn translateFlags(gpa: std.mem.Allocator, pat: []const u8, ere: bool, opts: 
         switch (c) {
             '[' => {
                 if (opts.utf8) flags.mb = true;
-                const end = if (opts.utf8) try bracketUtf8(gpa, &out, pat, i, opts) else try bracket(gpa, &out, pat, i);
+                const end = if (opts.utf8) try bracketUtf8(gpa, &out, pat, i, opts) else try bracket(gpa, &out, pat, i, opts);
                 i = end;
                 at_start = false;
             },
@@ -597,6 +600,7 @@ fn bracketUtf8(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8,
             const d2 = unicode.decode(pat, i + 1);
             hi = d2.cp;
             i += 1 + d2.len;
+            if (opts.loose_ranges and hi < lo) continue;
             if (hi < lo) return error.BadPattern;
             // glibc's C.UTF-8 has no collation order for non-ASCII ranges.
             if (hi >= 0x80 or lo >= 0x80) return error.BadPattern;
@@ -639,21 +643,40 @@ fn literal(gpa: std.mem.Allocator, out: *std.ArrayList(u8), c: u8) !void {
 
 /// Copy the bracket expression whose body starts at `pat[i]` (after the '[').
 /// Returns the index after the closing ']'.
-fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, start: usize) Error!usize {
+fn bracket(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: []const u8, start: usize, opts: Opts) Error!usize {
     var i = start;
+    const at = out.items.len;
     try out.append(gpa, '[');
+    var negate = false;
     if (i < pat.len and pat[i] == '^') {
+        negate = true;
         try out.append(gpa, '^');
         i += 1;
     }
+    const members = out.items.len;
     var first = true;
     while (i < pat.len) {
         const c = pat[i];
         if (c == ']' and !first) {
-            try out.append(gpa, ']');
+            if (out.items.len == members) {
+                // Only empty ranges: nothing, or with "^" any character.
+                out.shrinkRetainingCapacity(at);
+                try out.appendSlice(gpa, if (negate) "[\\x00-\\xff]" else "[^\\x00-\\xff]");
+            } else try out.append(gpa, ']');
             return i + 1;
         }
         first = false;
+        if (opts.loose_ranges and i + 2 < pat.len and pat[i + 1] == '-' and pat[i + 2] != ']' and pat[i + 2] != '[' and c != '[') {
+            const hi = pat[i + 2];
+            if (c <= hi) {
+                try bracketLiteral(gpa, out, c);
+                try out.append(gpa, '-');
+                try bracketLiteral(gpa, out, hi);
+            }
+            i += 3;
+            if (i + 1 < pat.len and pat[i] == '-' and pat[i + 1] != ']') return error.BadPattern;
+            continue;
+        }
         if (c == '[' and i + 1 < pat.len and (pat[i + 1] == ':' or pat[i + 1] == '.' or pat[i + 1] == '=')) {
             const kind = pat[i + 1];
             const close = std.mem.indexOfPos(u8, pat, i + 2, &[_]u8{ kind, ']' }) orelse return error.BadPattern;
@@ -976,6 +999,7 @@ pub fn diagnoseMode(pat: []const u8, ere: bool) []const u8 {
     // glibc reports a lone '[' with the generic message.
     if (std.mem.eql(u8, pat, "[")) return "Invalid regular expression";
     var depth: i32 = 0;
+    var closed: u8 = 0;
     var i: usize = 0;
     while (i < pat.len) : (i += 1) {
         switch (pat[i]) {
@@ -987,7 +1011,9 @@ pub fn diagnoseMode(pat: []const u8, ere: bool) []const u8 {
                     ')' => {
                         depth -= 1;
                         if (depth < 0) return "Unmatched ) or \\)";
+                        closed +|= 1;
                     },
+                    '1'...'9' => if (pat[i] - '0' > closed) return "Invalid back reference",
                     '{' => {
                         const before = pat[0 .. i - 1];
                         if (before.len == 0 or std.mem.endsWith(u8, before, "^") or std.mem.endsWith(u8, before, "\\(") or std.mem.endsWith(u8, before, "\\|"))
@@ -1004,6 +1030,7 @@ pub fn diagnoseMode(pat: []const u8, ere: bool) []const u8 {
                 if (j < pat.len and pat[j] == ']') j += 1;
                 while (j < pat.len and pat[j] != ']') j += 1;
                 if (j >= pat.len) return "Unmatched [, [^, [:, [., or [=";
+                if (rangeThenDash(pat[i + 1 .. j])) return "Invalid range end";
                 // Unknown character class names, e.g. [[:foo:]].
                 var q = i + 1;
                 while (q + 1 < j) : (q += 1) {
@@ -1028,6 +1055,18 @@ pub fn diagnoseMode(pat: []const u8, ere: bool) []const u8 {
     return "Invalid regular expression";
 }
 
+
+/// True when a bracket body has a range followed by another "-" that does
+/// not end it, as in "[a-z-9]".
+fn rangeThenDash(body: []const u8) bool {
+    var k: usize = if (body.len > 0 and body[0] == '^') 1 else 0;
+    while (k + 2 < body.len) : (k += 1) {
+        if (body[k] == '[' or body[k + 1] != '-' or body[k + 2] == '[') continue;
+        k += 2;
+        if (k + 2 < body.len and body[k + 1] == '-') return true;
+    }
+    return false;
+}
 
 /// True when a bracket expression holds a range with a non-ASCII endpoint.
 fn nonAsciiRange(pat: []const u8) bool {
