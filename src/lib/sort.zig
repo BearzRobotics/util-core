@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const filevercmp = @import("../filevercmp.zig");
+const numparse = @import("../numparse.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const common = @import("common.zig");
@@ -1068,7 +1069,7 @@ fn parseGeneral(s: []const u8, point: u8) General {
         copy[point_at.?] = '.';
         number = copy[0..k];
     }
-    const v = std.fmt.parseFloat(f80, number) catch 0;
+    const v = numparse.parseFloat(f80, number) catch 0;
     return .{ .parsed = true, .value = if (neg) -v else v };
 }
 

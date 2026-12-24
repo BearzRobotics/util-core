@@ -323,6 +323,8 @@ pub const Pager = struct {
     forward: bool = true,
     input: std.ArrayList(u8) = .empty,
     pattern: std.ArrayList(u8) = .empty,
+    /// No longer used; kept so that the 0.6 interface stays.
+    msg_buf: [256]u8 = undefined,
     message: []const u8 = "",
     /// Where a prompt string is expanded.
     prompt_text: std.ArrayList(u8) = .empty,
