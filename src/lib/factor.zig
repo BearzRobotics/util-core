@@ -5,19 +5,17 @@
 //!
 //! Numbers up to 2^128-1 are factored with 128-bit arithmetic: trial division
 //! by small primes, then Miller-Rabin and Brent's variant of Pollard's rho.
-//! Larger inputs (GNU uses GMP) are reduced by trial division with
-//! std.math.big; if what remains still does not fit 128 bits it is factored
-//! with big-integer Miller-Rabin and rho, which is only practical when the
-//! number has a factor of moderate size. Both rho loops stop after a fixed
-//! number of steps and the number is then reported as too hard: GNU also uses
-//! elliptic-curve factoring (not implemented here), so it finishes numbers
-//! such as 2^128+1 instantly where this would run for minutes.
+//! When rho does not succeed within a fixed number of steps, and for composite
+//! numbers beyond 128 bits (GNU uses GMP), Lenstra's elliptic-curve method in
+//! factor_ecm.zig takes over, with an escalating search that ends in "too
+//! hard" only after the equivalent of a 35-digit factor search.
 
 const std = @import("std");
 const Io = std.Io;
 const common = @import("common.zig");
 const Sink = @import("sink.zig").Sink;
 const big = std.math.big.int;
+const ecm = @import("factor_ecm.zig");
 
 pub const Env = common.Env;
 
@@ -34,6 +32,7 @@ pub const Event = union(enum) {
     /// The token is not a valid positive integer.
     invalid_number: []const u8,
     /// Gave up factoring the number (decimal text, without leading zeros).
+    /// `steps` is the number of elliptic curves tried.
     too_hard: struct { number: []const u8, steps: u64 },
     out_of_memory,
 };
@@ -47,7 +46,7 @@ pub const Result = struct {
     ok: bool,
 };
 
-/// The iteration limit of each Pollard-rho call (reported in `Event.too_hard`).
+/// The iteration limit of each Pollard-rho call on moduli above 2^64.
 pub const step_limit = rho_step_limit;
 
 /// Factor each of `numbers` and write one line per number to `w`.
@@ -93,8 +92,9 @@ pub fn runReader(env: Env, options: Options, r: *Io.Reader, w: *Io.Writer, obser
 }
 
 const TooHard = error{TooHard};
-/// Pollard-rho iteration limit per call (about ten seconds for 128-bit moduli with Montgomery steps).
-const rho_step_limit: u64 = 1 << 29;
+/// Pollard-rho iteration limit per call on moduli above 2^64 (about a tenth of
+/// a second with Montgomery steps); elliptic curves are cheaper beyond that.
+const rho_step_limit: u64 = 1 << 21;
 
 /// Factor one token and print the line. Returns false for an invalid token.
 fn one(env: Env, observer: Observer, out: *Sink, tok: []const u8, options: Options) bool {
@@ -159,7 +159,7 @@ fn one(env: Env, observer: Observer, out: *Sink, tok: []const u8, options: Optio
 fn failure(observer: Observer, out: *Sink, shown: []const u8, e: anyerror) bool {
     out.flush();
     if (e == error.TooHard) {
-        observer.emit(.{ .too_hard = .{ .number = shown, .steps = rho_step_limit } });
+        observer.emit(.{ .too_hard = .{ .number = shown, .steps = ecm.totalCurves() } });
     } else observer.emit(.out_of_memory);
     return false;
 }
@@ -334,6 +334,7 @@ fn gcd128(a0: u128, b0: u128) u128 {
 /// A nontrivial divisor of the odd composite `n` (Brent's cycle detection).
 fn rho(n: u128) TooHard!u128 {
     if (n > std.math.maxInt(u64) and n & 1 == 1) return rhoMont(n);
+    const limit: u64 = 1 << 40; // moduli up to 2^64 always finish (about 2^32 steps)
     var c: u128 = 1;
     var steps: u64 = 0;
     while (true) : (c += 1) {
@@ -349,7 +350,7 @@ fn rho(n: u128) TooHard!u128 {
             var i: u128 = 0;
             while (i < r) : (i += 1) y = (mulmod(y, y, n) + c) % n;
             steps += @intCast(r);
-            if (steps > rho_step_limit) return error.TooHard;
+            if (steps > limit) return error.TooHard;
             var k: u128 = 0;
             while (k < r and g == 1) {
                 ys = y;
@@ -379,6 +380,7 @@ fn rho(n: u128) TooHard!u128 {
 /// the factor test only needs differences, whose gcd with n is unaffected by
 /// the common factor R.
 fn rhoMont(n: u128) TooHard!u128 {
+    const limit = rho_step_limit;
     const mc = Mont.init(n);
     var c: u128 = 1;
     var steps: u64 = 0;
@@ -396,7 +398,7 @@ fn rhoMont(n: u128) TooHard!u128 {
             var i: u128 = 0;
             while (i < r) : (i += 1) y = mc.add(mc.mul(y, y), cm);
             steps += @intCast(r);
-            if (steps > rho_step_limit) return error.TooHard;
+            if (steps > limit) return error.TooHard;
             var k: u128 = 0;
             while (k < r and g == 1) {
                 ys = y;
@@ -444,9 +446,20 @@ fn splitRec(n: u128, gpa: std.mem.Allocator, out: *std.ArrayList(u128)) (std.mem
         try splitRec(r, gpa, out);
         return splitRec(r, gpa, out);
     }
-    const d = try rho(n);
+    const d = rho(n) catch |e| switch (e) {
+        error.TooHard => try ecm128(gpa, n),
+    };
     try splitRec(d, gpa, out);
     try splitRec(n / d, gpa, out);
+}
+
+/// A factor of the composite n (above 2^64, odd, no small factors) by ECM.
+fn ecm128(gpa: std.mem.Allocator, n: u128) (std.mem.Allocator.Error || TooHard)!u128 {
+    var nb = try big.Managed.initSet(gpa, n);
+    defer nb.deinit();
+    var d = (try ecm.find(gpa, &nb)) orelse return error.TooHard;
+    defer d.deinit();
+    return d.toInt(u128) catch error.TooHard;
 }
 
 fn isqrt(n: u128) u128 {
@@ -501,7 +514,7 @@ fn splitBig(gpa: std.mem.Allocator, n: *big.Managed, small: *std.ArrayList(u128)
         try large.append(gpa, try n.toString(gpa, 10, .lower));
         return;
     }
-    var d = try bigRho(gpa, n);
+    var d = (try ecm.find(gpa, n)) orelse return error.TooHard;
     defer d.deinit();
     var q = try big.Managed.init(gpa);
     defer q.deinit();
@@ -576,40 +589,6 @@ fn bigIsPrime(gpa: std.mem.Allocator, n: *const big.Managed) !bool {
     return true;
 }
 
-fn bigRho(gpa: std.mem.Allocator, n: *const big.Managed) !big.Managed {
-    var c: u64 = 1;
-    while (c < 4) : (c += 1) {
-        var x = try big.Managed.initSet(gpa, 2);
-        defer x.deinit();
-        var y = try big.Managed.initSet(gpa, 2);
-        defer y.deinit();
-        var t = try big.Managed.init(gpa);
-        defer t.deinit();
-        var q = try big.Managed.init(gpa);
-        defer q.deinit();
-        var diff = try big.Managed.init(gpa);
-        defer diff.deinit();
-        var g = try big.Managed.initSet(gpa, 1);
-        defer g.deinit();
-        var steps: usize = 0;
-        while (g.toConst().orderAgainstScalar(1) == .eq and steps < 20_000) : (steps += 1) {
-            // Floyd: x moves one step, y two.
-            try t.mul(&x, &x);
-            try t.addScalar(&t, c);
-            try big.Managed.divTrunc(&q, &x, &t, n);
-            for (0..2) |_| {
-                try t.mul(&y, &y);
-                try t.addScalar(&t, c);
-                try big.Managed.divTrunc(&q, &y, &t, n);
-            }
-            if (x.toConst().order(y.toConst()) == .gt) try diff.sub(&x, &y) else try diff.sub(&y, &x);
-            try g.gcd(&diff, n);
-        }
-        if (g.toConst().orderAgainstScalar(1) != .eq and g.toConst().order(n.toConst()) != .eq) return g.clone();
-    }
-    return error.TooHard;
-}
-
 test "factor128" {
     const t = std.testing;
     var list: std.ArrayList(u128) = .empty;
@@ -643,4 +622,14 @@ test "Montgomery multiplication agrees with 256-bit remainder" {
     const a = n - 1;
     const prod = mc.mul(mc.toMont(a), mc.toMont(a));
     try std.testing.expectEqual(mc.toMont(1), prod);
+}
+
+test "factor128 uses elliptic curves for two 64-bit primes" {
+    const t = std.testing;
+    var list: std.ArrayList(u128) = .empty;
+    defer list.deinit(t.allocator);
+    try factor128(290878740308766966138031022258981072429, t.allocator, &list);
+    try t.expectEqual(@as(usize, 2), list.items.len);
+    try t.expectEqual(@as(u128, 16789950873655392269), list.items[0]);
+    try t.expectEqual(@as(u128, 17324573639174612641), list.items[1]);
 }

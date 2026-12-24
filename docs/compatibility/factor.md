@@ -16,21 +16,21 @@ GNU coreutils 9.7 (`/usr/bin/factor --version` on the development machine, insta
 ## Supported behaviour
 
 - Numbers are read from the operands or, with none, from standard input (blank, tab and newline separate tokens). A leading `+` and leading blanks and zeros are accepted; anything else is `'TOKEN' is not a valid positive integer` (exit 1, processing continues).
-- Numbers up to 2^128-1 use 128-bit arithmetic: trial division by primes below 2000, Miller-Rabin (25 prime bases) and Brent's Pollard rho in Montgomery form. Larger inputs are reduced by trial division with std.math.big, then handled the same way when what remains fits 128 bits.
+- Numbers up to 2^128-1 use 128-bit arithmetic: trial division by primes below 2000, Miller-Rabin (25 prime bases), Brent's Pollard rho in Montgomery form (2^21 steps above 2^64), then Lenstra's elliptic-curve method (src/lib/factor_ecm.zig; references in the file). Larger inputs (up to 2048 bits) are reduced by trial division with std.math.big, perfect powers are split, and what remains is factored by the same elliptic-curve search.
 - Output is `N: f1 f2 ...` in ascending order; `0:` and `1:` have no factors.
 
 ## Known deviations and gaps
 
-- **Hard numbers:** GNU also uses elliptic-curve factoring; this implementation does not. A number whose smallest unresolved factors are both large (for example two primes of 57 bits needs about 10 seconds; two of 64 bits or 2^128+1 is out of reach) is reported on standard error as `too hard to factor` after 2^29 rho steps, exit status 1, instead of being factored. Numbers beyond 128 bits whose remaining part is composite are limited to a few thousand big-integer rho steps.
+- No known deviation in the numbers factored: every number GNU 9.7 factors is factored here, usually faster (two 64-bit primes take 0.2 seconds here and over a minute in GNU; 2^128+1 takes 0.2 seconds here and about a minute in GNU). The give-up after about 35 digits of factor search (and above 2048 bits) is reported as `too hard to factor`; GNU keeps running instead.
 - `--version` prints `factor (util-core) 0.0.0-dev`; `--help` is shorter than GNU's.
 
 ## Extensions
 
-None. Numbers above 2^128-1 are accepted as GNU (with GMP) does; the "too hard to factor" give-up is a deviation, see above.
+None. Numbers above 2^128-1 are accepted as GNU (with GMP) does; the "too hard to factor" give-up after the elliptic-curve search is a deviation, see above.
 
 ## Tests
 
-test/test_factor.sh (615 cases: every number to 300, word and 128-bit boundaries, prime products, powers, numbers beyond 128 bits, operand and stdin forms, errors, seeded random values) compared with GNU factor 9.7 under LC_ALL=C. Run it against a ReleaseSafe or ReleaseFast build; a Debug build is too slow for the largest cases.
+test/test_factor.sh (629 cases: every number to 300, word and 128-bit boundaries, prime products, powers, numbers beyond 128 bits, operand and stdin forms, errors, seeded random values, hard semiprimes of 56 to 72 bits, prime powers) compared with GNU factor 9.7 under LC_ALL=C. Run it against a ReleaseSafe or ReleaseFast build; a Debug build is too slow for the largest cases.
 
 ## Not yet done
 

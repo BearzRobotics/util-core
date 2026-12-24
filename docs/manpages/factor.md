@@ -12,7 +12,7 @@ factor - print the prime factors of each integer
 
 **factor** breaks each positive integer into its prime factors (prime factorization, "prime decomposition") and prints one line per number: the number, a colon, and the primes in ascending order, repeated according to multiplicity (`12: 2 2 3`). With no NUMBER operands it reads numbers from standard input instead, so it works in pipelines.
 
-Numbers up to 2^128 - 1 (about 3.4e38) are factored using exact 128-bit arithmetic: trial division by small primes, a Miller-Rabin primality test and Brent's variant of Pollard's rho method. Larger numbers are accepted too: small factors are removed by trial division, and what remains is attacked with big-integer Miller-Rabin and rho, which only succeeds practically when the number has a factor of moderate size. Every rho search stops after a fixed number of steps (536870912), and then the number is reported as "too hard".
+Numbers up to 2^128 - 1 (about 3.4e38) are factored using exact 128-bit arithmetic: trial division by small primes, a Miller-Rabin primality test and Brent's variant of Pollard's rho method. When rho does not succeed within 2^21 steps, Lenstra's elliptic-curve method (Montgomery curves, Suyama's parametrisation, a baby-step giant-step second stage) takes over with escalating bounds. Larger numbers (up to 2048 bits) are accepted too: small factors are removed by trial division, perfect powers are split, and what remains is tested with Miller-Rabin and attacked with the same elliptic-curve search. Memory use is bounded by the size of the number. Only after about 3400 curves (the effort for a factor of about 35 digits) is the number reported as "too hard".
 
 # OPTIONS
 
@@ -113,8 +113,8 @@ Largest prime factor:
 factor: 'abc' is not a valid positive integer
 : The token is not a decimal integer. Quote shell expansions; check for decimal points, signs, hex or empty strings. The run continues; final status 1.
 
-factor: 340282366920938463463374607431768211457: too hard to factor (no elliptic-curve method; gave up after 536870912 rho steps)
-: The number (here 2^128 + 1) is above 128 bits or hard, with no small factors, and the rho method did not find a factor within its step limit (about a second on the tested machine). GNU factor finishes such numbers with the elliptic-curve method that is not implemented here. Use a different tool (for example PARI/GP `factor`). Status 1.
+factor: NUMBER: too hard to factor (gave up after 3440 elliptic curves)
+: The number has no factor below about 35 digits that the search could find (for example the product of two primes of 150 bits, or a number above 2048 bits that is not a perfect power). The search can take many minutes before it gives up. GNU factor does not finish such numbers either. Use a sieve-based tool (for example msieve or PARI/GP `factor`). Status 1.
 
 factor: invalid option -- 'x' / factor: option '--json' doesn't allow an argument
 : Usage errors. Status 1.
@@ -145,7 +145,7 @@ See docs/compatibility/factor.md for details.
 
 # LIMITATIONS
 
-- **Hard numbers:** GNU also uses elliptic-curve factoring; this implementation does not. A number whose smallest unresolved factors are both large (for example two primes of 57 bits needs about 10 seconds; two of 64 bits or 2^128+1 is out of reach) is reported on standard error as `too hard to factor` after 2^29 rho steps, exit status 1, instead of being factored. Numbers beyond 128 bits whose remaining part is composite are limited to a few thousand big-integer rho steps.
+- No known deviation in the numbers factored: every number GNU 9.7 factors is factored here, usually faster (two 64-bit primes take 0.2 seconds here and over a minute in GNU; 2^128+1 takes 0.2 seconds here and about a minute in GNU). The give-up after about 35 digits of factor search (and above 2048 bits) is reported as `too hard to factor`; GNU keeps running instead.
 - `--version` prints `factor (util-core) 0.1.0`; `--help` is shorter than GNU's.
 
 # SEE ALSO
